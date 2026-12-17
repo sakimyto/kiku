@@ -1386,6 +1386,9 @@ for (const browser of browsers) {
         ["contain-paint-attr-observer-paused", "contain: paint; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
         ["contain-paint-cv-auto-normal-paused", "contain: paint; content-visibility: auto; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
         ["contain-paint-cv-auto-important-paused", "contain: paint !important; content-visibility: auto !important; overflow: visible; transition: overflow 5s linear allow-discrete, opacity 1s;", "overflow: hidden !important;", true],
+        ["single-axis-ox-imp-oy-linear-paused", "overflow-x: clip !important; overflow-y: visible; transition: overflow-y 5s linear allow-discrete;", "overflow-y: hidden !important;", true],
+        ["single-axis-ox-imp-oy-step-start-paused", "overflow-x: clip !important; overflow-y: visible; transition: overflow-y 5s step-start allow-discrete;", "overflow-y: hidden !important;", true],
+        ["single-axis-ox-imp-oy-step-start-running", "overflow-x: clip !important; overflow-y: visible; transition: overflow-y 5s step-start allow-discrete;", "overflow-y: hidden !important;", false],
       ] as const) {
         const edgeHtml = `<!doctype html><html><head><style>
           body { margin: 0; background: #fff; color: #111; }
@@ -1460,10 +1463,117 @@ for (const browser of browsers) {
         expect(eRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
         expect(Math.abs(eRes.px - 108), label).toBeLessThanOrEqual(2);
       }
+
+      // v24 HIGH 1: @layer (named, anonymous, and inside Shadow DOM) with !important contain:paint must not
+      // fall back to inline style or trigger #hdr[style] clip-path/opacity side effects
+      for (const [label, layerHeader, inShadow] of [
+        ["named-layer-light-dom", "@layer lib", false],
+        ["anon-layer-light-dom", "@layer", false],
+        ["named-layer-shadow-dom", "@layer lib", true],
+      ] as const) {
+        const layerStyle = `
+          ${layerHeader} {
+            #hdr { contain: paint !important; }
+          }
+          #hdr { position: relative; width: 500px; height: 120px; transition: opacity 1s; }
+          #hdr[style] { opacity: 0.5; }
+          #hdr[style] #menu { clip-path: none; }
+          #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0 0 110px); background: #fff; color: #111; }
+        `;
+        const layerHtml = inShadow
+          ? `<!doctype html><html><head><style>body { margin: 0; }</style></head><body><div id="host"></div></body></html>`
+          : `<!doctype html><html><head><style>body { margin: 0; } ${layerStyle}</style></head><body>
+              <header id="hdr">
+                <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+                <div id="menu" role="menu"><button role="menuitem">One</button></div>
+              </header>
+            </body></html>`;
+        const lPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await lPage.setContent(layerHtml);
+        await lPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const lRes = await lPage.evaluate(async ([css, shadow]) => {
+          let root: Document | ShadowRoot = document;
+          if (shadow) {
+            const host = document.getElementById("host")!;
+            root = host.attachShadow({ mode: "open" });
+            root.innerHTML = `<style>${css}</style><header id="hdr"><button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button><div id="menu" role="menu"><button role="menuitem">One</button></div></header>`;
+          }
+          const hdr = root.getElementById("hdr")!;
+          const events: string[] = [];
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, (e) => {
+              if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
+            });
+          }
+          const triggerSel = shadow ? "#host >>> #open" : "#open";
+          const r = window.__kikuProbe.inspectOpenPanel(triggerSel, "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          mo.disconnect();
+          return {
+            muts,
+            events,
+            hadStyleAfter: hdr.hasAttribute("style"),
+            sheetsAfter: root.adoptedStyleSheets.length,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+          };
+        }, [layerStyle, inShadow] as const);
+        expect(lRes.muts, label).toEqual([]);
+        expect(lRes.events, label).toEqual([]);
+        expect(lRes.hadStyleAfter, label).toBe(false);
+        expect(lRes.sheetsAfter, label).toBe(0);
+        expect(lRes.codes, label).toEqual([]);
+      }
+
+      // v24 HIGH 3: adoptedStyleSheets must never leak if getComputedStyle throws right after sheet attachment
+      const leakPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await leakPage.setContent(`<!doctype html><html><head><style>
+        body { margin: 0; }
+        #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; pointer-events: none; background: #fff; }
+      </style></head><body>
+        <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+        <div id="menu" role="menu"><button role="menuitem">One</button></div>
+      </body></html>`);
+      await leakPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const leakRes = await leakPage.evaluate(() => {
+        const baseSheet = new CSSStyleSheet();
+        baseSheet.replaceSync("body { color: #111; }");
+        document.adoptedStyleSheets = [baseSheet];
+        const menu = document.getElementById("menu")!;
+        const origGcs = window.getComputedStyle;
+        let injected = false;
+        window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+          if (!injected && el === menu && document.adoptedStyleSheets.length > 1) {
+            injected = true;
+            throw new Error("boom-after-sheet");
+          }
+          return origGcs.call(window, el, pseudo);
+        }) as typeof window.getComputedStyle;
+        let err = "";
+        try {
+          window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        } catch (e) {
+          err = String(e);
+        } finally {
+          window.getComputedStyle = origGcs;
+        }
+        return {
+          injected,
+          err,
+          sheetCountAfter: document.adoptedStyleSheets.length,
+          peAfter: getComputedStyle(menu).pointerEvents,
+        };
+      });
+      expect(leakRes.injected).toBe(true);
+      expect(leakRes.err).toBe("Error: boom-after-sheet");
+      expect(leakRes.sheetCountAfter).toBe(1);
+      expect(leakRes.peAfter).toBe("none");
     } finally {
       await transInstance.close();
     }
-  }, 60_000);
+  }, 90_000);
   test(`${browser}: enforces exact 2px vs 3px clip-path threshold on all four edges without drift`, async () => {
     const twoPxClipMarginHtml = menuPage({
       headerStyle: "position: relative; height: 100px; overflow: clip; overflow-clip-margin: 160px;",

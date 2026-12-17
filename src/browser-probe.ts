@@ -9014,6 +9014,109 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         } catch {}
         return keep.length > 0 ? keep.join(", ") : "none";
       };
+      const findEarliestCascadeLayer = (root) => {
+        const win = (root && root.defaultView) || (root && root.ownerDocument && root.ownerDocument.defaultView) || window;
+        const LayerBlock = win && win.CSSLayerBlockRule;
+        const LayerStmt = win && win.CSSLayerStatementRule;
+        const ImportRule = win && win.CSSImportRule;
+        const GroupingRule = win && win.CSSGroupingRule;
+        if (!LayerBlock && !LayerStmt) return null;
+        const sheets = [];
+        try {
+          if (root && root.styleSheets) {
+            for (const s of root.styleSheets) sheets.push(s);
+          }
+        } catch {}
+        try {
+          if (root && Array.isArray(root.adoptedStyleSheets)) {
+            for (const s of root.adoptedStyleSheets) sheets.push(s);
+          }
+        } catch {}
+        if (sheets.length === 0) return null;
+        const firstInRules = (rules, prefix, insideAnon) => {
+          for (const r of rules) {
+            if (LayerStmt && r instanceof LayerStmt) {
+              if (!insideAnon && r.nameList && r.nameList.length > 0) {
+                const n = r.nameList[0];
+                return { kind: "named", name: prefix ? prefix + "." + n : n };
+              }
+            } else if (LayerBlock && r instanceof LayerBlock) {
+              const isAnon = !r.name || insideAnon;
+              const nextPrefix = !isAnon ? (prefix ? prefix + "." + r.name : r.name) : prefix;
+              try {
+                const nested = firstInRules(r.cssRules, nextPrefix, isAnon);
+                if (nested) return nested;
+              } catch {}
+              if (isAnon) return { kind: "anon", rule: r };
+              return { kind: "named", name: nextPrefix };
+            } else if (ImportRule && r instanceof ImportRule && r.layerName !== null && r.layerName !== undefined) {
+              if (r.layerName && !insideAnon) {
+                return { kind: "named", name: prefix ? prefix + "." + r.layerName : r.layerName };
+              }
+              try {
+                if (r.styleSheet && r.styleSheet.cssRules) {
+                  const nested = firstInRules(r.styleSheet.cssRules, prefix, true);
+                  if (nested) return nested;
+                }
+              } catch {}
+            } else if (GroupingRule && r instanceof GroupingRule) {
+              try {
+                const nested = firstInRules(r.cssRules, prefix, insideAnon);
+                if (nested) return nested;
+              } catch {}
+            }
+          }
+          return null;
+        };
+        let earliest = null;
+        for (const s of sheets) {
+          try {
+            const found = firstInRules(s.cssRules, "", false);
+            if (found) {
+              earliest = found;
+              break;
+            }
+          } catch {}
+        }
+        if (earliest && earliest.kind === "named") {
+          // If the earliest layer was forward-declared via @layer statement and later defines a nested sublayer,
+          // that nested sublayer has higher !important priority than the parent layer itself.
+          const refineNamed = (rules, targetName, prefix) => {
+            for (const r of rules) {
+              if (LayerBlock && r instanceof LayerBlock && r.name) {
+                const fullName = prefix ? prefix + "." + r.name : r.name;
+                if (fullName === targetName) {
+                  try {
+                    const nested = firstInRules(r.cssRules, fullName, false);
+                    if (nested) return nested;
+                  } catch {}
+                } else if (targetName.startsWith(fullName + ".")) {
+                  try {
+                    const deeper = refineNamed(r.cssRules, targetName, fullName);
+                    if (deeper) return deeper;
+                  } catch {}
+                }
+              } else if (GroupingRule && r instanceof GroupingRule) {
+                try {
+                  const deeper = refineNamed(r.cssRules, targetName, prefix);
+                  if (deeper) return deeper;
+                } catch {}
+              }
+            }
+            return null;
+          };
+          for (const s of sheets) {
+            try {
+              const refined = refineNamed(s.cssRules, earliest.name, "");
+              if (refined) {
+                earliest = refined;
+                break;
+              }
+            } catch {}
+          }
+        }
+        return earliest;
+      };
       const createAdoptedOverride = (el) => {
         const sel = buildStructuralSelector(el);
         if (!sel) return null;
@@ -9027,18 +9130,43 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         } catch {
           return null;
         }
+        const earliestLayer = findEarliestCascadeLayer(root);
         const highSpecSel = sel + ":not(#__k1__#__k2__#__k3__#__k4__#__k5__#__k6__#__k7__#__k8__)";
         const decls = new Map();
         let attached = false;
+        let anonRuleRef = null;
         let suppressTransVal = null;
+        const removeAnonRule = () => {
+          if (!anonRuleRef || !earliestLayer || earliestLayer.kind !== "anon") return;
+          try {
+            const idx = Array.prototype.indexOf.call(earliestLayer.rule.cssRules, anonRuleRef);
+            if (idx >= 0) earliestLayer.rule.deleteRule(idx);
+          } catch {}
+          anonRuleRef = null;
+        };
+        const formatSheetText = (block) => {
+          if (!block) return "";
+          if (earliestLayer && earliestLayer.kind === "named") {
+            return "@layer " + earliestLayer.name + " { " + block + " } " + block;
+          }
+          return block;
+        };
         const render = () => {
           const rules = [];
           if (suppressTransVal !== null) rules.push("transition-property: " + suppressTransVal + " !important");
           for (const [k, v] of decls.entries()) rules.push(k + ": " + v + " !important");
-          sheet.replaceSync(rules.length > 0 ? highSpecSel + " { " + rules.join("; ") + "; }" : "");
+          const block = rules.length > 0 ? highSpecSel + " { " + rules.join("; ") + "; }" : "";
+          sheet.replaceSync(formatSheetText(block));
           if (rules.length > 0 && !attached) {
             root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
             attached = true;
+          }
+          if (earliestLayer && earliestLayer.kind === "anon") {
+            removeAnonRule();
+            if (block) {
+              const idx = earliestLayer.rule.insertRule(block, earliestLayer.rule.cssRules.length);
+              anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
+            }
           }
         };
         return {
@@ -9051,35 +9179,56 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           },
           remove(prop) {
             decls.delete(prop);
-            if (decls.size === 0 && attached) {
+            if (decls.size === 0 && (attached || anonRuleRef)) {
               suppressTransVal = null;
-              try {
-                root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
-                attached = false;
-              } catch {}
+              removeAnonRule();
+              if (attached) {
+                try {
+                  root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+                  attached = false;
+                } catch {}
+              }
               return;
             }
             try { render(); } catch {}
           },
           hasAny() {
-            return attached;
+            return attached || Boolean(anonRuleRef);
           },
           restore() {
-            if (!attached) return;
+            if (!attached && !anonRuleRef) return;
             try {
               if (suppressTransVal !== null) {
                 // Two-step restore: clear property overrides first while transition-property stays suppressed,
                 // flush computed styles so values revert without starting reverse transitions, then detach sheet.
                 decls.clear();
-                sheet.replaceSync(highSpecSel + " { transition-property: " + suppressTransVal + " !important; }");
-                void getComputedStyle(el).overflowX;
-                void getComputedStyle(el).contentVisibility;
-                void getComputedStyle(el).pointerEvents;
+                const transBlock = highSpecSel + " { transition-property: " + suppressTransVal + " !important; }";
+                if (attached) {
+                  try { sheet.replaceSync(formatSheetText(transBlock)); } catch {}
+                }
+                if (earliestLayer && earliestLayer.kind === "anon" && anonRuleRef) {
+                  removeAnonRule();
+                  try {
+                    const idx = earliestLayer.rule.insertRule(transBlock, earliestLayer.rule.cssRules.length);
+                    anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
+                  } catch {}
+                }
+                try {
+                  void getComputedStyle(el).overflowX;
+                  void getComputedStyle(el).contentVisibility;
+                  void getComputedStyle(el).pointerEvents;
+                } catch {}
               }
-              root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
-              attached = false;
-              void getComputedStyle(el).overflowX;
-            } catch {}
+            } finally {
+              removeAnonRule();
+              if (attached) {
+                try {
+                  root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+                } catch {}
+                attached = false;
+              }
+              try { void getComputedStyle(el).overflowX; } catch {}
+            }
           },
         };
       };
@@ -9160,9 +9309,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const prevStyleAttr = peTarget.getAttribute("style");
           const prevVal = peTarget.style.getPropertyValue("pointer-events");
           const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
+          const heldDescendants = [];
+          let peAnim = null;
+          let peScrubbed = null;
+          let peSheet = null;
+          let peUsedInline = false;
+          let suppressedPe = false;
+          // Register cleanup BEFORE applying any override so a mid-setup exception
+          // (e.g. getComputedStyle throwing right after attaching adoptedStyleSheets) never leaks page state.
+          restorePe.push(() => {
+            if (peAnim) {
+              try { peAnim.cancel(); } catch {}
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            if (peScrubbed) {
+              restoreScrubbedTransitions(peScrubbed);
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            if (peSheet) {
+              peSheet.restore();
+            }
+            if (peUsedInline) {
+              if (suppressedPe) {
+                suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
+                if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+                else peTarget.style.removeProperty("pointer-events");
+                try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+              }
+              restoreStyleAttrClean(peTarget, prevStyleAttr);
+              try { void getComputedStyle(peTarget).pointerEvents; } catch {}
+            }
+            for (let i = heldDescendants.length - 1; i >= 0; i--) {
+              const h = heldDescendants[i];
+              if (h.anim) {
+                try { void getComputedStyle(h.el).pointerEvents; } catch {}
+                try { h.anim.cancel(); } catch {}
+                try { void getComputedStyle(h.el).pointerEvents; } catch {}
+              } else {
+                if (h.suppressed) {
+                  if (h.prevVal) h.el.style.setProperty("pointer-events", h.prevVal, h.prevPrio);
+                  else h.el.style.removeProperty("pointer-events");
+                  try { void getComputedStyle(h.el).pointerEvents; } catch {}
+                }
+                restoreStyleAttrClean(h.el, h.prevStyleAttr);
+              }
+            }
+          });
           // Hold any descendant whose computed pointer-events is currently "none" and has allow-discrete
           // so temporarily enabling pointer-events on peTarget never triggers inherited discrete transitions.
-          const heldDescendants = [];
           if (typeof Element !== "undefined" && typeof peTarget.querySelectorAll === "function") {
             for (const desc of peTarget.querySelectorAll("*")) {
               if (!(desc instanceof Element)) continue;
@@ -9191,12 +9385,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           // Prefer a temporary WAAPI animation when peTarget uses allow-discrete or has an active
           // pointer-events transition so any running/paused CSSTransition stays untouched with zero
-          // transitioncancel events; fall back to inline !important if an !important rule overrides WAAPI.
-          let peAnim = null;
-          let peScrubbed = null;
-          let peSheet = null;
-          let peUsedInline = false;
-          let suppressedPe = false;
+          // transitioncancel events; fall back to adoptedStyleSheets, then inline !important.
           let hasActivePeAnim = false;
           try {
             hasActivePeAnim = peTarget.getAnimations().some(
@@ -9216,7 +9405,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 peAnim = null;
               }
             } catch {
-              peAnim = null;
+              if (peAnim) {
+                try { peAnim.cancel(); } catch {}
+                peAnim = null;
+              }
             }
           }
           if (!peAnim && hasActivePeAnim) {
@@ -9229,7 +9421,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               () => getComputedStyle(peTarget).pointerEvents === "auto",
             );
           }
-          if (!peAnim && !peScrubbed && !hasActivePeAnim && prevStyleAttr === null) {
+          if (!peAnim && !peScrubbed && !hasActivePeAnim && !prevVal) {
             const hasInlineImpTrans =
               peTarget.style.getPropertyPriority("transition-property") === "important" ||
               peTarget.style.getPropertyPriority("transition") === "important";
@@ -9237,10 +9429,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const sheetOverride = createAdoptedOverride(peTarget);
               if (sheetOverride) {
                 const supVal = peAllowDiscrete ? buildSuppressedTransitionPropValue(peTarget, peCs, ["pointer-events"]) : null;
-                if (sheetOverride.set("pointer-events", "auto", supVal) && getComputedStyle(peTarget).pointerEvents === "auto") {
-                  peSheet = sheetOverride;
-                } else {
+                peSheet = sheetOverride;
+                const applied = sheetOverride.set("pointer-events", "auto", supVal);
+                if (!applied || getComputedStyle(peTarget).pointerEvents !== "auto") {
                   sheetOverride.restore();
+                  peSheet = null;
                 }
               }
             }
@@ -9253,44 +9446,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             peTarget.style.setProperty("pointer-events", "auto", "important");
             if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
           }
-          restorePe.push(() => {
-            if (peAnim) {
-              try { peAnim.cancel(); } catch {}
-              void getComputedStyle(peTarget).pointerEvents;
-            }
-            if (peScrubbed) {
-              restoreScrubbedTransitions(peScrubbed);
-              void getComputedStyle(peTarget).pointerEvents;
-            }
-            if (peSheet) {
-              peSheet.restore();
-            }
-            if (peUsedInline) {
-              if (suppressedPe) {
-                suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
-                if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-                else peTarget.style.removeProperty("pointer-events");
-                void getComputedStyle(peTarget).pointerEvents;
-              }
-              restoreStyleAttrClean(peTarget, prevStyleAttr);
-              void getComputedStyle(peTarget).pointerEvents;
-            }
-            for (let i = heldDescendants.length - 1; i >= 0; i--) {
-              const h = heldDescendants[i];
-              if (h.anim) {
-                void getComputedStyle(h.el).pointerEvents;
-                try { h.anim.cancel(); } catch {}
-                void getComputedStyle(h.el).pointerEvents;
-              } else {
-                if (h.suppressed) {
-                  if (h.prevVal) h.el.style.setProperty("pointer-events", h.prevVal, h.prevPrio);
-                  else h.el.style.removeProperty("pointer-events");
-                  void getComputedStyle(h.el).pointerEvents;
-                }
-                restoreStyleAttrClean(h.el, h.prevStyleAttr);
-              }
-            }
-          });
         }
       }
       // 3. Ancestor overflow clipping
@@ -9475,8 +9630,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               };
               let done = false;
               if ((allowDiscrete || hasActiveOv) && typeof el.animate === "function") {
+                let anim = null;
                 try {
-                  const anim = el.animate(
+                  anim = el.animate(
                     [{ overflowX: "visible", overflowY: "visible" }, { overflowX: "visible", overflowY: "visible" }],
                     { duration: 1, fill: "forwards" },
                   );
@@ -9486,7 +9642,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   } else {
                     try { anim.cancel(); } catch {}
                   }
-                } catch {}
+                } catch {
+                  if (anim) { try { anim.cancel(); } catch {} }
+                }
               }
               if (!done && hasActiveOv) {
                 if (hasActiveOx && hasActiveOy) {
@@ -9503,8 +9661,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const staticCamel = hasActiveOx ? "overflowY" : "overflowX";
                   const activeProps = hasActiveOx ? ["overflow", "overflow-x"] : ["overflow", "overflow-y"];
                   if (typeof el.animate === "function") {
+                    let staticAnim = null;
                     try {
-                      const staticAnim = el.animate([{ [staticCamel]: "visible" }, { [staticCamel]: "visible" }], { duration: 1, fill: "forwards" });
+                      staticAnim = el.animate([{ [staticCamel]: "visible" }, { [staticCamel]: "visible" }], { duration: 1, fill: "forwards" });
                       const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
                       if (scrubbed) {
                         entry.unclipAnims.push(staticAnim);
@@ -9513,7 +9672,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       } else {
                         try { staticAnim.cancel(); } catch {}
                       }
-                    } catch {}
+                    } catch {
+                      if (staticAnim) { try { staticAnim.cancel(); } catch {} }
+                    }
                   }
                   if (!done) {
                     if (applySheetProps([[staticAxis, "visible"]], [staticAxis])) {
@@ -9545,6 +9706,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                     }
                   }
+                  if (!done) {
+                    // When the static axis is overflow-*: clip !important (e.g. Chromium overflow-x: clip !important
+                    // paired with transitioning overflow-y: visible -> hidden !important), scrubbing the active axis
+                    // alone unclips the active axis ("clip / visible") without mutating the static axis.
+                    const activeAxisDone = () => {
+                      const c = getComputedStyle(el);
+                      return (hasActiveOx ? c.overflowX === "visible" : true) && (hasActiveOy ? c.overflowY === "visible" : true);
+                    };
+                    const scrubbed = tryScrubDiscreteTransitions(el, activeProps, activeAxisDone);
+                    if (scrubbed) {
+                      entry.unclipScrubbed.push(...scrubbed);
+                      done = true;
+                    }
+                  }
                 }
               }
               if (!done && !hasActiveOv) {
@@ -9555,6 +9730,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
               }
               if (!done && !hasActiveOv) {
+                const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
                 if (allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"])) {
                   for (const p of ["overflow", "overflow-x", "overflow-y"]) {
                     if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
@@ -9563,6 +9739,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 entry.mutatedInlineStyle = true;
                 el.style.setProperty("overflow-x", "visible", "important");
                 el.style.setProperty("overflow-y", "visible", "important");
+                if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                  restoreStyleAttrClean(el, entry.prevStyleAttr);
+                  entry.mutatedInlineStyle = false;
+                }
               }
             }
             if (needsContentVis) {
@@ -9584,11 +9764,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["content-visibility"]);
                 }
                 if (!done) {
+                  const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"])) {
                     if (!entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
                   }
                   entry.mutatedInlineStyle = true;
                   el.style.setProperty("content-visibility", "visible", "important");
+                  if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                    restoreStyleAttrClean(el, entry.prevStyleAttr);
+                    entry.mutatedInlineStyle = false;
+                  }
                 }
               }
             }
@@ -9611,11 +9796,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["contain"]);
                 }
                 if (!done) {
+                  const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["contain"])) {
                     if (!entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
                   }
                   entry.mutatedInlineStyle = true;
                   el.style.setProperty("contain", nextContainVal, "important");
+                  if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                    restoreStyleAttrClean(el, entry.prevStyleAttr);
+                    entry.mutatedInlineStyle = false;
+                  }
                 }
               }
             }
