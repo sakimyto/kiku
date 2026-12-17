@@ -1875,6 +1875,33 @@ for (const browser of browsers) {
           "#hdr",
           browser === "webkit" ? 100 : 108,
         ],
+        [
+          "outer-contain-paint-100px-will-change-transform",
+          "position: relative; height: 100px; contain: paint; overflow-clip-margin: 150px; will-change: transform;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          browser === "firefox" ? "#hdr" : "#outer",
+          browser === "firefox" ? 108 : 20,
+        ],
+        [
+          "outer-contain-paint-140px-will-change-transform",
+          "position: relative; height: 140px; contain: paint; overflow-clip-margin: 150px; will-change: transform;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          browser === "firefox" ? 108 : 20,
+        ],
+        [
+          "outer-contain-paint-140px-translateZ0",
+          "position: relative; height: 140px; contain: paint; overflow-clip-margin: 150px; transform: translateZ(0);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          browser === "firefox" ? 108 : 20,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
@@ -1938,6 +1965,8 @@ for (const browser of browsers) {
         ["non-clipping-outer-228px-orthogonal-calc", "position: relative; width: 180px; height: 228px; overflow: hidden;", "", 0, "clip-path: inset(0 calc(15% + 10px) 0 0);"],
         ["non-clipping-outer-200px-self-clipped-bottom-40px", "position: relative; width: 180px; height: 200px; overflow: hidden;", "", 0, "clip-path: inset(0 40px 40px 0);"],
         ["non-clipping-outer-200px-self-clipped-bottom-calc", "position: relative; width: 180px; height: 200px; overflow: hidden;", "", 0, "clip-path: inset(0 40px calc(20% + 4px) 0);"],
+        ["non-clipping-outer-200px-clip-path-inset-bottom-40px", "position: relative; width: 180px; height: 200px; overflow: hidden; clip-path: inset(0);", "", 0, "clip-path: inset(0 40px 40px 0);"],
+        ["non-clipping-outer-200px-clip-path-inset-bottom-calc", "position: relative; width: 180px; height: 200px; overflow: hidden; clip-path: inset(0);", "", 0, "clip-path: inset(0 40px calc(20% + 4px) 0);"],
         ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;", 8, "clip-path: inset(0);"],
         ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;", 8, "clip-path: inset(0);"],
       ] as const) {

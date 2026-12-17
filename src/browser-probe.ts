@@ -10184,7 +10184,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 Math.abs(scaleX - 1) < 0.01 &&
                 Math.abs(scaleY - 1) < 0.01 &&
                 (cst.transform === "none" || !cst.transform) &&
-                (cst.scale === "none" || !cst.scale);
+                (cst.translate === "none" || !cst.translate) &&
+                (cst.rotate === "none" || !cst.rotate) &&
+                (cst.scale === "none" || !cst.scale) &&
+                (cst.perspective === "none" || !cst.perspective) &&
+                (cst.filter === "none" || !cst.filter) &&
+                (cst.backdropFilter === "none" || !cst.backdropFilter) &&
+                (cst.willChange === "auto" || !cst.willChange) &&
+                (cst.clipPath === "none" || !cst.clipPath) &&
+                (cst.maskImage === "none" || !cst.maskImage) &&
+                (cst.webkitMaskImage === "none" || !cst.webkitMaskImage) &&
+                cst.opacity === "1" &&
+                (cst.mixBlendMode === "normal" || !cst.mixBlendMode) &&
+                (cst.isolation === "auto" || !cst.isolation);
               const getClipPadBox = (el, cs) => {
                 const r = el.getBoundingClientRect();
                 const info = resolveOverflowClipInfo(el, cs);
@@ -10614,68 +10626,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     const ocmOver = positiveDir ? effPanelEnd - ocmEdge : ocmEdge - effPanelEnd;
                     if (!curRotated && untransformed && ocmOver <= 2) return 0;
                     if (!curRotated && (positiveDir ? farInView <= padEdge : farInView >= padEdge)) return 0;
-                    // If a containing outer ancestor already strictly clips >2px inside cur's own padEdge
-                    // (via overflow:hidden, contain:paint, overflow:clip, or clip-path:inset()), cur cannot
-                    // be the active clipper on this edge — skip without touching cur at all (0 DOM mutations).
-                    if (!curRotated && !inTopLayer(cur)) {
-                      let curPos = getComputedStyle(cur).position;
-                      let oa = composedParentOf(cur);
-                      while (oa && oa instanceof Element && oa !== document.body && oa !== document.documentElement) {
-                        const oacs = getComputedStyle(oa);
-                        const oaFixedCb =
-                          createsFixedContainingBlock(oacs) ||
-                          (oacs.display !== "contents" && oacs.display !== "inline" && oacs.transformStyle === "preserve-3d");
-                        const oaContains =
-                          oaFixedCb ||
-                          (curPos !== "fixed" && (curPos !== "absolute" || (oacs.display !== "contents" && oacs.position !== "static")));
-                        if (oaContains && oacs.display !== "contents") curPos = oacs.position;
-                        if (oaContains && !hasNonAxisTransform(oa)) {
-                          const oaLinM = getCumulativeLinearMatrix(oa);
-                          const oaPosAxis = oaLinM.a > 1e-3 && oaLinM.d > 1e-3 && Math.abs(oaLinM.b) <= 1e-3 && Math.abs(oaLinM.c) <= 1e-3;
-                          const oaPaint = hasPaintContain(oacs);
-                          const oaOv = isY ? oacs.overflowY : oacs.overflowX;
-                          let guaranteedOuterEdge = null;
-                          if (oaOv === "hidden") {
-                            const oap = getClipPadBox(oa, oacs);
-                            guaranteedOuterEdge = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
-                          } else if (oaPaint || oaOv === "clip") {
-                            const oap = getClipPadBox(oa, oacs);
-                            const oPadE = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
-                            const oOcmE = isY ? (positiveDir ? oap.ocmBottom : oap.ocmTop) : (positiveDir ? oap.ocmRight : oap.ocmLeft);
-                            guaranteedOuterEdge = positiveDir ? Math.max(oPadE, oOcmE) : Math.min(oPadE, oOcmE);
-                          }
-                          const oaCp = (oacs.clipPath || "none").trim();
-                          if (oaCp !== "none" && oaPosAxis && !/\\b(?:margin-box|view-box)\\b/i.test(oaCp)) {
-                            const mOaInset = oaCp.match(/inset\\(([^)]+)\\)/i);
-                            if (mOaInset) {
-                              const oar = oa.getBoundingClientRect();
-                              const oaSx = oa.offsetWidth > 0 ? oar.width / oa.offsetWidth : 1;
-                              const oaSy = oa.offsetHeight > 0 ? oar.height / oa.offsetHeight : 1;
-                              const toks = mOaInset[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
-                              if (toks.length >= 1 && toks.length <= 4) {
-                                const it = parseClipLen(toks[0], oar.height, oaSy);
-                                const ir = parseClipLen(toks[1] ?? toks[0], oar.width, oaSx);
-                                const ib = parseClipLen(toks[2] ?? toks[0], oar.height, oaSy);
-                                const il = parseClipLen(toks[3] ?? toks[1] ?? toks[0], oar.width, oaSx);
-                                const cpEdge = isY
-                                  ? (positiveDir ? (Number.isFinite(ib) && ib >= 0 ? oar.bottom - ib : null) : (Number.isFinite(it) && it >= 0 ? oar.top + it : null))
-                                  : (positiveDir ? (Number.isFinite(ir) && ir >= 0 ? oar.right - ir : null) : (Number.isFinite(il) && il >= 0 ? oar.left + il : null));
-                                if (cpEdge !== null) {
-                                  guaranteedOuterEdge = guaranteedOuterEdge === null
-                                    ? cpEdge
-                                    : (positiveDir ? Math.min(guaranteedOuterEdge, cpEdge) : Math.max(guaranteedOuterEdge, cpEdge));
-                                }
-                              }
-                            }
-                          }
-                          if (guaranteedOuterEdge !== null && (positiveDir ? guaranteedOuterEdge < padEdge - 2 : guaranteedOuterEdge > padEdge + 2)) {
-                            return 0;
-                          }
-                        }
-                        if (inTopLayer(oa)) break;
-                        oa = composedParentOf(oa);
+                    const parseNonNegInsetClipEdge = (el, cs) => {
+                      const cp = (cs.clipPath || "none").trim();
+                      if (cp === "none" || /\\b(?:margin-box|view-box)\\b/i.test(cp)) return null;
+                      const m = cp.match(/inset\\(([^)]+)\\)/i);
+                      if (!m) return null;
+                      const lm = getCumulativeLinearMatrix(el);
+                      if (!(lm.a > 1e-3 && lm.d > 1e-3 && Math.abs(lm.b) <= 1e-3 && Math.abs(lm.c) <= 1e-3)) return null;
+                      const r = el.getBoundingClientRect();
+                      const sx = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1;
+                      const sy = el.offsetHeight > 0 ? r.height / el.offsetHeight : 1;
+                      const toks = m[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
+                      if (toks.length < 1 || toks.length > 4) return null;
+                      const it = parseClipLen(toks[0], r.height, sy);
+                      const ir = parseClipLen(toks[1] ?? toks[0], r.width, sx);
+                      const ib = parseClipLen(toks[2] ?? toks[0], r.height, sy);
+                      const il = parseClipLen(toks[3] ?? toks[1] ?? toks[0], r.width, sx);
+                      if (isY) {
+                        return positiveDir
+                          ? (Number.isFinite(ib) && ib >= 0 ? r.bottom - ib : null)
+                          : (Number.isFinite(it) && it >= 0 ? r.top + it : null);
                       }
-                    }
+                      return positiveDir
+                        ? (Number.isFinite(ir) && ir >= 0 ? r.right - ir : null)
+                        : (Number.isFinite(il) && il >= 0 ? r.left + il : null);
+                    };
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
                     // Float binary search (<=0.01px error) avoids discrete 1px quantization drift on subpixel
                     // transforms (e.g. translateY(.51px)) and WebKit's closed clip-path boundary overcount.
@@ -10709,6 +10684,150 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
                       pushLine(sampleSet, coarseSeen, crossLo + span * f);
                     }
+                    const viewMainAxis = isY ? window.innerHeight : window.innerWidth;
+                    // Empirically probe whether outer ancestor oa paints panel past oPadE (zero heuristics,
+                    // zero DOM mutations). Returns true if oa paints past oPadE, false if oa clips at oPadE,
+                    // or null if inconclusive (e.g. no live hit pixel inside refEl to shift).
+                    const probeOuterClipMarginLive = (oa, oPadE, refEl, refPadStart, refPadEnd) => {
+                      const refPadEdge = positiveDir ? refPadEnd : refPadStart;
+                      // Fast path: if oPadE is strictly inside refPadEdge, direct hit-test between oPadE and refPadEdge.
+                      if (positiveDir ? oPadE < refPadEdge - 0.5 : oPadE > refPadEdge + 0.5) {
+                        const probeLimit = positiveDir ? Math.min(refPadEdge - 1, panelEnd - 1) : Math.max(refPadEdge + 1, panelEnd + 1);
+                        const probeVs = positiveDir
+                          ? [oPadE + 2, (oPadE + probeLimit) / 2, probeLimit]
+                          : [oPadE - 2, (oPadE + probeLimit) / 2, probeLimit];
+                        for (const pv of probeVs) {
+                          if (positiveDir ? pv <= oPadE || pv > probeLimit : pv >= oPadE || pv < probeLimit) continue;
+                          for (const cross of sampleSet) {
+                            if (panelAt(...pt(cross, pv))) return true;
+                          }
+                        }
+                      }
+                      // Shift oa's direct child containing refEl via WAAPI so a known live panel hit pixel
+                      // lands at oPadE +/- 2, immune to panel/wrapper clip-path holes or browser-specific
+                      // overflow-clip-margin gating (e.g. Chromium will-change:transform vs Firefox translateZ(0)).
+                      const probeMain = positiveDir ? oPadE + 2 : oPadE - 2;
+                      if (probeMain < 0.5 || probeMain > viewMainAxis - 0.5) return null;
+                      let hitCross = null;
+                      let hitMain = null;
+                      const innerStart = positiveDir ? Math.max(refPadStart + 1, panelStart + 1) : Math.min(refPadEnd - 1, panelStart - 1);
+                      const innerEnd = positiveDir
+                        ? Math.min(refPadEnd - 1, oPadE - 1, panelEnd - 1)
+                        : Math.max(refPadStart + 1, oPadE + 1, panelEnd + 1);
+                      if (positiveDir ? innerEnd > innerStart : innerEnd < innerStart) {
+                        const centerCross = (crossLo + crossHi) / 2;
+                        const crossOrder = [centerCross, ...sampleSet];
+                        const innerVs = [innerEnd, (innerStart + innerEnd) / 2, innerStart];
+                        for (const iv of innerVs) {
+                          for (const cross of crossOrder) {
+                            if (panelAt(...pt(cross, iv))) {
+                              hitCross = cross;
+                              hitMain = iv;
+                              break;
+                            }
+                          }
+                          if (hitCross !== null) break;
+                        }
+                      }
+                      if (hitCross === null || hitMain === null) return null;
+                      let oaChild = refEl;
+                      while (oaChild && composedParentOf(oaChild) !== oa) oaChild = composedParentOf(oaChild);
+                      if (!oaChild || composedParentOf(oaChild) !== oa || typeof oaChild.animate !== "function") return null;
+                      const shiftMain = probeMain - hitMain;
+                      const wantDx = isY ? 0 : shiftMain;
+                      const wantDy = isY ? shiftMain : 0;
+                      const oaM = getCumulativeLinearMatrix(oa);
+                      const oaDet = oaM.a * oaM.d - oaM.b * oaM.c;
+                      const oaInv = Math.abs(oaDet) > 1e-6 ? oaM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const lDx = oaInv.a * wantDx + oaInv.c * wantDy;
+                      const lDy = oaInv.b * wantDx + oaInv.d * wantDy;
+                      const oaRect0 = oa.getBoundingClientRect();
+                      let probeAnim = null;
+                      try {
+                        const verifyProbeShift = () => {
+                          const p1 = panel.getBoundingClientRect();
+                          const oa1 = oa.getBoundingClientRect();
+                          return (
+                            Math.abs((p1.left - panelRect.left) - wantDx) <= 1.5 &&
+                            Math.abs((p1.top - panelRect.top) - wantDy) <= 1.5 &&
+                            Math.abs(oa1.left - oaRect0.left) <= 0.5 &&
+                            Math.abs(oa1.top - oaRect0.top) <= 0.5
+                          );
+                        };
+                        probeAnim = oaChild.animate(
+                          [{ translate: lDx + "px " + lDy + "px" }, { translate: lDx + "px " + lDy + "px" }],
+                          { duration: 1, fill: "forwards", composite: "add" },
+                        );
+                        let ok = verifyProbeShift();
+                        if (!ok) {
+                          try { probeAnim.cancel(); } catch {}
+                          const ocCs = getComputedStyle(oaChild);
+                          const origTr = ocCs.transform && ocCs.transform !== "none" ? ocCs.transform : "";
+                          const nextTr = origTr ? "translate(" + lDx + "px, " + lDy + "px) " + origTr : "translate(" + lDx + "px, " + lDy + "px)";
+                          probeAnim = oaChild.animate([{ transform: nextTr }, { transform: nextTr }], { duration: 1, fill: "forwards" });
+                          ok = verifyProbeShift();
+                        }
+                        if (!ok) return null;
+                        return panelAt(...pt(hitCross, probeMain));
+                      } catch {
+                        return null;
+                      } finally {
+                        if (probeAnim) {
+                          try { probeAnim.cancel(); } catch {}
+                        }
+                      }
+                    };
+                    // If a containing outer ancestor already strictly clips >2px inside cur's own padEdge
+                    // (via overflow:hidden, contain:paint, overflow:clip, or clip-path:inset()), cur cannot
+                    // be the active clipper on this edge — skip without touching cur at all (0 DOM mutations).
+                    if (!curRotated && !inTopLayer(cur)) {
+                      const curPadBox = getClipPadBox(cur, cst);
+                      const curPadStart = isY ? curPadBox.top : curPadBox.left;
+                      const curPadEnd = isY ? curPadBox.bottom : curPadBox.right;
+                      let curPos = cst.position;
+                      let oa = composedParentOf(cur);
+                      while (oa && oa instanceof Element && oa !== document.body && oa !== document.documentElement) {
+                        const oacs = getComputedStyle(oa);
+                        const oaFixedCb =
+                          createsFixedContainingBlock(oacs) ||
+                          (oacs.display !== "contents" && oacs.display !== "inline" && oacs.transformStyle === "preserve-3d");
+                        const oaContains =
+                          oaFixedCb ||
+                          (curPos !== "fixed" && (curPos !== "absolute" || (oacs.display !== "contents" && oacs.position !== "static")));
+                        if (oaContains && oacs.display !== "contents") curPos = oacs.position;
+                        if (oaContains && !hasNonAxisTransform(oa)) {
+                          const oaPaint = hasPaintContain(oacs);
+                          const oaOv = isY ? oacs.overflowY : oacs.overflowX;
+                          let guaranteedOuterEdge = null;
+                          if (oaOv === "hidden") {
+                            const oap = getClipPadBox(oa, oacs);
+                            guaranteedOuterEdge = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
+                          } else if (oaPaint || oaOv === "clip") {
+                            const oap = getClipPadBox(oa, oacs);
+                            const oPadE = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
+                            const oOcmE = isY ? (positiveDir ? oap.ocmBottom : oap.ocmTop) : (positiveDir ? oap.ocmRight : oap.ocmLeft);
+                            guaranteedOuterEdge = positiveDir ? Math.max(oPadE, oOcmE) : Math.min(oPadE, oOcmE);
+                            if (positiveDir ? (oPadE < padEdge - 2 && oOcmE > oPadE + 0.5) : (oPadE > padEdge + 2 && oOcmE < oPadE - 0.5)) {
+                              const paintsPastPad = probeOuterClipMarginLive(oa, oPadE, cur, curPadStart, curPadEnd);
+                              if (paintsPastPad === false) {
+                                guaranteedOuterEdge = oPadE;
+                              }
+                            }
+                          }
+                          const cpEdge = parseNonNegInsetClipEdge(oa, oacs);
+                          if (cpEdge !== null) {
+                            guaranteedOuterEdge = guaranteedOuterEdge === null
+                              ? cpEdge
+                              : (positiveDir ? Math.min(guaranteedOuterEdge, cpEdge) : Math.max(guaranteedOuterEdge, cpEdge));
+                          }
+                          if (guaranteedOuterEdge !== null && (positiveDir ? guaranteedOuterEdge < padEdge - 2 : guaranteedOuterEdge > padEdge + 2)) {
+                            return 0;
+                          }
+                        }
+                        if (inTopLayer(oa)) break;
+                        oa = composedParentOf(oa);
+                      }
+                    }
                     const mainHints = isY ? clipHintY : clipHintX;
                     const scanAxis = curRotated ? "both" : (isY ? "y" : "x");
                     const needsInlineMutationForEl = (el, cs, ax) => {
@@ -10735,24 +10854,39 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       const elPadStart = isY ? targetPad.top : targetPad.left;
                       const elPadEnd = isY ? targetPad.bottom : targetPad.right;
                       const targetPadEdge = positiveDir ? elPadEnd : elPadStart;
-                      const supportsOcm =
-                        typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("overflow-clip-margin", "1px");
+                      const viewMain = viewMainAxis;
+                      const viewCross = isY ? window.innerWidth : window.innerHeight;
                       let outerClampEnd = positiveDir ? Infinity : -Infinity;
                       // Check outer ancestors above targetEl (skipping those already unclipped in ignoredOuters).
                       // If an outer ancestor strictly clips inside targetEl's own boundary, abort to avoid misattribution.
-                      // If an outer ancestor clips at or beyond targetEl's boundary, clamp the scan range to that outer
-                      // boundary so we measure only the region actually clipped by targetEl with zero DOM mutations.
+                      // If an outer ancestor clips at or beyond targetEl's boundary (including clip-path: inset()),
+                      // clamp the scan range to that outer boundary so we measure only targetEl's clip with 0 DOM mutations.
                       if (!inTopLayer(targetEl)) {
+                        let tPos = targetCs.position;
                         let oa = composedParentOf(targetEl);
                         while (oa && oa instanceof Element) {
-                          if (!ignoredOuters || !ignoredOuters.has(oa)) {
-                            const oacs = getComputedStyle(oa);
+                          const oacs = getComputedStyle(oa);
+                          const oaFixedCb =
+                            createsFixedContainingBlock(oacs) ||
+                            (oacs.display !== "contents" && oacs.display !== "inline" && oacs.transformStyle === "preserve-3d");
+                          const oaContains =
+                            oaFixedCb ||
+                            (tPos !== "fixed" && (tPos !== "absolute" || (oacs.display !== "contents" && oacs.position !== "static")));
+                          if (oaContains && oacs.display !== "contents") tPos = oacs.position;
+                          if (oaContains && (!ignoredOuters || !ignoredOuters.has(oa))) {
                             if (
-                              (oacs.clipPath && oacs.clipPath !== "none") ||
                               (oacs.maskImage && oacs.maskImage !== "none") ||
                               (oacs.webkitMaskImage && oacs.webkitMaskImage !== "none")
                             ) {
                               return null;
+                            }
+                            if (oacs.clipPath && oacs.clipPath !== "none") {
+                              const cpEdge = parseNonNegInsetClipEdge(oa, oacs);
+                              if (cpEdge === null) return null;
+                              if (positiveDir ? cpEdge < targetPadEdge - 0.5 : cpEdge > targetPadEdge + 0.5) {
+                                return null;
+                              }
+                              outerClampEnd = positiveDir ? Math.min(outerClampEnd, cpEdge) : Math.max(outerClampEnd, cpEdge);
                             }
                             if (oa !== document.body && oa !== document.documentElement) {
                               const oaPaint = hasPaintContain(oacs);
@@ -10764,36 +10898,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                                 let oaEdge = isY
                                   ? (positiveDir ? oap.bottom : oap.top)
                                   : (positiveDir ? oap.right : oap.left);
-                                if ((oaPaint || oaOv === "clip") && oaOv !== "hidden" && supportsOcm) {
+                                if ((oaPaint || oaOv === "clip") && oaOv !== "hidden") {
                                   const oaOcmEdge = isY
                                     ? (positiveDir ? oap.ocmBottom : oap.ocmTop)
                                     : (positiveDir ? oap.ocmRight : oap.ocmLeft);
                                   if (positiveDir ? oaOcmEdge > oaEdge + 0.5 : oaOcmEdge < oaEdge - 0.5) {
-                                    const oaUntransformed =
-                                      (!oacs.transform || oacs.transform === "none") &&
-                                      (!oacs.translate || oacs.translate === "none") &&
-                                      (!oacs.scale || oacs.scale === "none") &&
-                                      (!oacs.rotate || oacs.rotate === "none");
-                                    if (oaUntransformed) {
-                                      oaEdge = oaOcmEdge;
-                                    } else {
-                                      const probeLimit = positiveDir ? Math.min(targetPadEdge - 1, panelEnd - 1) : Math.max(targetPadEdge + 1, panelEnd + 1);
-                                      const probeVs = positiveDir
-                                        ? [oaEdge + 2, (oaEdge + probeLimit) / 2, probeLimit]
-                                        : [oaEdge - 2, (oaEdge + probeLimit) / 2, probeLimit];
-                                      let paintsPastPad = false;
-                                      for (const pv of probeVs) {
-                                        if (positiveDir ? pv <= oaEdge || pv > probeLimit : pv >= oaEdge || pv < probeLimit) continue;
-                                        for (const cross of sampleSet) {
-                                          if (panelAt(...pt(cross, pv))) {
-                                            paintsPastPad = true;
-                                            break;
-                                          }
-                                        }
-                                        if (paintsPastPad) break;
-                                      }
-                                      if (paintsPastPad) oaEdge = oaOcmEdge;
-                                    }
+                                    const paintsPastPad = probeOuterClipMarginLive(oa, oaEdge, targetEl, elPadStart, elPadEnd);
+                                    if (paintsPastPad === null) return null;
+                                    if (paintsPastPad) oaEdge = oaOcmEdge;
                                   }
                                 }
                                 if (positiveDir ? oaEdge < targetPadEdge - 0.5 : oaEdge > targetPadEdge + 0.5) {
@@ -10814,8 +10926,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       if (!shiftTarget || composedParentOf(shiftTarget) !== targetEl || typeof shiftTarget.animate !== "function") {
                         return null;
                       }
-                      const viewMain = isY ? window.innerHeight : window.innerWidth;
-                      const viewCross = isY ? window.innerWidth : window.innerHeight;
                       const winMargin = elPadEnd - elPadStart >= 8 ? 1 : 0.5;
                       const winMin = Math.max(0.5, elPadStart + winMargin);
                       const winMax = Math.min(viewMain - 0.5, elPadEnd - winMargin);
