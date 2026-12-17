@@ -8998,11 +8998,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (entry.prevScrollLeft || entry.prevScrollTop) {
                 const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
                 const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
+                // Flush overflow layout change before starting WAAPI shift so Firefox preserves any active
+                // transform CSSTransition object identity and currentTime without firing transitioncancel.
+                void el.getBoundingClientRect();
+                const preAnimTransform = getComputedStyle(el).transform;
                 if (typeof el.animate === "function") {
                   entry.shiftAnim = el.animate(
                     [{ transform: nextTransform }, { transform: nextTransform }],
                     { duration: 1, fill: "forwards" },
                   );
+                  // If an !important author transform overrides the WAAPI animation, fall back to inline !important.
+                  if (getComputedStyle(el).transform === preAnimTransform) {
+                    try { entry.shiftAnim.cancel(); } catch {}
+                    entry.shiftAnim = null;
+                    el.style.setProperty("transform", nextTransform, "important");
+                  }
                 } else {
                   el.style.setProperty("transform", nextTransform, "important");
                 }
@@ -9033,6 +9043,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             else el.setAttribute("style", prevStyleAttr);
             if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
             if (prevScrollTop) el.scrollTop = prevScrollTop;
+            if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();
           }
         }
       };
@@ -9184,6 +9195,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       addHint(clipHintX, xs.reduce((a, b) => a + b, 0) / xs.length);
                       addHint(clipHintY, (Math.min(...ys) + Math.max(...ys)) / 2);
                       addHint(clipHintY, ys.reduce((a, b) => a + b, 0) / ys.length);
+                      for (let i = 0; i < xs.length; i++) {
+                        const j = (i + 1) % xs.length;
+                        addHint(clipHintX, (xs[i] + xs[j]) / 2);
+                        addHint(clipHintY, (ys[i] + ys[j]) / 2);
+                      }
                     }
                   }
                   const measureAxisWithClipPath = (isY, positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, nearLimit, crossLo, crossHi) => {
@@ -9193,195 +9209,186 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (untransformed && ocmOver <= 2) return 0;
                     if (positiveDir ? farInView <= padEdge : farInView >= padEdge) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
-                    const refineBoundary = (hitPos, missPos, crossCoord) => {
-                      let lo = hitPos;
-                      let hi = missPos;
-                      for (let k = 0; k < 20 && Math.abs(hi - lo) > 0.05; k++) {
-                        const mid = (lo + hi) / 2;
+                    // Use exact integer CSS pixel coordinates so Blink/WebKit's fractional HitTestLocation
+                    // 1px expansion on negative (top/left) overflow clips never skews boundary differences.
+                    const refineIntBoundary = (hitIdx, missIdx, crossCoord) => {
+                      let lo = hitIdx;
+                      let hi = missIdx;
+                      while (Math.abs(hi - lo) > 1) {
+                        const mid = lo + Math.trunc((hi - lo) / 2);
+                        if (mid === lo || mid === hi) break;
                         if (panelAt(...pt(crossCoord, mid))) lo = mid;
                         else hi = mid;
                       }
-                      return { hit: lo, edge: (lo + hi) / 2 };
+                      return { hit: lo, miss: hi };
                     };
                     const span = Math.max(0, crossHi - crossLo);
                     const lineCount = Math.min(120, Math.max(9, Math.ceil(span / 8)));
+                    const coarseSeen = new Set();
                     const sampleSet = [];
+                    const pushLine = (arr, seen, v) => {
+                      const iv = Math.round(v);
+                      if (!seen.has(iv)) {
+                        seen.add(iv);
+                        arr.push(iv);
+                      }
+                    };
                     for (const h of (isY ? clipHintX : clipHintY)) {
-                      if (h >= crossLo - 1 && h <= crossHi + 1) sampleSet.push(Math.max(crossLo, Math.min(crossHi, h)));
+                      if (h >= crossLo - 1 && h <= crossHi + 1) pushLine(sampleSet, coarseSeen, Math.max(crossLo, Math.min(crossHi, h)));
                     }
                     for (let i = 0; i < lineCount; i++) {
-                      sampleSet.push(crossLo + (span * (i + 0.5)) / lineCount);
+                      pushLine(sampleSet, coarseSeen, crossLo + (span * (i + 0.5)) / lineCount);
                     }
                     for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
-                      sampleSet.push(crossLo + span * f);
+                      pushLine(sampleSet, coarseSeen, crossLo + span * f);
                     }
                     const mainHints = isY ? clipHintY : clipHintX;
-                    const scanUnclipped = (targets) => withAncestorsUnclipped(targets, () => {
+                    const scanUnclipped = (targets, fine) => withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
                       const dy = afterRect.top - panelRect.top;
-                      const dCross = isY ? dx : dy;
-                      const dMain = isY ? dy : dx;
+                      const dCross = Math.round(isY ? dx : dy);
+                      const dMain = Math.round(isY ? dy : dx);
                       const viewMain = isY ? window.innerHeight : window.innerWidth;
                       const viewCross = isY ? window.innerWidth : window.innerHeight;
                       const afterStartEdge = isY ? afterRect.top : afterRect.left;
                       const afterEndEdge = isY ? afterRect.bottom : afterRect.right;
-                      const mainMin = Math.max(0.25, afterStartEdge + 0.25);
-                      const mainMax = Math.min(viewMain - 0.25, afterEndEdge - 0.25);
-                      const crossMin = isY ? Math.max(0.25, afterRect.left + 0.25) : Math.max(0.25, afterRect.top + 0.25);
-                      const crossMax = isY ? Math.min(viewCross - 0.25, afterRect.right - 0.25) : Math.min(viewCross - 0.25, afterRect.bottom - 0.25);
-                      const scanLines = (lineCoords, mainSpacing, maxMainSteps) => {
-                        const out = [];
-                        for (const cross of lineCoords) {
-                          const c = cross + dCross;
-                          if (c < crossMin || c > crossMax) continue;
-                          const fullStart = positiveDir ? Math.max(mainMin, nearLimit + dMain) : Math.min(mainMax, nearLimit + dMain);
-                          const startScan = positiveDir ? Math.max(mainMin, padEdge + dMain) : Math.min(mainMax, padEdge + dMain);
-                          const endScan = positiveDir ? mainMax : mainMin;
-                          if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
-                          const steps = Math.min(maxMainSteps, Math.max(12, Math.ceil(Math.abs(endScan - startScan) / mainSpacing)));
-                          const probeCoords = [];
-                          for (let s = 0; s <= steps; s++) {
-                            probeCoords.push(startScan + ((endScan - startScan) * s) / steps);
-                          }
-                          for (const mh of mainHints) {
-                            const mv = mh + dMain;
-                            if (positiveDir ? (mv > startScan && mv < endScan) : (mv < startScan && mv > endScan)) {
-                              probeCoords.push(mv);
-                            }
-                          }
-                          if (probeCoords.length > steps + 1) {
-                            probeCoords.sort((a, b) => (positiveDir ? a - b : b - a));
-                          }
-                          let firstHit = null;
-                          let prevMissBeforeFirst = null;
-                          let bestHit = null;
-                          let firstMissAfter = null;
-                          for (let s = 0; s < probeCoords.length; s++) {
-                            const v = probeCoords[s];
-                            if (panelAt(...pt(c, v))) {
-                              if (firstHit === null) {
-                                firstHit = v;
-                                if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
-                              }
-                              bestHit = v;
-                              firstMissAfter = null;
-                            } else if (bestHit !== null && firstMissAfter === null) {
-                              firstMissAfter = v;
-                            }
-                          }
-                          if (bestHit !== null) {
-                            let afterHit = bestHit;
-                            let afterEnd = bestHit;
-                            if (firstMissAfter !== null) {
-                              const ref = refineBoundary(bestHit, firstMissAfter, c);
-                              afterHit = ref.hit;
-                              afterEnd = ref.edge;
-                            } else {
-                              const beyondEnd = positiveDir ? afterEndEdge + 0.5 : afterStartEdge - 0.5;
-                              if (beyondEnd >= 0 && beyondEnd < viewMain && !panelAt(...pt(c, beyondEnd))) {
-                                const ref = refineBoundary(bestHit, beyondEnd, c);
-                                afterHit = ref.hit;
-                                afterEnd = ref.edge;
-                              } else {
-                                afterEnd = positiveDir ? Math.min(viewMain, afterEndEdge) : Math.max(0, afterStartEdge);
-                              }
-                            }
-                            let afterStartHit = firstHit;
-                            let afterStart = firstHit;
-                            if (prevMissBeforeFirst !== null) {
-                              const ref = refineBoundary(firstHit, prevMissBeforeFirst, c);
-                              afterStartHit = ref.hit;
-                              afterStart = ref.edge;
-                            } else if (positiveDir ? fullStart < startScan : fullStart > startScan) {
-                              afterStartHit = startScan;
-                              afterStart = startScan;
-                            } else {
-                              const beforeStart = positiveDir ? afterStartEdge - 0.5 : afterEndEdge + 0.5;
-                              if (beforeStart >= 0 && beforeStart < viewMain && !panelAt(...pt(c, beforeStart))) {
-                                const ref = refineBoundary(firstHit, beforeStart, c);
-                                afterStartHit = ref.hit;
-                                afterStart = ref.edge;
-                              } else {
-                                afterStart = positiveDir ? Math.max(0, afterStartEdge) : Math.min(viewMain, afterEndEdge);
-                              }
-                            }
-                            out.push({
-                              cross,
-                              afterStart: afterStart - dMain,
-                              afterStartHit: afterStartHit - dMain,
-                              afterEnd: afterEnd - dMain,
-                              afterHit: afterHit - dMain,
-                            });
-                          }
-                        }
-                        return out;
-                      };
-                      let out = scanLines(sampleSet, 8, 80);
-                      if (out.length === 0 && span > 2) {
-                        // Coarse-to-fine fallback for narrow slits (e.g., 3-4px path()/polygon()/calc() clips).
+                      const mainMin = Math.max(0, Math.floor(afterStartEdge));
+                      const mainMax = Math.min(viewMain - 1, Math.ceil(afterEndEdge));
+                      const crossMin = Math.max(0, Math.floor(isY ? afterRect.left : afterRect.top));
+                      const crossMax = Math.min(viewCross - 1, Math.ceil(isY ? afterRect.right : afterRect.bottom));
+                      let lineCoords = sampleSet;
+                      let mainSpacing = 8;
+                      let maxMainSteps = 80;
+                      if (fine) {
                         const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(span / 2)));
                         const fineLines = [];
+                        const fineSeen = new Set(coarseSeen);
                         for (let i = 0; i < fineCount; i++) {
-                          fineLines.push(crossLo + (span * (i + 0.5)) / fineCount);
+                          pushLine(fineLines, fineSeen, crossLo + (span * (i + 0.5)) / fineCount);
                         }
-                        out = scanLines(fineLines, 3, 120);
+                        lineCoords = fineLines.length > 0 ? fineLines : sampleSet;
+                        mainSpacing = 3;
+                        maxMainSteps = 120;
+                      }
+                      const out = [];
+                      for (const cross of lineCoords) {
+                        const c = cross + dCross;
+                        if (c < crossMin || c > crossMax) continue;
+                        const fullStart = positiveDir ? Math.max(mainMin, Math.floor(nearLimit + dMain)) : Math.min(mainMax, Math.ceil(nearLimit + dMain));
+                        const startScan = positiveDir ? Math.max(mainMin, Math.floor(padEdge + dMain)) : Math.min(mainMax, Math.ceil(padEdge + dMain));
+                        const endScan = positiveDir ? mainMax : mainMin;
+                        if (positiveDir ? endScan < startScan : endScan > startScan) continue;
+                        const spanMain = Math.abs(endScan - startScan);
+                        const steps = spanMain === 0 ? 1 : Math.min(maxMainSteps, Math.max(Math.min(spanMain, 12), Math.ceil(spanMain / mainSpacing)));
+                        const probeCoords = [];
+                        const seenMain = new Set();
+                        for (let s = 0; s <= steps; s++) {
+                          const iv = Math.round(startScan + ((endScan - startScan) * s) / steps);
+                          if (!seenMain.has(iv)) {
+                            seenMain.add(iv);
+                            probeCoords.push(iv);
+                          }
+                        }
+                        for (const mh of mainHints) {
+                          const mv = Math.round(mh + dMain);
+                          if (!seenMain.has(mv) && (positiveDir ? (mv >= startScan && mv <= endScan) : (mv <= startScan && mv >= endScan))) {
+                            seenMain.add(mv);
+                            probeCoords.push(mv);
+                          }
+                        }
+                        probeCoords.sort((a, b) => (positiveDir ? a - b : b - a));
+                        let firstHit = null;
+                        let prevMissBeforeFirst = null;
+                        let bestHit = null;
+                        let firstMissAfter = null;
+                        for (let s = 0; s < probeCoords.length; s++) {
+                          const v = probeCoords[s];
+                          if (panelAt(...pt(c, v))) {
+                            if (firstHit === null) {
+                              firstHit = v;
+                              if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
+                            }
+                            bestHit = v;
+                            firstMissAfter = null;
+                          } else if (bestHit !== null && firstMissAfter === null) {
+                            firstMissAfter = v;
+                          }
+                        }
+                        if (bestHit !== null) {
+                          let afterHit = bestHit;
+                          if (firstMissAfter !== null) {
+                            afterHit = refineIntBoundary(bestHit, firstMissAfter, c).hit;
+                          }
+                          let afterStartHit = firstHit;
+                          if (prevMissBeforeFirst !== null) {
+                            afterStartHit = refineIntBoundary(firstHit, prevMissBeforeFirst, c).hit;
+                          } else if (positiveDir ? fullStart < startScan : fullStart > startScan) {
+                            afterStartHit = startScan;
+                          }
+                          out.push({
+                            cross,
+                            afterStartHit: afterStartHit - dMain,
+                            afterHit: afterHit - dMain,
+                          });
+                        }
                       }
                       return out;
                     });
                     const evalLoss = (unclipped, outerOnlyTargets) => {
                       const step = positiveDir ? 1 : -1;
+                      const padInt = positiveDir ? Math.floor(padEdge) : Math.ceil(padEdge);
                       const measured = [];
-                      for (const { cross, afterStart, afterStartHit, afterEnd, afterHit } of unclipped) {
+                      for (const { cross, afterStartHit, afterHit } of unclipped) {
                         if (panelAt(...pt(cross, afterHit))) continue;
-                        const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 0.25) : Math.min(nearLimit, panelStart - 0.25);
-                        const nearInside = padEdge - step;
+                        const scanStart = positiveDir ? Math.max(Math.floor(nearLimit), Math.floor(panelStart)) : Math.min(Math.ceil(nearLimit), Math.ceil(panelStart));
+                        const nearInside = padInt - step;
                         const hasNearInside =
                           (positiveDir ? nearInside >= scanStart && nearInside < afterHit : nearInside <= scanStart && nearInside > afterHit) &&
                           panelAt(...pt(cross, nearInside));
                         const hasAfterStart =
                           (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) &&
                           panelAt(...pt(cross, afterStartHit));
-                        let beforeEnd = null;
+                        let beforeHit = null;
                         if (hasAfterStart || hasNearInside) {
                           const lo = hasAfterStart && hasNearInside
                             ? (positiveDir ? Math.max(afterStartHit, nearInside) : Math.min(afterStartHit, nearInside))
                             : (hasAfterStart ? afterStartHit : nearInside);
-                          beforeEnd = refineBoundary(lo, afterHit, cross).edge;
+                          beforeHit = refineIntBoundary(lo, afterHit, cross).hit;
                         } else if (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) {
                           const probeSteps = Math.min(32, Math.max(8, Math.ceil(Math.abs(afterHit - afterStartHit) / 6)));
                           let found = null;
                           for (let s = 1; s < probeSteps; s++) {
-                            const v = afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps;
+                            const v = Math.round(afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps);
                             if (panelAt(...pt(cross, v))) { found = v; break; }
                           }
                           if (found !== null) {
-                            beforeEnd = refineBoundary(found, afterHit, cross).edge;
+                            beforeHit = refineIntBoundary(found, afterHit, cross).hit;
                           }
                         }
-                        if (outerOnlyTargets && beforeEnd !== null && (positiveDir ? beforeEnd < padEdge - 2 : beforeEnd > padEdge + 2)) {
+                        if (outerOnlyTargets && beforeHit !== null && (positiveDir ? beforeHit + step < padEdge - 2 : beforeHit + step > padEdge + 2)) {
                           continue;
                         }
-                        measured.push({ cross, afterStart, afterEnd, afterHit, beforeEnd, preInsideHit: hasNearInside });
+                        measured.push({ cross, afterStartHit, afterHit, beforeHit, preInsideHit: hasNearInside });
                       }
                       let candidates = measured;
                       if (outerOnlyTargets && outerOnlyTargets.length > 0 && measured.length > 0) {
                         // Prove cur itself enforces the active cutoff (coincident double clip) rather than a tighter
-                        // outer clipper: lifting ONLY outer clippers (keeping cur clipped) must NOT newly reveal pixels
-                        // past the current cutoff (beforeEnd + 2*step) or inside cur's boundary, and must still clip afterHit.
+                        // outer clipper: lifting ONLY outer clippers (keeping cur clipped) must NOT newly reveal the
+                        // first missing pixel past beforeHit (or inside cur's boundary), and must still clip afterHit.
                         candidates = withAncestorsUnclipped(outerOnlyTargets, () => {
                           const afterRect = panel.getBoundingClientRect();
                           const dx = afterRect.left - panelRect.left;
                           const dy = afterRect.top - panelRect.top;
-                          const dCross = isY ? dx : dy;
-                          const dMain = isY ? dy : dx;
-                          return measured.filter(({ cross, afterStart, afterHit, beforeEnd, preInsideHit }) => {
+                          const dCross = Math.round(isY ? dx : dy);
+                          const dMain = Math.round(isY ? dy : dx);
+                          return measured.filter(({ cross, afterStartHit, afterHit, beforeHit, preInsideHit }) => {
                             if (panelAt(...pt(cross + dCross, afterHit + dMain))) return false;
-                            const nearInside = padEdge - step;
+                            const nearInside = padInt - step;
                             if (!preInsideHit && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
-                            const probeCutoff = (beforeEnd !== null ? beforeEnd : afterStart) + 2 * step;
+                            const probeCutoff = beforeHit !== null ? beforeHit + step : afterStartHit;
                             if (
-                              (positiveDir ? probeCutoff < afterHit : probeCutoff > afterHit) &&
+                              (positiveDir ? probeCutoff <= afterHit : probeCutoff >= afterHit) &&
                               panelAt(...pt(cross + dCross, probeCutoff + dMain))
                             ) {
                               return false;
@@ -9391,18 +9398,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         });
                       }
                       let maxLoss = 0;
-                      for (const { afterStart, afterEnd, beforeEnd } of candidates) {
-                        const effectiveStart = beforeEnd !== null ? beforeEnd : afterStart;
-                        const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
+                      for (const { afterStartHit, afterHit, beforeHit } of candidates) {
+                        const loss = beforeHit !== null
+                          ? (positiveDir ? afterHit - beforeHit : beforeHit - afterHit)
+                          : (positiveDir ? afterHit - afterStartHit + 1 : afterStartHit - afterHit + 1);
                         if (loss > maxLoss) maxLoss = loss;
                       }
-                      return Math.round(maxLoss) > 2 ? maxLoss : 0;
+                      return maxLoss > 2 ? maxLoss : 0;
                     };
-                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }]), null);
+                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }], false), null);
+                    if (loss < rawOver - 2 && span > 2) {
+                      // Coarse-to-fine fallback whenever coarse lines fall short of the full axis overflow
+                      // (e.g. narrow 3-4px slits or protrusions extending past a wider region).
+                      loss = Math.max(loss, evalLoss(scanUnclipped([{ el: cur, cs: cst }], true), null));
+                    }
                     if (loss === 0) {
                       const allTargets = collectOuterClippers();
                       if (allTargets.length > 1) {
-                        loss = evalLoss(scanUnclipped(allTargets), allTargets.slice(1));
+                        loss = evalLoss(scanUnclipped(allTargets, false), allTargets.slice(1));
+                        if (loss < rawOver - 2 && span > 2) {
+                          loss = Math.max(loss, evalLoss(scanUnclipped(allTargets, true), allTargets.slice(1)));
+                        }
                       }
                     }
                     return loss;
@@ -9438,28 +9454,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   let edge = padEdge;
                   if (panelAt(...pt(nearOut))) {
                     if (panelAt(...pt(farInView))) return 0;
-                    let lo = nearOut;
-                    let hi = farInView;
-                    for (let i = 0; i < 20 && Math.abs(hi - lo) > 0.05; i++) {
-                      const mid = (lo + hi) / 2;
+                    let lo = Math.round(nearOut);
+                    let hi = Math.round(farInView);
+                    if (!panelAt(...pt(lo))) lo = positiveDir ? Math.floor(nearOut) : Math.ceil(nearOut);
+                    if (panelAt(...pt(hi))) hi = positiveDir ? Math.ceil(farInView) : Math.floor(farInView);
+                    while (Math.abs(hi - lo) > 1) {
+                      const mid = lo + Math.trunc((hi - lo) / 2);
+                      if (mid === lo || mid === hi) break;
                       if (panelAt(...pt(mid))) lo = mid;
                       else hi = mid;
                     }
-                    edge = (lo + hi) / 2;
+                    edge = positiveDir ? hi : lo;
                     if (untransformed && (positiveDir ? edge < ocmEdge - 2 : edge > ocmEdge + 2)) {
                       return 0;
                     }
                     if (!untransformed) {
                       const outerOnly = collectOuterClippers().slice(1);
                       if (outerOnly.length > 0) {
-                        const probePastEdge = positiveDir
-                          ? Math.min(farInView, edge + 2)
-                          : Math.max(farInView, edge - 2);
                         const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
                           const afterRect = panel.getBoundingClientRect();
                           const dx = afterRect.left - panelRect.left;
                           const dy = afterRect.top - panelRect.top;
-                          const [px, py] = pt(probePastEdge);
+                          const [px, py] = pt(hi);
                           const [fx, fy] = pt(farInView);
                           return panelAt(px + dx, py + dy) || panelAt(fx + dx, fy + dy);
                         });
@@ -9569,8 +9585,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!insidePanel && !isToast) {
           // A clipped-away pixel has no panel underneath the apparent occluder.
           if (ancestorClipped && !panelAt(px, py)) continue;
-          // Corner samples outside the panel's own clip-path reveal an ancestor behind the panel, not an occluder.
-          if (panelHasClipPath && !panelAt(px, py) && composedContains(topEl, panel)) continue;
+          // Corner samples outside the panel's own clip-path have no painted panel underneath, not an occluder.
+          if (panelHasClipPath && !panelAt(px, py)) continue;
           findings.push({
             code: "OVERLAY_OCCLUDED",
             severity: "error",
