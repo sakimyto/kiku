@@ -1902,6 +1902,91 @@ for (const browser of browsers) {
           "#hdr",
           browser === "firefox" ? 108 : 20,
         ],
+        // v35 HIGH 1: outer clip-path reference boxes (content-box on all 4 sides, padding-box + border)
+        [
+          "outer-clip-path-content-box-bottom",
+          "position: relative; height: 120px; padding-bottom: 40px; clip-path: inset(0) content-box;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-content-box-top",
+          "position: relative; top: 100px; height: 120px; padding-top: 40px; clip-path: inset(0) content-box;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: -60px; width: 200px; height: 160px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-content-box-left",
+          "position: relative; left: 100px; width: 200px; height: 160px; padding-left: 40px; clip-path: inset(0) content-box;",
+          "position: relative; width: 200px; height: 160px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: -60px; top: 10px; width: 180px; height: 120px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-content-box-right",
+          "position: relative; width: 200px; height: 160px; padding-right: 40px; clip-path: inset(0) content-box;",
+          "position: relative; width: 200px; height: 160px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 80px; top: 10px; width: 220px; height: 120px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-padding-box-border-bottom",
+          "position: relative; height: 120px; border-bottom: 40px solid transparent; clip-path: inset(0) padding-box;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        // v35 HIGH 2: outer clip-path clips fixed and absolute descendants regardless of containing block
+        [
+          "outer-clip-path-120px-fixed-hdr",
+          "position: relative; height: 120px; clip-path: inset(0);",
+          "position: fixed; top: 0; left: 0; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-100px-fixed-hdr",
+          "position: relative; height: 100px; clip-path: inset(0);",
+          "position: fixed; top: 0; left: 0; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-clip-path-100px-static-outer-absolute-hdr",
+          "position: static; height: 100px; clip-path: inset(0);",
+          "position: absolute; top: 0; left: 0; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        // v35 HIGH 3: offscreen outer contain:paint + overflow-clip-margin (700px > 600px viewport)
+        // must not trigger probeMain offscreen abort or inline style mutation
+        [
+          "outer-contain-paint-700px-offscreen-clip-margin",
+          "position: relative; height: 700px; contain: paint; overflow-clip-margin: 150px;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          108,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
@@ -1909,6 +1994,7 @@ for (const browser of browsers) {
           #outer { ${outerCss} }
           #hdr { ${hdrCss} transition: opacity 1s; }
           #hdr[style*="visible"], #hdr[style*="layout"] { opacity: 0.5; }
+          #hdr[style*="visible"] #menu, #hdr[style*="layout"] #menu { visibility: hidden; }
           #menu { ${menuCss} background: #fff; }
         </style></head><body>
           <div id="outer">
