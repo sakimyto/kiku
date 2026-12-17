@@ -741,24 +741,49 @@ for (const browser of browsers) {
 
       const importantTransHtml = clipHtml.replace(
         "</style>",
-        "#hdr { transform: translateZ(0) !important; }\n</style>",
+        "#hdr { transform: translateZ(0) !important; transition: transform .3s; }\n</style>",
       );
       const impPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
       await impPage.setContent(importantTransHtml);
       await impPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
       await impPage.click("#open");
-      const impRes = await impPage.evaluate(() => {
-        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
-        const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+      const impRes = await impPage.evaluate(async () => {
+        const hdr = document.getElementById("hdr")!;
+        const menu = document.getElementById("menu")!;
+        const events: string[] = [];
+        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+          hdr.addEventListener(ev, () => events.push(ev));
+        }
+        const topBefore = Math.round(menu.getBoundingClientRect().top);
+        const r1 = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        const topAfter1 = Math.round(menu.getBoundingClientRect().top);
+        const r2 = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        const topAfter2 = Math.round(menu.getBoundingClientRect().top);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const clip1 = r1.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        const clip2 = r2.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
         return {
-          codes: r.findings.map((f: { code: string }) => f.code),
-          ancestor: clip?.measured?.ancestorSelector ?? null,
-          px: Number(clip?.measured?.clippedByPx ?? 0),
+          topBefore,
+          topAfter1,
+          topAfter2,
+          events,
+          codes1: r1.findings.map((f: { code: string }) => f.code),
+          codes2: r2.findings.map((f: { code: string }) => f.code),
+          ancestor1: clip1?.measured?.ancestorSelector ?? null,
+          px1: Number(clip1?.measured?.clippedByPx ?? 0),
+          ancestor2: clip2?.measured?.ancestorSelector ?? null,
+          px2: Number(clip2?.measured?.clippedByPx ?? 0),
         };
       });
-      expect(impRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
-      expect(impRes.ancestor).toBe("#hdr");
-      expect(Math.abs(impRes.px - 128)).toBeLessThanOrEqual(2);
+      expect(impRes.topAfter1).toBe(impRes.topBefore);
+      expect(impRes.topAfter2).toBe(impRes.topBefore);
+      expect(impRes.events).toEqual([]);
+      expect(impRes.codes1).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(impRes.codes2).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(impRes.ancestor1).toBe("#hdr");
+      expect(impRes.ancestor2).toBe("#hdr");
+      expect(Math.abs(impRes.px1 - 128)).toBeLessThanOrEqual(2);
+      expect(Math.abs(impRes.px2 - 128)).toBeLessThanOrEqual(2);
     } finally {
       await transInstance.close();
     }
@@ -841,6 +866,22 @@ for (const browser of browsers) {
         }),
       },
       {
+        label: "bottom-inset-2px",
+        expected: 0,
+        html: menuPage({
+          headerStyle: "position: relative; height: 120px; overflow: hidden;",
+          panelStyle: absoluteMenu + " clip-path: inset(0 0 106px);",
+        }),
+      },
+      {
+        label: "bottom-inset-3px",
+        expected: 3,
+        html: menuPage({
+          headerStyle: "position: relative; height: 120px; overflow: hidden;",
+          panelStyle: absoluteMenu + " clip-path: inset(0 0 105px);",
+        }),
+      },
+      {
         label: "right-3px",
         expected: 3,
         html: menuPage({
@@ -903,7 +944,43 @@ for (const browser of browsers) {
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
     );
-  }, 30_000);
+
+    const untransformedOnePxDiffHtml = menuPage({
+      outerStyle: "position: relative; height: 139px; overflow: clip;",
+      headerStyle: "position: relative; height: 120px; overflow: clip; overflow-clip-margin: 20px;",
+      panelStyle: absoluteMenu,
+    });
+    await withServer(
+      () => new Response(untransformedOnePxDiffHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        const expectedAncestor = browser === "webkit" ? "#hdr" : "#outer";
+        const expectedPx = browser === "webkit" ? 108 : 89;
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(expectedAncestor);
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
+      },
+    );
+
+    for (const [outerHeight, expectedPx] of [[139, 89], [138, 90]] as const) {
+      const doubleClipDiffHtml = menuPage({
+        outerStyle: `position: relative; height: ${outerHeight}px; overflow: hidden;`,
+        headerStyle: "position: relative; height: 140px; overflow: hidden;",
+        panelStyle: absoluteMenu + " clip-path: inset(0);",
+      });
+      await withServer(
+        () => new Response(doubleClipDiffHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+        async (url) => {
+          const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+          expect(report.partial, `outer-${outerHeight}: ` + JSON.stringify(report.partialReasons)).toBe(false);
+          expect(report.violations.map((v) => v.code), `outer-${outerHeight}`).toEqual(["ANCESTOR_CLIPPING"]);
+          expect(report.violations[0]?.measured.ancestorSelector, `outer-${outerHeight}`).toBe("#outer");
+          expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx), `outer-${outerHeight}`).toBeLessThanOrEqual(2);
+        },
+      );
+    }
+  }, 45_000);
   test(`${browser}: detects clipping on 4px-wide clip-path slits and composite protrusions without sibling occlusion FP`, async () => {
     for (const [label, clipCss] of [
       ["inset-4px-slit", "clip-path: inset(0 172px 0 24px);"],
@@ -942,7 +1019,35 @@ for (const browser of browsers) {
         expect(report.violations, "bg-sibling").toEqual([]);
       },
     );
-  }, 45_000);
+
+    const rotatedClippedHtml = menuPage({
+      headerStyle: "position: relative; height: 234px; overflow: hidden;",
+      panelStyle: "position: absolute; top: 48px; left: 50px; width: 200px; height: 180px; transform: rotate(10deg);",
+    });
+    await withServer(
+      () => new Response(rotatedClippedHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, "rotated-clipped: " + JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code), "rotated-clipped").toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector, "rotated-clipped").toBe("#hdr");
+        expect(Number(report.violations[0]?.measured.clippedByPx), "rotated-clipped").toBeGreaterThanOrEqual(7);
+      },
+    );
+
+    const rotatedCleanHtml = menuPage({
+      headerStyle: "position: relative; height: 280px; overflow: hidden;",
+      panelStyle: "position: absolute; top: 48px; left: 50px; width: 200px; height: 180px; transform: rotate(10deg);",
+    });
+    await withServer(
+      () => new Response(rotatedCleanHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, "rotated-clean: " + JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations, "rotated-clean").toEqual([]);
+      },
+    );
+  }, 60_000);
   test(`${browser}: overflow-clip-margin reduces measured clippedByPx to true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; height: 64px;",

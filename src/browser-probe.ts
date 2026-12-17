@@ -8975,18 +8975,58 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
       const panelClipPath = (getComputedStyle(panel).clipPath || "none").trim();
       const panelHasClipPath = panelClipPath !== "none";
+      const hasNonAxisTransform = (el) => {
+        let node = el;
+        while (node && node !== document.body && node !== document.documentElement) {
+          const ncs = getComputedStyle(node);
+          if (ncs.rotate && ncs.rotate !== "none" && ncs.rotate !== "0deg") return true;
+          const tr = ncs.transform;
+          if (tr && tr !== "none") {
+            const m2 = tr.match(/^matrix\\(([^)]+)\\)$/);
+            if (m2) {
+              const vals = m2[1].split(",").map(Number);
+              if (Math.abs(vals[1] || 0) > 1e-3 || Math.abs(vals[2] || 0) > 1e-3) return true;
+            } else if (tr.startsWith("matrix3d(")) {
+              const vals = tr.slice(9, -1).split(",").map(Number);
+              for (const idx of [1, 2, 3, 4, 6, 7, 8, 9, 11]) {
+                if (Math.abs(vals[idx] || 0) > 1e-3) return true;
+              }
+            }
+          }
+          node = composedParentOf(node);
+        }
+        return false;
+      };
+      const panelNeedsScanlines = panelHasClipPath || hasNonAxisTransform(panel);
       const withAncestorsUnclipped = (targets, fn) => {
         const saved = [];
+        const suppressTransformTransition = (el, cs) => {
+          const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
+          if (!props.some((p) => p === "all" || p === "transform")) return false;
+          const keep = props.filter((p) => p !== "all" && p !== "transform");
+          try {
+            for (const anim of el.getAnimations()) {
+              const tp = anim.transitionProperty;
+              if (tp && tp !== "transform" && !keep.includes(tp)) keep.push(tp);
+            }
+          } catch {}
+          el.style.setProperty("transition-property", keep.length > 0 ? keep.join(", ") : "none", "important");
+          return true;
+        };
         try {
           for (const { el, cs } of targets) {
             if (!(el instanceof HTMLElement)) continue;
             const entry = {
               el,
+              cs,
               prevStyleAttr: el.getAttribute("style"),
+              prevTransformVal: el.style.getPropertyValue("transform"),
+              prevTransformPrio: el.style.getPropertyPriority("transform"),
               prevScrollLeft: el.scrollLeft,
               prevScrollTop: el.scrollTop,
               origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
               shiftAnim: null,
+              usedImportantTransform: false,
             };
             saved.push(entry);
             if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
@@ -9007,14 +9047,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     [{ transform: nextTransform }, { transform: nextTransform }],
                     { duration: 1, fill: "forwards" },
                   );
-                  // If an !important author transform overrides the WAAPI animation, fall back to inline !important.
+                  // If an !important author transform overrides the WAAPI animation, fall back to inline !important
+                  // while suppressing transform transitions so neither the fallback nor restore triggers a transition.
                   if (getComputedStyle(el).transform === preAnimTransform) {
                     try { entry.shiftAnim.cancel(); } catch {}
                     entry.shiftAnim = null;
+                    entry.usedImportantTransform = true;
+                    suppressTransformTransition(el, cs);
                     el.style.setProperty("transform", nextTransform, "important");
+                    void getComputedStyle(el).transform;
                   }
                 } else {
+                  entry.usedImportantTransform = true;
+                  suppressTransformTransition(el, cs);
                   el.style.setProperty("transform", nextTransform, "important");
+                  void getComputedStyle(el).transform;
                 }
               }
             }
@@ -9035,9 +9082,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return fn();
         } finally {
           for (let i = saved.length - 1; i >= 0; i--) {
-            const { el, prevStyleAttr, prevScrollLeft, prevScrollTop, shiftAnim } = saved[i];
+            const { el, cs, prevStyleAttr, prevTransformVal, prevTransformPrio, prevScrollLeft, prevScrollTop, shiftAnim, usedImportantTransform } = saved[i];
             if (shiftAnim) {
               try { shiftAnim.cancel(); } catch {}
+            }
+            if (usedImportantTransform) {
+              suppressTransformTransition(el, cs);
+              if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
+              else el.style.removeProperty("transform");
+              void getComputedStyle(el).transform;
             }
             if (prevStyleAttr === null) el.removeAttribute("style");
             else el.setAttribute("style", prevStyleAttr);
@@ -9052,6 +9105,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const startEl = posEl !== panel && inTopLayer(posEl) ? panel : posEl;
         let position = getComputedStyle(startEl).position;
         let cur = composedParentOf(startEl);
+        const visitedClippers = [];
         const clampMid = (lo, hi, a, b) => {
           if (hi <= lo) return (lo + hi) / 2;
           const start = Math.max(lo, a);
@@ -9102,6 +9156,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 Math.abs(scaleY - 1) < 0.01 &&
                 (cst.transform === "none" || !cst.transform) &&
                 (cst.scale === "none" || !cst.scale);
+              const collectChainClippers = () => {
+                const list = [{ el: cur, cs: cst }, ...visitedClippers];
+                if (inTopLayer(cur)) return list;
+                let a = composedParentOf(cur);
+                while (a && a !== document.body && a !== document.documentElement) {
+                  const acs = getComputedStyle(a);
+                  if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
+                    list.push({ el: a, cs: acs });
+                  }
+                  if (inTopLayer(a)) break;
+                  a = composedParentOf(a);
+                }
+                return list;
+              };
               const collectOuterClippers = () => {
                 const list = [{ el: cur, cs: cst }];
                 if (inTopLayer(cur)) return list;
@@ -9117,7 +9185,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 return list;
               };
               let measuredClip = 0;
-              if (panelHasClipPath) {
+              if (panelNeedsScanlines) {
                 // When the panel itself carries a clip-path (any shape, reference box, or scale),
                 // measure the exact painted loss attributable to cur across multiple scanlines.
                 const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
@@ -9209,15 +9277,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (untransformed && ocmOver <= 2) return 0;
                     if (positiveDir ? farInView <= padEdge : farInView >= padEdge) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
-                    // Use exact integer CSS pixel coordinates so Blink/WebKit's fractional HitTestLocation
-                    // 1px expansion on negative (top/left) overflow clips never skews boundary differences.
+                    // Sample pixel centers (idx + 0.5) on positive edges so WebKit's closed clip-path boundary
+                    // never over-counts by 1px, and exact integers (idx) on negative edges so Blink/WebKit's
+                    // fractional HitTestLocation 1px expansion never under-counts top/left overflow clips.
+                    const mainOff = positiveDir ? 0.5 : 0;
+                    const hitPixel = (crossIdx, mainIdx) => panelAt(...pt(crossIdx + 0.5, mainIdx + mainOff));
                     const refineIntBoundary = (hitIdx, missIdx, crossCoord) => {
                       let lo = hitIdx;
                       let hi = missIdx;
                       while (Math.abs(hi - lo) > 1) {
                         const mid = lo + Math.trunc((hi - lo) / 2);
                         if (mid === lo || mid === hi) break;
-                        if (panelAt(...pt(crossCoord, mid))) lo = mid;
+                        if (hitPixel(crossCoord, mid)) lo = mid;
                         else hi = mid;
                       }
                       return { hit: lo, miss: hi };
@@ -9304,7 +9375,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         let firstMissAfter = null;
                         for (let s = 0; s < probeCoords.length; s++) {
                           const v = probeCoords[s];
-                          if (panelAt(...pt(c, v))) {
+                          if (hitPixel(c, v)) {
                             if (firstHit === null) {
                               firstHit = v;
                               if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
@@ -9335,20 +9406,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       return out;
                     });
-                    const evalLoss = (unclipped, outerOnlyTargets) => {
+                    const evalLoss = (unclipped, otherTargets) => {
                       const step = positiveDir ? 1 : -1;
                       const padInt = positiveDir ? Math.floor(padEdge) : Math.ceil(padEdge);
                       const measured = [];
                       for (const { cross, afterStartHit, afterHit } of unclipped) {
-                        if (panelAt(...pt(cross, afterHit))) continue;
+                        if (hitPixel(cross, afterHit)) continue;
                         const scanStart = positiveDir ? Math.max(Math.floor(nearLimit), Math.floor(panelStart)) : Math.min(Math.ceil(nearLimit), Math.ceil(panelStart));
                         const nearInside = padInt - step;
                         const hasNearInside =
                           (positiveDir ? nearInside >= scanStart && nearInside < afterHit : nearInside <= scanStart && nearInside > afterHit) &&
-                          panelAt(...pt(cross, nearInside));
+                          hitPixel(cross, nearInside);
                         const hasAfterStart =
                           (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) &&
-                          panelAt(...pt(cross, afterStartHit));
+                          hitPixel(cross, afterStartHit);
                         let beforeHit = null;
                         if (hasAfterStart || hasNearInside) {
                           const lo = hasAfterStart && hasNearInside
@@ -9360,36 +9431,36 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                           let found = null;
                           for (let s = 1; s < probeSteps; s++) {
                             const v = Math.round(afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps);
-                            if (panelAt(...pt(cross, v))) { found = v; break; }
+                            if (hitPixel(cross, v)) { found = v; break; }
                           }
                           if (found !== null) {
                             beforeHit = refineIntBoundary(found, afterHit, cross).hit;
                           }
                         }
-                        if (outerOnlyTargets && beforeHit !== null && (positiveDir ? beforeHit + step < padEdge - 2 : beforeHit + step > padEdge + 2)) {
+                        if (otherTargets && beforeHit !== null && (positiveDir ? beforeHit + step < padEdge - 2 : beforeHit + step > padEdge + 2)) {
                           continue;
                         }
                         measured.push({ cross, afterStartHit, afterHit, beforeHit, preInsideHit: hasNearInside });
                       }
                       let candidates = measured;
-                      if (outerOnlyTargets && outerOnlyTargets.length > 0 && measured.length > 0) {
-                        // Prove cur itself enforces the active cutoff (coincident double clip) rather than a tighter
-                        // outer clipper: lifting ONLY outer clippers (keeping cur clipped) must NOT newly reveal the
-                        // first missing pixel past beforeHit (or inside cur's boundary), and must still clip afterHit.
-                        candidates = withAncestorsUnclipped(outerOnlyTargets, () => {
+                      if (otherTargets && otherTargets.length > 0 && measured.length > 0) {
+                        // Prove cur itself enforces the active cutoff (coincident or nested double clip) rather than
+                        // another clipper: lifting all OTHER clippers in the chain (keeping ONLY cur clipped) must NOT
+                        // newly reveal the first missing pixel past beforeHit or inside cur's boundary, and must keep afterHit clipped.
+                        candidates = withAncestorsUnclipped(otherTargets, () => {
                           const afterRect = panel.getBoundingClientRect();
                           const dx = afterRect.left - panelRect.left;
                           const dy = afterRect.top - panelRect.top;
                           const dCross = Math.round(isY ? dx : dy);
                           const dMain = Math.round(isY ? dy : dx);
                           return measured.filter(({ cross, afterStartHit, afterHit, beforeHit, preInsideHit }) => {
-                            if (panelAt(...pt(cross + dCross, afterHit + dMain))) return false;
+                            if (hitPixel(cross + dCross, afterHit + dMain)) return false;
                             const nearInside = padInt - step;
-                            if (!preInsideHit && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
+                            if (!preInsideHit && hitPixel(cross + dCross, nearInside + dMain)) return false;
                             const probeCutoff = beforeHit !== null ? beforeHit + step : afterStartHit;
                             if (
                               (positiveDir ? probeCutoff <= afterHit : probeCutoff >= afterHit) &&
-                              panelAt(...pt(cross + dCross, probeCutoff + dMain))
+                              hitPixel(cross + dCross, probeCutoff + dMain)
                             ) {
                               return false;
                             }
@@ -9413,7 +9484,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       loss = Math.max(loss, evalLoss(scanUnclipped([{ el: cur, cs: cst }], true), null));
                     }
                     if (loss === 0) {
-                      const allTargets = collectOuterClippers();
+                      const allTargets = collectChainClippers();
                       if (allTargets.length > 1) {
                         loss = evalLoss(scanUnclipped(allTargets, false), allTargets.slice(1));
                         if (loss < rawOver - 2 && span > 2) {
@@ -9468,19 +9539,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (untransformed && (positiveDir ? edge < ocmEdge - 2 : edge > ocmEdge + 2)) {
                       return 0;
                     }
-                    if (!untransformed) {
-                      const outerOnly = collectOuterClippers().slice(1);
-                      if (outerOnly.length > 0) {
-                        const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
-                          const afterRect = panel.getBoundingClientRect();
-                          const dx = afterRect.left - panelRect.left;
-                          const dy = afterRect.top - panelRect.top;
-                          const [px, py] = pt(hi);
-                          const [fx, fy] = pt(farInView);
-                          return panelAt(px + dx, py + dy) || panelAt(fx + dx, fy + dy);
-                        });
-                        if (revealedByOuter) return 0;
-                      }
+                    const outerOnly = collectOuterClippers().slice(1);
+                    if (outerOnly.length > 0) {
+                      const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
+                        const afterRect = panel.getBoundingClientRect();
+                        const dx = afterRect.left - panelRect.left;
+                        const dy = afterRect.top - panelRect.top;
+                        const [px, py] = pt(hi);
+                        const [fx, fy] = pt(farInView);
+                        return panelAt(px + dx, py + dy) || panelAt(fx + dx, fy + dy);
+                      });
+                      if (revealedByOuter) return 0;
                     }
                   } else {
                     const checkEdge = untransformed ? ocmEdge : padEdge;
@@ -9555,6 +9624,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 });
                 break;
               }
+              visitedClippers.push({ el: cur, cs: cst });
             }
           }
           if (inTopLayer(cur)) break;
@@ -9585,8 +9655,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!insidePanel && !isToast) {
           // A clipped-away pixel has no panel underneath the apparent occluder.
           if (ancestorClipped && !panelAt(px, py)) continue;
-          // Corner samples outside the panel's own clip-path have no painted panel underneath, not an occluder.
-          if (panelHasClipPath && !panelAt(px, py)) continue;
+          // Corner samples outside the panel's own clip-path or rotated geometry have no painted panel underneath, not an occluder.
+          if (panelNeedsScanlines && !panelAt(px, py)) continue;
           findings.push({
             code: "OVERLAY_OCCLUDED",
             severity: "error",
