@@ -8974,35 +8974,53 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           : document;
       const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
       const panelHasClipPath = (getComputedStyle(panel).clipPath || "none").trim() !== "none";
-      const withSingleAncestorUnclipped = (el, cs, fn) => {
-        if (!(el instanceof HTMLElement)) return fn();
-        const prevStyleAttr = el.getAttribute("style");
-        const prevScrollLeft = el.scrollLeft;
-        const prevScrollTop = el.scrollTop;
+      const withAncestorsUnclipped = (targets, fn) => {
+        const saved = [];
         try {
-          if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
-            el.style.setProperty("overflow-x", "visible", "important");
-            el.style.setProperty("overflow-y", "visible", "important");
-          }
-          if (cs.contentVisibility === "auto") {
-            el.style.setProperty("content-visibility", "visible", "important");
-          }
-          if ((cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict")) {
-            const cVal = cs.contain.trim();
-            const nextContain =
-              cVal === "strict"
-                ? "size layout style"
-                : cVal === "content"
-                  ? "layout style"
-                  : Array.from(new Set(cVal.split(/\\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
-            el.style.setProperty("contain", nextContain, "important");
+          for (const { el, cs } of targets) {
+            if (!(el instanceof HTMLElement)) continue;
+            const entry = {
+              el,
+              prevStyleAttr: el.getAttribute("style"),
+              prevScrollLeft: el.scrollLeft,
+              prevScrollTop: el.scrollTop,
+              origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
+            };
+            saved.push(entry);
+            if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+              el.style.setProperty("overflow-x", "visible", "important");
+              el.style.setProperty("overflow-y", "visible", "important");
+              // Counter-translate in the ancestor's own local coordinate space so resetting scrollTop/scrollLeft
+              // keeps descendants at their exact pre-unclip viewport coordinates under any ancestor scale/rotation.
+              if (entry.prevScrollLeft || entry.prevScrollTop) {
+                const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
+                const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
+                el.style.setProperty("transform", nextTransform, "important");
+              }
+            }
+            if (cs.contentVisibility === "auto") {
+              el.style.setProperty("content-visibility", "visible", "important");
+            }
+            if ((cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict")) {
+              const cVal = cs.contain.trim();
+              const nextContain =
+                cVal === "strict"
+                  ? "size layout style"
+                  : cVal === "content"
+                    ? "layout style"
+                    : Array.from(new Set(cVal.split(/\\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
+              el.style.setProperty("contain", nextContain, "important");
+            }
           }
           return fn();
         } finally {
-          if (prevStyleAttr === null) el.removeAttribute("style");
-          else el.setAttribute("style", prevStyleAttr);
-          if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
-          if (prevScrollTop) el.scrollTop = prevScrollTop;
+          for (let i = saved.length - 1; i >= 0; i--) {
+            const { el, prevStyleAttr, prevScrollLeft, prevScrollTop } = saved[i];
+            if (prevStyleAttr === null) el.removeAttribute("style");
+            else el.setAttribute("style", prevStyleAttr);
+            if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
+            if (prevScrollTop) el.scrollTop = prevScrollTop;
+          }
         }
       };
       let ancestorClipped = false;
@@ -9036,9 +9054,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               (!isInFlowDisclosure && overflowY === "auto" && overflowX === "hidden");
             if (clipsX || clipsY) {
               const cRect = cur.getBoundingClientRect();
-              const ocm = resolveOverflowClipInfo(cur, cst, cRect.width, cRect.height);
-              const scaleX = cur instanceof HTMLElement && cur.offsetWidth > 0 ? cRect.width / cur.offsetWidth : 1;
-              const scaleY = cur instanceof HTMLElement && cur.offsetHeight > 0 ? cRect.height / cur.offsetHeight : 1;
+              // Compute overflow-clip-margin on untransformed dimensions, then apply live scale once.
+              const ocm = resolveOverflowClipInfo(cur, cst);
+              const scaleX = ocm.ancW > 0 ? cRect.width / ocm.ancW : 1;
+              const scaleY = ocm.ancH > 0 ? cRect.height / ocm.ancH : 1;
               const padLeft = cRect.left + ocm.bL * scaleX;
               const padRight = cRect.right - ocm.bR * scaleX;
               const padTop = cRect.top + ocm.bT * scaleY;
@@ -9054,16 +9073,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (left > right || top > bottom) break;
               const midX = clampMid(left, right, clipsX ? padLeft : -Infinity, clipsX ? padRight : Infinity);
               const midY = clampMid(top, bottom, clipsY ? padTop : -Infinity, clipsY ? padBottom : Infinity);
-              const untransformed = (cst.transform === "none" || !cst.transform) && (cst.scale === "none" || !cst.scale);
+              const untransformed =
+                Math.abs(scaleX - 1) < 0.01 &&
+                Math.abs(scaleY - 1) < 0.01 &&
+                (cst.transform === "none" || !cst.transform) &&
+                (cst.scale === "none" || !cst.scale);
               let measuredClip = 0;
               if (panelHasClipPath) {
                 // When the panel itself carries a clip-path (any shape, reference box, or scale),
-                // measure the exact painted loss attributable solely to cur across multiple scanlines
-                // by temporarily unclipping only cur and restoring its exact style attribute.
+                // measure the exact painted loss attributable to cur across multiple scanlines.
                 const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
                 const rawClipX = clipsX && (panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
                 if (rawClipY || rawClipX) {
                   const fracs = [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92];
+                  const collectOuterClippers = () => {
+                    const list = [{ el: cur, cs: cst }];
+                    if (inTopLayer(cur)) return list;
+                    let a = composedParentOf(cur);
+                    while (a && a !== document.body && a !== document.documentElement) {
+                      const acs = getComputedStyle(a);
+                      if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
+                        list.push({ el: a, cs: acs });
+                      }
+                      if (inTopLayer(a)) break;
+                      a = composedParentOf(a);
+                    }
+                    return list;
+                  };
                   const measureAxisWithClipPath = (isY, positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, nearLimit, crossLo, crossHi) => {
                     const rawOver = positiveDir ? panelEnd - padEdge : padEdge - panelEnd;
                     if (rawOver <= 2) return 0;
@@ -9071,12 +9107,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (untransformed && ocmOver <= 2) return 0;
                     if (positiveDir ? farInView <= padEdge : farInView >= padEdge) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
-                    const samples = [];
-                    for (const f of fracs) {
-                      const cross = crossLo + (crossHi - crossLo) * f;
-                      samples.push(cross);
-                    }
-                    const unclipped = withSingleAncestorUnclipped(cur, cst, () => {
+                    const samples = fracs.map((f) => crossLo + (crossHi - crossLo) * f);
+                    const scanUnclipped = (targets) => withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
                       const dy = afterRect.top - panelRect.top;
@@ -9090,15 +9122,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       for (const cross of samples) {
                         const c = cross + dCross;
                         if (c < crossMin || c > crossMax) continue;
+                        const fullStart = positiveDir ? Math.max(mainMin, nearLimit + dMain) : Math.min(mainMax, nearLimit + dMain);
                         const startScan = positiveDir ? Math.max(mainMin, padEdge + dMain) : Math.min(mainMax, padEdge + dMain);
                         const endScan = positiveDir ? Math.min(mainMax, farInView + dMain) : Math.max(mainMin, farInView + dMain);
                         if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
                         const steps = 12;
+                        let firstHit = null;
+                        let prevMissBeforeFirst = null;
                         let bestHit = null;
                         let firstMissAfter = null;
                         for (let s = 0; s <= steps; s++) {
                           const v = startScan + ((endScan - startScan) * s) / steps;
                           if (panelAt(...pt(c, v))) {
+                            if (firstHit === null) {
+                              firstHit = v;
+                              if (s > 0) prevMissBeforeFirst = startScan + ((endScan - startScan) * (s - 1)) / steps;
+                            }
                             bestHit = v;
                             firstMissAfter = null;
                           } else if (bestHit !== null && firstMissAfter === null) {
@@ -9116,46 +9155,84 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             }
                             bestHit = lo;
                           }
-                          out.push({ cross, afterEnd: bestHit - dMain });
+                          let afterStart = firstHit;
+                          if (prevMissBeforeFirst !== null) {
+                            let lo = prevMissBeforeFirst;
+                            let hi = firstHit;
+                            for (let k = 0; k < 6; k++) {
+                              const mid = (lo + hi) / 2;
+                              if (panelAt(...pt(c, mid))) hi = mid;
+                              else lo = mid;
+                            }
+                            afterStart = hi;
+                          } else if (positiveDir ? fullStart < startScan : fullStart > startScan) {
+                            // Hit right at padEdge; check if visible region extends inward.
+                            afterStart = startScan;
+                          }
+                          out.push({ cross, afterStart: afterStart - dMain, afterEnd: bestHit - dMain });
                         }
                       }
                       return out;
                     });
-                    let maxLoss = 0;
-                    for (const { cross, afterEnd } of unclipped) {
-                      if (panelAt(...pt(cross, afterEnd))) continue;
-                      const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 1) : Math.min(nearLimit, panelStart - 1);
-                      let beforeEnd = padEdge;
-                      if (positiveDir ? scanStart < afterEnd : scanStart > afterEnd) {
-                        // Find the last visible point on this scanline before cur clipped it.
-                        let lo = scanStart;
-                        let hi = afterEnd;
-                        if (!panelAt(...pt(cross, lo))) {
+                    const evalLoss = (unclipped, requireCurBoundary) => {
+                      const step = positiveDir ? 1 : -1;
+                      let maxLoss = 0;
+                      for (const { cross, afterStart, afterEnd } of unclipped) {
+                        if (panelAt(...pt(cross, afterEnd))) continue;
+                        const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 1) : Math.min(nearLimit, panelStart - 1);
+                        const nearInside = padEdge - step;
+                        const hasNearInside =
+                          (positiveDir ? nearInside >= scanStart && nearInside < afterEnd : nearInside <= scanStart && nearInside > afterEnd) &&
+                          panelAt(...pt(cross, nearInside));
+                        let beforeEnd = null;
+                        if (hasNearInside) {
+                          let lo = nearInside;
+                          let hi = afterEnd;
+                          for (let k = 0; k < 8; k++) {
+                            const mid = (lo + hi) / 2;
+                            if (panelAt(...pt(cross, mid))) lo = mid;
+                            else hi = mid;
+                          }
+                          beforeEnd = lo;
+                        } else if (positiveDir ? scanStart < afterEnd : scanStart > afterEnd) {
                           const probeSteps = 8;
                           let found = null;
-                          for (let s = 1; s < probeSteps; s++) {
+                          for (let s = 0; s < probeSteps; s++) {
                             const v = scanStart + ((afterEnd - scanStart) * s) / probeSteps;
                             if (panelAt(...pt(cross, v))) { found = v; break; }
                           }
-                          if (found === null) {
-                            // Entire visible segment past scanStart was clipped by cur.
-                            const loss = Math.abs(afterEnd - scanStart);
-                            if (loss > maxLoss) maxLoss = loss;
+                          if (found !== null) {
+                            let lo = found;
+                            let hi = afterEnd;
+                            for (let k = 0; k < 8; k++) {
+                              const mid = (lo + hi) / 2;
+                              if (panelAt(...pt(cross, mid))) lo = mid;
+                              else hi = mid;
+                            }
+                            beforeEnd = lo;
+                          }
+                        }
+                        if (requireCurBoundary) {
+                          // When outer clippers were also lifted, only attribute to cur if the observed
+                          // cutoff occurs at or beyond cur's own boundary (not earlier inside a tighter outer clipper).
+                          if (beforeEnd !== null && (positiveDir ? beforeEnd < padEdge - 2 : beforeEnd > padEdge + 2)) {
                             continue;
                           }
-                          lo = found;
                         }
-                        for (let k = 0; k < 8; k++) {
-                          const mid = (lo + hi) / 2;
-                          if (panelAt(...pt(cross, mid))) lo = mid;
-                          else hi = mid;
-                        }
-                        beforeEnd = lo;
+                        const effectiveStart = beforeEnd !== null ? beforeEnd : afterStart;
+                        const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
+                        if (loss > maxLoss) maxLoss = loss;
                       }
-                      const loss = positiveDir ? afterEnd - beforeEnd : beforeEnd - afterEnd;
-                      if (loss > maxLoss) maxLoss = loss;
+                      return maxLoss > 2 ? maxLoss : 0;
+                    };
+                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }]), false);
+                    if (loss === 0) {
+                      const allTargets = collectOuterClippers();
+                      if (allTargets.length > 1) {
+                        loss = evalLoss(scanUnclipped(allTargets), true);
+                      }
                     }
-                    return maxLoss > 2 ? maxLoss : 0;
+                    return loss;
                   };
                   if (clipsY) {
                     measuredClip = Math.max(
