@@ -8982,9 +8982,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const entry = {
               el,
               prevStyleAttr: el.getAttribute("style"),
+              prevTransformVal: el.style.getPropertyValue("transform"),
+              prevTransformPrio: el.style.getPropertyPriority("transform"),
               prevScrollLeft: el.scrollLeft,
               prevScrollTop: el.scrollTop,
               origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
+              shifted: false,
             };
             saved.push(entry);
             if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
@@ -8993,6 +8996,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               // Counter-translate in the ancestor's own local coordinate space so resetting scrollTop/scrollLeft
               // keeps descendants at their exact pre-unclip viewport coordinates under any ancestor scale/rotation.
               if (entry.prevScrollLeft || entry.prevScrollTop) {
+                entry.shifted = true;
                 el.style.setProperty("transition", "none", "important");
                 const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
                 const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
@@ -9016,7 +9020,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return fn();
         } finally {
           for (let i = saved.length - 1; i >= 0; i--) {
-            const { el, prevStyleAttr, prevScrollLeft, prevScrollTop } = saved[i];
+            const { el, prevStyleAttr, prevTransformVal, prevTransformPrio, prevScrollLeft, prevScrollTop, shifted } = saved[i];
+            if (shifted) {
+              // Restore transform while transition is still disabled and flush computed style so restoring
+              // the raw style attribute cannot trigger a reverse CSS transition animation.
+              el.style.setProperty("transition", "none", "important");
+              if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
+              else el.style.removeProperty("transform");
+              void getComputedStyle(el).transform;
+            }
             if (prevStyleAttr === null) el.removeAttribute("style");
             else el.setAttribute("style", prevStyleAttr);
             if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
@@ -9108,12 +9120,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (positiveDir ? farInView <= padEdge : farInView >= padEdge) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
                     const span = Math.max(0, crossHi - crossLo);
-                    const lineCount = Math.min(25, Math.max(9, Math.ceil(span / 10)));
-                    const samples = [];
+                    const lineCount = Math.min(120, Math.max(9, Math.ceil(span / 8)));
+                    const sampleSet = [];
                     for (let i = 0; i < lineCount; i++) {
-                      const f = (i + 0.5) / lineCount;
-                      samples.push(crossLo + span * f);
+                      sampleSet.push(crossLo + (span * (i + 0.5)) / lineCount);
                     }
+                    for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
+                      sampleSet.push(crossLo + span * f);
+                    }
+                    const samples = sampleSet;
                     const scanUnclipped = (targets) => withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
@@ -9181,31 +9196,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     });
                     const evalLoss = (unclipped, outerOnlyTargets) => {
                       const step = positiveDir ? 1 : -1;
-                      let filtered = unclipped;
-                      if (outerOnlyTargets && outerOnlyTargets.length > 0 && unclipped.length > 0) {
-                        // Prove cur itself is necessary (not solely an outer clipper) and not masked by a tighter outer clipper:
-                        // lifting ONLY outer clippers (keeping cur clipped) must still clip afterEnd, and must not newly
-                        // reveal pixels inside cur's own boundary that were already hidden before.
-                        const preInsideHit = unclipped.map(({ cross }) => {
-                          const nearInside = padEdge - step;
-                          return panelAt(...pt(cross, nearInside));
-                        });
-                        filtered = withAncestorsUnclipped(outerOnlyTargets, () => {
-                          const afterRect = panel.getBoundingClientRect();
-                          const dx = afterRect.left - panelRect.left;
-                          const dy = afterRect.top - panelRect.top;
-                          const dCross = isY ? dx : dy;
-                          const dMain = isY ? dy : dx;
-                          return unclipped.filter(({ cross, afterEnd }, idx) => {
-                            if (panelAt(...pt(cross + dCross, afterEnd + dMain))) return false;
-                            const nearInside = padEdge - step;
-                            if (!preInsideHit[idx] && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
-                            return true;
-                          });
-                        });
-                      }
-                      let maxLoss = 0;
-                      for (const { cross, afterStart, afterEnd } of filtered) {
+                      const measured = [];
+                      for (const { cross, afterStart, afterEnd } of unclipped) {
                         if (panelAt(...pt(cross, afterEnd))) continue;
                         const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 1) : Math.min(nearLimit, panelStart - 1);
                         const nearInside = padEdge - step;
@@ -9243,6 +9235,38 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         if (outerOnlyTargets && beforeEnd !== null && (positiveDir ? beforeEnd < padEdge - 2 : beforeEnd > padEdge + 2)) {
                           continue;
                         }
+                        measured.push({ cross, afterStart, afterEnd, beforeEnd, preInsideHit: hasNearInside });
+                      }
+                      let candidates = measured;
+                      if (outerOnlyTargets && outerOnlyTargets.length > 0 && measured.length > 0) {
+                        // Prove cur itself enforces the active cutoff (coincident double clip) rather than a tighter
+                        // outer clipper: lifting ONLY outer clippers (keeping cur clipped) must NOT newly reveal pixels
+                        // past the current cutoff (beforeEnd + 2*step) or inside cur's boundary, and must still clip afterEnd.
+                        candidates = withAncestorsUnclipped(outerOnlyTargets, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = afterRect.left - panelRect.left;
+                          const dy = afterRect.top - panelRect.top;
+                          const dCross = isY ? dx : dy;
+                          const dMain = isY ? dy : dx;
+                          return measured.filter(({ cross, afterEnd, beforeEnd, preInsideHit }) => {
+                            if (panelAt(...pt(cross + dCross, afterEnd + dMain))) return false;
+                            const nearInside = padEdge - step;
+                            if (!preInsideHit && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
+                            if (beforeEnd !== null) {
+                              const justPastCutoff = beforeEnd + 2 * step;
+                              if (
+                                (positiveDir ? justPastCutoff < afterEnd : justPastCutoff > afterEnd) &&
+                                panelAt(...pt(cross + dCross, justPastCutoff + dMain))
+                              ) {
+                                return false;
+                              }
+                            }
+                            return true;
+                          });
+                        });
+                      }
+                      let maxLoss = 0;
+                      for (const { afterStart, afterEnd, beforeEnd } of candidates) {
                         const effectiveStart = beforeEnd !== null ? beforeEnd : afterStart;
                         const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
                         if (loss > maxLoss) maxLoss = loss;
