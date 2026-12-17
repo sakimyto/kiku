@@ -1573,12 +1573,14 @@ for (const browser of browsers) {
       expect(leakRes.sheetCountAfter).toBe(1);
       expect(leakRes.peAfter).toBe("none");
 
-      // v25 HIGH 2 + v26 HIGH 1 + v27 HIGH 2: inline static overflow-x: clip !important + transitioning (paused) AND finished
-      // overflow-y (including self-clipped horizontal overhang) must unclip without mutating inline style
+      // v25 HIGH 2 + v26 HIGH 1 + v27 HIGH 2 + v28 HIGH 2: inline static overflow-x: clip !important + transitioning (paused) AND finished
+      // overflow-y (including self-clipped calc() and circle() horizontal overhang) must unclip without mutating inline style
       for (const [label, finishTransition, menuPosCss, expectedPx] of [
         ["inline-single-axis-paused", false, "left: 8px; clip-path: inset(0 0 110px);", 0],
         ["inline-single-axis-finished", true, "left: 8px; clip-path: inset(0 0 110px);", 0],
         ["inline-single-axis-finished-self-clipped-x", true, "left: 320px; clip-path: inset(0 25px 110px 0);", 0],
+        ["inline-single-axis-finished-calc-x", true, "left: 320px; clip-path: inset(0 calc(10% + 5px) 110px 0);", 0],
+        ["inline-single-axis-finished-circle-x", true, "left: 320px; clip-path: circle(30px at 80px 35px);", 0],
         ["inline-single-axis-finished-self-clipped-x-real-y-clip", true, "left: 320px; clip-path: inset(0 25px 0 0);", 108],
       ] as const) {
         const inlineSingleAxisPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
@@ -1645,18 +1647,41 @@ for (const browser of browsers) {
         }
       }
 
-      // v27 HIGH 1: inline fallback on an outer ancestor must roll back if [style*=...] mutates an intermediate wrapper's clip-path
-      for (const [label, hdrInline, attrToken] of [
-        ["intermediate-wrap-contain-important", "contain:paint !important", "layout"],
-        ["intermediate-wrap-overflow-important", "overflow:hidden !important", "visible"],
+      // v27 HIGH 1 + v28 HIGH 1: inline !important on an outer ancestor over an intermediate clipping wrapper
+      // (clip-path: inset(0), content-box padding-bottom, or auto/hidden height change) must produce 0 FP AND 0 style mutations
+      for (const [label, hdrInline, wrapCss, trapCss] of [
+        [
+          "intermediate-wrap-contain-important",
+          "contain:paint !important",
+          "position: relative; height: 118px; clip-path: inset(0);",
+          '#hdr[style*="layout"] #wrap { clip-path: none; }',
+        ],
+        [
+          "intermediate-wrap-overflow-important",
+          "overflow:hidden !important",
+          "position: relative; height: 118px; clip-path: inset(0);",
+          '#hdr[style*="visible"] #wrap { clip-path: none; }',
+        ],
+        [
+          "intermediate-wrap-content-box-padding",
+          "overflow:hidden !important",
+          "position: relative; height: 228px; box-sizing: border-box; padding-bottom: 110px; clip-path: inset(0) content-box;",
+          '#hdr[style*="visible"] #wrap { padding-bottom: 0; }',
+        ],
+        [
+          "intermediate-wrap-auto-hidden-height",
+          "overflow:auto hidden !important",
+          "position: relative; height: 118px; clip-path: inset(0);",
+          '#hdr[style*="visible"] #wrap { height: 228px; }',
+        ],
       ] as const) {
         const midWrapPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await midWrapPage.setContent(`<!doctype html><html><head><style>
           body { margin: 0; background: #fff; color: #111; }
           #hdr { position: relative; width: 500px; height: 120px; }
-          #wrap { position: relative; height: 118px; clip-path: inset(0); }
+          #wrap { ${wrapCss} }
           #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
-          #hdr[style*="${attrToken}"] #wrap { clip-path: none; }
+          ${trapCss}
         </style></head><body>
           <header id="hdr" style="${hdrInline}">
             <div id="wrap">
@@ -1668,14 +1693,105 @@ for (const browser of browsers) {
         await midWrapPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
         const midWrapRes = await midWrapPage.evaluate(() => {
           const hdr = document.getElementById("hdr")!;
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
           const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          mo.disconnect();
           return {
+            muts,
             styleAfter: hdr.getAttribute("style"),
             codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
           };
         });
+        expect(midWrapRes.muts, label).toEqual([]);
         expect(midWrapRes.styleAfter, label).toBe(hdrInline);
         expect(midWrapRes.codes, label).toEqual([]);
+      }
+
+      // v28 HIGH 3: an exception inside chainGeomChanged() after inline overflow mutation must still restore the original inline style
+      const inlineThrowPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await inlineThrowPage.setContent(`<!doctype html><html><head><style>
+        body { margin: 0; }
+        #hdr { position: relative; width: 500px; height: 120px; }
+        #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+      </style></head><body>
+        <header id="hdr" style="overflow:hidden !important">
+          <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+          <div id="menu" role="menu"><button role="menuitem">One</button></div>
+        </header>
+      </body></html>`);
+      await inlineThrowPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const inlineThrowRes = await inlineThrowPage.evaluate(() => {
+        const hdr = document.getElementById("hdr")!;
+        const menu = document.getElementById("menu")!;
+        // Force inline fallback path by disabling WAAPI on menu
+        const origMenuAnimate = menu.animate;
+        (menu as unknown as { animate?: typeof menu.animate }).animate = undefined;
+        const origGcs = window.getComputedStyle;
+        let injected = false;
+        window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+          if (!injected && el === menu && hdr.style.getPropertyValue("overflow-y") === "visible") {
+            injected = true;
+            throw new Error("boom-in-chain-geom");
+          }
+          return origGcs.call(window, el, pseudo);
+        }) as typeof window.getComputedStyle;
+        let err = "";
+        try {
+          window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        } catch (e) {
+          err = String(e);
+        } finally {
+          window.getComputedStyle = origGcs;
+          menu.animate = origMenuAnimate;
+        }
+        return {
+          injected,
+          err,
+          styleAfter: hdr.getAttribute("style"),
+          overflowYAfter: getComputedStyle(hdr).overflowY,
+        };
+      });
+      expect(inlineThrowRes.injected).toBe(true);
+      expect(inlineThrowRes.err).toBe("Error: boom-in-chain-geom");
+      expect(inlineThrowRes.styleAfter).toBe("overflow:hidden !important");
+      expect(inlineThrowRes.overflowYAfter).toBe("hidden");
+
+      // v28 MEDIUM: negatively scaled (scaleX(-1)) panel with clip-path inset must still detect real horizontal clipping
+      for (const [label, hdrAttr] of [
+        ["scaleX-neg1-stylesheet-overflow", ""],
+        ["scaleX-neg1-inline-important-overflow", ' style="overflow:hidden !important"'],
+      ] as const) {
+        const flipPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await flipPage.setContent(`<!doctype html><html><head><style>
+          body { margin: 0; background: #fff; color: #111; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow: hidden; }
+          #menu { position: absolute; left: 320px; top: 48px; width: 200px; height: 180px; transform: scaleX(-1); clip-path: inset(0 25px 110px 0); background: #fff; }
+        </style></head><body>
+          <header id="hdr"${hdrAttr}>
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`);
+        await flipPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const flipRes = await flipPage.evaluate(() => {
+          const hdr = document.getElementById("hdr")!;
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          mo.disconnect();
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            muts,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        });
+        expect(flipRes.muts, label).toEqual([]);
+        expect(flipRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(Math.abs(flipRes.px - 20), label).toBeLessThanOrEqual(2);
       }
 
       // v25 HIGH 3 + v26 MEDIUM: an exception during restoreScrubbedTransitions's style flush in finally must not skip

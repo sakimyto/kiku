@@ -9628,8 +9628,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (!entry.sheetOverride) return;
               for (const k of propNames) entry.sheetOverride.remove(k);
             };
-            const hasScrollbarAxis =
-              cs.overflowX === "auto" || cs.overflowY === "auto" || cs.overflowX === "scroll" || cs.overflowY === "scroll";
+            const hasVScrollbar =
+              el.offsetWidth - el.clientWidth - parseFloat(cs.borderLeftWidth || "0") - parseFloat(cs.borderRightWidth || "0") > 1;
+            const hasHScrollbar =
+              el.offsetHeight - el.clientHeight - parseFloat(cs.borderTopWidth || "0") - parseFloat(cs.borderBottomWidth || "0") > 1;
             const captureChainGeom = () => {
               const nodes = [panel];
               let cn = composedParentOf(panel);
@@ -9648,6 +9650,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   contain: ncs.contain || "none",
                   contentVisibility: ncs.contentVisibility || "visible",
                   maskImage: ncs.maskImage || ncs.webkitMaskImage || "none",
+                  paddingTop: ncs.paddingTop,
+                  paddingRight: ncs.paddingRight,
+                  paddingBottom: ncs.paddingBottom,
+                  paddingLeft: ncs.paddingLeft,
+                  borderTopWidth: ncs.borderTopWidth,
+                  borderRightWidth: ncs.borderRightWidth,
+                  borderBottomWidth: ncs.borderBottomWidth,
+                  borderLeftWidth: ncs.borderLeftWidth,
+                  transform: ncs.transform || "none",
+                  translate: ncs.translate || "none",
+                  scale: ncs.scale || "none",
+                  rotate: ncs.rotate || "none",
                   top: r.top,
                   left: r.left,
                   width: r.width,
@@ -9657,8 +9671,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             };
             const chainGeomChanged = (snap) => {
               if (!snap) return false;
-              const checkPos = !entry.prevScrollLeft && !entry.prevScrollTop && !hasScrollbarAxis;
-              const checkSize = !hasScrollbarAxis;
+              const checkPos = !entry.prevScrollLeft && !entry.prevScrollTop && !hasVScrollbar && !hasHScrollbar;
               for (const s of snap) {
                 const ncs = getComputedStyle(s.n);
                 if (
@@ -9667,12 +9680,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   ncs.overflowY !== s.overflowY ||
                   (ncs.contain || "none") !== s.contain ||
                   (ncs.contentVisibility || "visible") !== s.contentVisibility ||
-                  (ncs.maskImage || ncs.webkitMaskImage || "none") !== s.maskImage
+                  (ncs.maskImage || ncs.webkitMaskImage || "none") !== s.maskImage ||
+                  ncs.paddingTop !== s.paddingTop ||
+                  ncs.paddingRight !== s.paddingRight ||
+                  ncs.paddingBottom !== s.paddingBottom ||
+                  ncs.paddingLeft !== s.paddingLeft ||
+                  ncs.borderTopWidth !== s.borderTopWidth ||
+                  ncs.borderRightWidth !== s.borderRightWidth ||
+                  ncs.borderBottomWidth !== s.borderBottomWidth ||
+                  ncs.borderLeftWidth !== s.borderLeftWidth ||
+                  (ncs.transform || "none") !== s.transform ||
+                  (ncs.translate || "none") !== s.translate ||
+                  (ncs.scale || "none") !== s.scale ||
+                  (ncs.rotate || "none") !== s.rotate
                 ) {
                   return true;
                 }
                 const r = s.n.getBoundingClientRect();
-                if (checkSize && (Math.abs(r.width - s.width) > 0.5 || Math.abs(r.height - s.height) > 0.5)) return true;
+                if (!hasVScrollbar && Math.abs(r.width - s.width) > 0.5) return true;
+                if (!hasHScrollbar && Math.abs(r.height - s.height) > 0.5) return true;
                 if (checkPos && (Math.abs(r.top - s.top) > 0.5 || Math.abs(r.left - s.left) > 0.5)) return true;
               }
               return false;
@@ -9772,20 +9798,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     const prevStaticPrio = el.style.getPropertyPriority(staticAxis);
                     if (prevStaticPrio === "important") {
                       const preGeom = captureChainGeom();
+                      entry.mutatedInlineStyle = true;
                       const didSup = allowDiscrete && suppressTransitionProps(el, cs, [staticAxis]);
+                      if (didSup && !entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
                       el.style.setProperty(staticAxis, "visible", "important");
                       if (chainGeomChanged(preGeom)) {
-                        if (didSup) void getComputedStyle(el).overflowX;
+                        if (didSup) {
+                          if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
+                          else el.style.removeProperty(staticAxis);
+                          void getComputedStyle(el).overflowX;
+                        }
                         restoreStyleAttrClean(el, entry.prevStyleAttr);
+                        entry.mutatedInlineStyle = false;
                       } else {
                         const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
                         if (scrubbed) {
-                          if (didSup && !entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
-                          entry.mutatedInlineStyle = true;
                           entry.unclipScrubbed.push(...scrubbed);
                           done = true;
                         } else {
                           restoreStyleAttrClean(el, entry.prevStyleAttr);
+                          entry.mutatedInlineStyle = false;
                         }
                       }
                     }
@@ -9822,7 +9854,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               }
               if (!done && !hasActiveOv) {
                 const preGeom = captureChainGeom();
+                entry.mutatedInlineStyle = true;
                 const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"]);
+                if (didSup) {
+                  for (const p of ["overflow", "overflow-x", "overflow-y"]) {
+                    if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
+                  }
+                }
                 el.style.setProperty("overflow-x", "visible", "important");
                 el.style.setProperty("overflow-y", "visible", "important");
                 if (chainGeomChanged(preGeom)) {
@@ -9834,13 +9872,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     void getComputedStyle(el).overflowX;
                   }
                   restoreStyleAttrClean(el, entry.prevStyleAttr);
-                } else {
-                  if (didSup) {
-                    for (const p of ["overflow", "overflow-x", "overflow-y"]) {
-                      if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
-                    }
-                  }
-                  entry.mutatedInlineStyle = true;
+                  entry.mutatedInlineStyle = false;
                 }
               }
             }
@@ -9864,7 +9896,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
                 if (!done) {
                   const preGeom = captureChainGeom();
+                  entry.mutatedInlineStyle = true;
                   const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"]);
+                  if (didSup && !entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
                   el.style.setProperty("content-visibility", "visible", "important");
                   if (chainGeomChanged(preGeom)) {
                     if (didSup) {
@@ -9873,9 +9907,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       void getComputedStyle(el).contentVisibility;
                     }
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
-                  } else {
-                    if (didSup && !entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
-                    entry.mutatedInlineStyle = true;
+                    entry.mutatedInlineStyle = false;
                   }
                 }
               }
@@ -9900,7 +9932,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
                 if (!done) {
                   const preGeom = captureChainGeom();
+                  entry.mutatedInlineStyle = true;
                   const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["contain"]);
+                  if (didSup && !entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
                   el.style.setProperty("contain", nextContainVal, "important");
                   if (chainGeomChanged(preGeom)) {
                     if (didSup) {
@@ -9909,9 +9943,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       void getComputedStyle(el).contain;
                     }
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
-                  } else {
-                    if (didSup && !entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
-                    entry.mutatedInlineStyle = true;
+                    entry.mutatedInlineStyle = false;
                   }
                 }
               }
@@ -10434,7 +10466,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const clipHintX = [];
                   const clipHintY = [];
                   const addHint = (arr, v) => { if (Number.isFinite(v)) arr.push(v); };
-                  const canBoundInset = !curRotated && !hasNonAxisTransform(panel) && !/\\b(?:margin-box|view-box)\\b/i.test(panelClipPath);
+                  const panelLinM = getCumulativeLinearMatrix(panel);
+                  const panelPositiveAxisAligned =
+                    panelLinM.a > 1e-3 &&
+                    panelLinM.d > 1e-3 &&
+                    Math.abs(panelLinM.b) <= 1e-3 &&
+                    Math.abs(panelLinM.c) <= 1e-3;
+                  const canBoundInset = !curRotated && panelPositiveAxisAligned && !/\\b(?:margin-box|view-box)\\b/i.test(panelClipPath);
                   const canBoundBorderBox = canBoundInset && !/\\b(?:content-box|padding-box)\\b/i.test(panelClipPath);
                   let clipMinX = panelRect.left;
                   let clipMaxX = panelRect.right;
@@ -10574,7 +10612,213 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     }
                     const mainHints = isY ? clipHintY : clipHintX;
                     const scanAxis = curRotated ? "both" : (isY ? "y" : "x");
-                    const scanUnclipped = (targets, fine) => withAncestorsUnclipped(targets, () => {
+                    const needsInlineMutationForEl = (el, cs, ax) => {
+                      if (!(el instanceof HTMLElement)) return false;
+                      const impOx = el.style.getPropertyPriority("overflow-x") === "important";
+                      const impOy = el.style.getPropertyPriority("overflow-y") === "important";
+                      const impContain =
+                        el.style.getPropertyPriority("contain") === "important" &&
+                        (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+                      const impCv = el.style.getPropertyPriority("content-visibility") === "important" && cs.contentVisibility === "auto";
+                      if (impContain || impCv) return true;
+                      if (ax === "y") return impOy && cs.overflowY !== "visible";
+                      if (ax === "x") return impOx && cs.overflowX !== "visible";
+                      return (impOx && cs.overflowX !== "visible") || (impOy && cs.overflowY !== "visible");
+                    };
+                    // Zero-mutation WAAPI child-shift scanner for ancestors with inline !important clipping
+                    // (e.g. style="overflow-x: clip !important" or style="contain: paint !important").
+                    // Translates cur's direct child containing panel into cur's visible padding box so
+                    // panel/wrapper clip-path and calc()/circle()/scaleX(-1) geometry are measured live
+                    // with zero DOM attribute mutations and zero [style*=...] selector side effects.
+                    const tryScanByShiftingChild = (targetEl, fine) => {
+                      if (curRotated || !(targetEl instanceof HTMLElement)) return null;
+                      let shiftTarget = panel;
+                      while (shiftTarget && composedParentOf(shiftTarget) !== targetEl) {
+                        shiftTarget = composedParentOf(shiftTarget);
+                      }
+                      if (!shiftTarget || composedParentOf(shiftTarget) !== targetEl || typeof shiftTarget.animate !== "function") {
+                        return null;
+                      }
+                      const viewMain = isY ? window.innerHeight : window.innerWidth;
+                      const viewCross = isY ? window.innerWidth : window.innerHeight;
+                      const elPadStart = isY ? padTop : padLeft;
+                      const elPadEnd = isY ? padBottom : padRight;
+                      const winMin = Math.max(0.5, elPadStart + 1);
+                      const winMax = Math.min(viewMain - 0.5, elPadEnd - 1);
+                      const winSpan = winMax - winMin;
+                      if (winSpan < 6) return null;
+                      const origScanStart = positiveDir
+                        ? Math.max(0.25, Math.max(panelStart + 0.25, padEdge))
+                        : Math.min(viewMain - 0.25, Math.min(panelStart - 0.25, padEdge));
+                      const origScanEnd = positiveDir
+                        ? Math.min(viewMain - 0.25, panelEnd - 0.25)
+                        : Math.max(0.25, panelEnd + 0.25);
+                      if (positiveDir ? origScanEnd <= origScanStart : origScanEnd >= origScanStart) return [];
+                      let lineCoords = sampleSet;
+                      let mainSpacing = 8;
+                      let maxMainSteps = 80;
+                      if (fine) {
+                        const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(span / 2)));
+                        const fineLines = [];
+                        const fineSeen = new Set(coarseSeen);
+                        for (let i = 0; i < fineCount; i++) {
+                          pushLine(fineLines, fineSeen, crossLo + (span * (i + 0.5)) / fineCount);
+                        }
+                        lineCoords = fineLines.length > 0 ? fineLines : sampleSet;
+                        mainSpacing = 3;
+                        maxMainSteps = 120;
+                      }
+                      const crossMin = Math.max(0.25, (isY ? panelRect.left : panelRect.top) + 0.25);
+                      const crossMax = Math.min(viewCross - 0.25, (isY ? panelRect.right : panelRect.bottom) - 0.25);
+                      const parentM = getCumulativeLinearMatrix(composedParentOf(shiftTarget));
+                      const pDet = parentM.a * parentM.d - parentM.b * parentM.c;
+                      const parentInv = Math.abs(pDet) > 1e-6 ? parentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const s0 = shiftTarget.getBoundingClientRect();
+                      const chunkLen = Math.max(4, winSpan - 2);
+                      const chunkStep = Math.max(3, chunkLen - 2);
+                      const chunks = [];
+                      const totalSpan = Math.abs(origScanEnd - origScanStart);
+                      const numChunks = Math.min(16, Math.max(1, Math.ceil(totalSpan / chunkStep)));
+                      for (let ci = 0; ci < numChunks; ci++) {
+                        if (positiveDir) {
+                          const lo = origScanStart + ci * chunkStep;
+                          const hi = Math.min(origScanEnd, lo + chunkLen);
+                          if (hi > lo) chunks.push([lo, hi]);
+                          if (hi >= origScanEnd) break;
+                        } else {
+                          const hi = origScanStart - ci * chunkStep;
+                          const lo = Math.max(origScanEnd, hi - chunkLen);
+                          if (hi > lo) chunks.push([lo, hi]);
+                          if (lo <= origScanEnd) break;
+                        }
+                      }
+                      const mergedByCross = new Map();
+                      for (const [cLo, cHi] of chunks) {
+                        const wantMain = positiveDir ? winMax - cHi : winMin - cLo;
+                        const wantDx = isY ? 0 : wantMain;
+                        const wantDy = isY ? wantMain : 0;
+                        const localDx = parentInv.a * wantDx + parentInv.c * wantDy;
+                        const localDy = parentInv.b * wantDx + parentInv.d * wantDy;
+                        let shiftAnim = null;
+                        try {
+                          shiftAnim = shiftTarget.animate(
+                            [{ translate: localDx + "px " + localDy + "px" }, { translate: localDx + "px " + localDy + "px" }],
+                            { duration: 1, fill: "forwards", composite: "add" },
+                          );
+                          const p1 = panel.getBoundingClientRect();
+                          const s1 = shiftTarget.getBoundingClientRect();
+                          const actualDx = p1.left - panelRect.left;
+                          const actualDy = p1.top - panelRect.top;
+                          const sDx = s1.left - s0.left;
+                          const sDy = s1.top - s0.top;
+                          if (
+                            Math.abs(actualDx - wantDx) > 1.5 ||
+                            Math.abs(actualDy - wantDy) > 1.5 ||
+                            Math.abs(actualDx - sDx) > 1.5 ||
+                            Math.abs(actualDy - sDy) > 1.5
+                          ) {
+                            return null;
+                          }
+                          const dCross = isY ? actualDx : actualDy;
+                          const dMain = isY ? actualDy : actualDx;
+                          const startScan = positiveDir ? Math.max(winMin, cLo + dMain) : Math.min(winMax, cHi + dMain);
+                          const endScan = positiveDir ? Math.min(winMax, cHi + dMain) : Math.max(winMin, cLo + dMain);
+                          if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
+                          const spanMain = Math.abs(endScan - startScan);
+                          const steps = Math.min(maxMainSteps, Math.max(12, Math.ceil(spanMain / mainSpacing)));
+                          const probeCoords = [];
+                          for (let s = 0; s <= steps; s++) {
+                            probeCoords.push(startScan + ((endScan - startScan) * s) / steps);
+                          }
+                          for (const mh of mainHints) {
+                            const mv = mh + dMain;
+                            if (positiveDir ? (mv > startScan && mv < endScan) : (mv < startScan && mv > endScan)) {
+                              probeCoords.push(mv);
+                            }
+                          }
+                          if (probeCoords.length > steps + 1) {
+                            probeCoords.sort((a, b) => (positiveDir ? a - b : b - a));
+                          }
+                          for (const cross of lineCoords) {
+                            const c = cross + dCross;
+                            if (c < crossMin || c > crossMax) continue;
+                            let firstHit = null;
+                            let prevMissBeforeFirst = null;
+                            let bestHit = null;
+                            let firstMissAfter = null;
+                            for (let s = 0; s < probeCoords.length; s++) {
+                              const v = probeCoords[s];
+                              if (panelAt(...pt(c, v))) {
+                                if (firstHit === null) {
+                                  firstHit = v;
+                                  if (s > 0) prevMissBeforeFirst = probeCoords[s - 1];
+                                }
+                                bestHit = v;
+                                firstMissAfter = null;
+                              } else if (bestHit !== null && firstMissAfter === null) {
+                                firstMissAfter = v;
+                              }
+                            }
+                            if (bestHit !== null) {
+                              let afterHit = bestHit;
+                              let afterEnd = bestHit;
+                              if (firstMissAfter !== null) {
+                                const ref = refineFloatBoundary(bestHit, firstMissAfter, c);
+                                afterHit = ref.hit;
+                                afterEnd = ref.edge;
+                              } else {
+                                const beyond = positiveDir ? Math.min(winMax, bestHit + 0.5) : Math.max(winMin, bestHit - 0.5);
+                                if (Math.abs(beyond - bestHit) > 0.05 && !panelAt(...pt(c, beyond))) {
+                                  const ref = refineFloatBoundary(bestHit, beyond, c);
+                                  afterHit = ref.hit;
+                                  afterEnd = ref.edge;
+                                }
+                              }
+                              let afterStartHit = firstHit;
+                              let afterStart = firstHit;
+                              if (prevMissBeforeFirst !== null) {
+                                const ref = refineFloatBoundary(firstHit, prevMissBeforeFirst, c);
+                                afterStartHit = ref.hit;
+                                afterStart = ref.edge;
+                              }
+                              const rec = {
+                                cross,
+                                afterStart: afterStart - dMain,
+                                afterStartHit: afterStartHit - dMain,
+                                afterEnd: afterEnd - dMain,
+                                afterHit: afterHit - dMain,
+                              };
+                              const prev = mergedByCross.get(cross);
+                              if (!prev) {
+                                mergedByCross.set(cross, rec);
+                              } else {
+                                if (positiveDir ? rec.afterStart < prev.afterStart : rec.afterStart > prev.afterStart) {
+                                  prev.afterStart = rec.afterStart;
+                                  prev.afterStartHit = rec.afterStartHit;
+                                }
+                                if (positiveDir ? rec.afterEnd > prev.afterEnd : rec.afterEnd < prev.afterEnd) {
+                                  prev.afterEnd = rec.afterEnd;
+                                  prev.afterHit = rec.afterHit;
+                                }
+                              }
+                            }
+                          }
+                        } catch {
+                          return null;
+                        } finally {
+                          if (shiftAnim) {
+                            try { shiftAnim.cancel(); } catch {}
+                          }
+                        }
+                      }
+                      return Array.from(mergedByCross.values());
+                    };
+                    const scanUnclipped = (targets, fine) => {
+                      if (targets.length === 1 && !curRotated && needsInlineMutationForEl(targets[0].el, targets[0].cs, scanAxis)) {
+                        const shifted = tryScanByShiftingChild(targets[0].el, fine);
+                        if (shifted !== null) return shifted;
+                      }
+                      return withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
                       const dy = afterRect.top - panelRect.top;
@@ -10691,6 +10935,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       return out;
                     }, scanAxis);
+                    };
                     const evalLoss = (unclipped, otherTargets) => {
                       const step = positiveDir ? 1 : -1;
                       const measured = [];
