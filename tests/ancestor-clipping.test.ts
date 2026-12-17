@@ -1800,17 +1800,44 @@ for (const browser of browsers) {
         expect(Math.abs(flipRes.px - 20), label).toBeLessThanOrEqual(2);
       }
 
-      // v29 HIGH 1: outer clip-path or tighter outer overflow must not be misattributed to inner inline !important ancestor
-      for (const [label, outerCss, hdrAttr, expectedAncestor, expectedPx] of [
-        ["outer-clip-path-100px-inner-contain-120px", "position: relative; height: 100px; clip-path: inset(0);", ' style="contain:paint !important"', null, 0],
-        ["outer-overflow-100px-inner-overflow-120px", "position: relative; height: 100px; overflow: hidden;", ' style="overflow:hidden !important"', "#outer", 20],
+      // v29 HIGH 1 + v30 HIGH 1/2: outer clip-path, tighter outer overflow, or bordered outer padding-box
+      // must attribute accurately to the true outer clipper with ZERO DOM mutations and ZERO transition events on #hdr
+      for (const [label, outerCss, hdrCss, hdrAttr, menuCss, expectedAncestor, expectedPx] of [
+        [
+          "outer-clip-path-100px-inner-contain-120px",
+          "position: relative; height: 100px; clip-path: inset(0);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="contain:paint !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          null,
+          0,
+        ],
+        [
+          "outer-overflow-100px-inner-overflow-120px",
+          "position: relative; height: 100px; overflow: hidden;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#outer",
+          20,
+        ],
+        [
+          "outer-border-bottom-20px-inner-12px",
+          "position: relative; height: 100px; overflow: hidden; border-bottom: 20px solid #111;",
+          "position: relative; top: 92px; width: 500px; height: 12px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 2px; width: 200px; height: 24px; clip-path: inset(0);",
+          "#outer",
+          4,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
           body { margin: 0; background: #fff; color: #111; }
           #outer { ${outerCss} }
-          #hdr { position: relative; width: 500px; height: 120px; }
-          #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+          #hdr { ${hdrCss} transition: opacity 1s; }
+          #hdr[style*="visible"], #hdr[style*="layout"] { opacity: 0.5; }
+          #menu { ${menuCss} background: #fff; }
         </style></head><body>
           <div id="outer">
             <header id="hdr"${hdrAttr}>
@@ -1820,15 +1847,32 @@ for (const browser of browsers) {
           </div>
         </body></html>`);
         await outerTightPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        const outerTightRes = await outerTightPage.evaluate(() => {
+        const outerTightRes = await outerTightPage.evaluate(async () => {
+          const hdr = document.getElementById("hdr")!;
+          const events: string[] = [];
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, (e) => {
+              if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
+            });
+          }
           const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          for (const m of mo.takeRecords()) muts.push(m.attributeName || m.type);
+          mo.disconnect();
           const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
           return {
+            muts,
+            events,
             codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
             ancestor: clip?.measured?.ancestorSelector ?? null,
             px: Number(clip?.measured?.clippedByPx ?? 0),
           };
         });
+        expect(outerTightRes.muts, label).toEqual([]);
+        expect(outerTightRes.events, label).toEqual([]);
         if (expectedAncestor === null) {
           expect(outerTightRes.codes, label).toEqual([]);
         } else {
@@ -1838,12 +1882,13 @@ for (const browser of browsers) {
         }
       }
 
-      // v29 HIGH 2: non-clipping outer overflow:hidden (300px) and #wrap with translate:none !important / transform:none !important
-      // must keep zero DOM mutations and zero opacity transition events on #hdr
-      for (const [label, outerCss, wrapExtraCss] of [
-        ["non-clipping-outer-300px", "position: relative; height: 300px; overflow: hidden;", ""],
-        ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;"],
-        ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;"],
+      // v29 HIGH 2 + v30 HIGH 2: non-clipping outer overflow:hidden (300px, including flush left:0) and #wrap with
+      // translate:none !important / transform:none !important must keep zero DOM mutations and zero transition events
+      for (const [label, outerCss, wrapExtraCss, menuLeftPx] of [
+        ["non-clipping-outer-300px", "position: relative; height: 300px; overflow: hidden;", "", 8],
+        ["non-clipping-outer-300px-left-0", "position: relative; height: 300px; overflow: hidden;", "", 0],
+        ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;", 8],
+        ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;", 8],
       ] as const) {
         const multiWrapPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await multiWrapPage.setContent(`<!doctype html><html><head><style>
@@ -1852,7 +1897,7 @@ for (const browser of browsers) {
           #hdr { position: relative; width: 500px; height: 120px; transition: opacity 1s; }
           #hdr[style*="visible"] { opacity: 0.5; }
           #wrap { position: relative; height: 118px; clip-path: inset(0); ${wrapExtraCss} }
-          #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+          #menu { position: absolute; left: ${menuLeftPx}px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
         </style></head><body>
           <div id="outer">
             <header id="hdr" style="overflow:hidden !important">
@@ -1890,16 +1935,19 @@ for (const browser of browsers) {
         expect(multiWrapRes.codes, label).toEqual([]);
       }
 
-      // v29 MEDIUM 1: tiny 12px inline !important ancestor must scan full overhang beyond 16 chunks without truncating
-      for (const [label, clipCss, expectedMinPx, expectedMaxPx] of [
-        ["tiny-12px-inset-full-172px", "clip-path: inset(0);", 170, 174],
-        ["tiny-12px-disjoint-polygon-tail", "clip-path: polygon(0 0, 100% 0, 100% 8px, 0 8px, 0 150px, 100% 150px, 100% 180px, 0 180px);", 28, 174],
+      // v29 MEDIUM 1 + v30 HIGH 2: tiny 12px/8px inline !important ancestor must scan full overhang (up to 512 chunks)
+      // without truncating, mutating DOM, or firing opacity transitions
+      for (const [label, hdrHeightPx, menuTopPx, menuHeightPx, clipCss, expectedMinPx, expectedMaxPx] of [
+        ["tiny-12px-inset-full-172px", 12, 4, 180, "clip-path: inset(0);", 170, 174],
+        ["tiny-12px-disjoint-polygon-tail", 12, 4, 180, "clip-path: polygon(0 0, 100% 0, 100% 8px, 0 8px, 0 150px, 100% 150px, 100% 180px, 0 180px);", 28, 174],
+        ["tiny-8px-tall-400px-menu", 8, 2, 400, "clip-path: inset(0);", 392, 396],
       ] as const) {
         const tinyHdrPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await tinyHdrPage.setContent(`<!doctype html><html><head><style>
           body { margin: 0; background: #fff; color: #111; }
-          #hdr { position: relative; width: 500px; height: 12px; }
-          #menu { position: absolute; left: 8px; top: 4px; width: 200px; height: 180px; ${clipCss} background: #fff; }
+          #hdr { position: relative; width: 500px; height: ${hdrHeightPx}px; transition: opacity 1s; }
+          #hdr[style*="visible"] { opacity: 0.5; }
+          #menu { position: absolute; left: 8px; top: ${menuTopPx}px; width: 200px; height: ${menuHeightPx}px; ${clipCss} background: #fff; }
         </style></head><body>
           <header id="hdr" style="overflow:hidden !important">
             <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
@@ -1907,22 +1955,31 @@ for (const browser of browsers) {
           </header>
         </body></html>`);
         await tinyHdrPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        const tinyHdrRes = await tinyHdrPage.evaluate(() => {
+        const tinyHdrRes = await tinyHdrPage.evaluate(async () => {
           const hdr = document.getElementById("hdr")!;
+          const events: string[] = [];
           const muts: string[] = [];
           const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
           mo.observe(hdr, { attributes: true });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, (e) => {
+              if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
+            });
+          }
           const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
           for (const m of mo.takeRecords()) muts.push(m.attributeName || m.type);
           mo.disconnect();
           const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
           return {
             muts,
+            events,
             codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
             px: Number(clip?.measured?.clippedByPx ?? 0),
           };
         });
         expect(tinyHdrRes.muts, label).toEqual([]);
+        expect(tinyHdrRes.events, label).toEqual([]);
         expect(tinyHdrRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
         expect(tinyHdrRes.px, label).toBeGreaterThanOrEqual(expectedMinPx);
         expect(tinyHdrRes.px, label).toBeLessThanOrEqual(expectedMaxPx);
