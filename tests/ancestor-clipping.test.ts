@@ -1056,6 +1056,169 @@ for (const browser of browsers) {
         expect(Math.abs(ovRes.px - 108), label).toBeLessThanOrEqual(2);
       }
 
+      for (const [label, shouldPause] of [
+        ["important-overflow-visible-to-hidden-running", false],
+        ["important-overflow-visible-to-hidden-paused", true],
+      ] as const) {
+        const revOvHtml = `<!doctype html><html><head><style>
+          body { margin: 0; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow: visible; transition: overflow 5s linear allow-discrete; }
+          #hdr.next { overflow: hidden !important; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const rPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await rPage.setContent(revOvHtml);
+        await rPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const revRes = await rPage.evaluate(async (pause) => {
+          const hdr = document.getElementById("hdr")!;
+          const menu = document.getElementById("menu")!;
+          const events: string[] = [];
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, () => events.push(ev));
+          }
+          void getComputedStyle(hdr).overflowY;
+          hdr.classList.add("next");
+          void getComputedStyle(hdr).overflowY;
+          const anims = hdr.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "overflow-x" || (a as CSSTransition).transitionProperty === "overflow-y");
+          for (const a of anims) {
+            a.currentTime = 3750;
+            if (pause) a.pause();
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          const a0 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "overflow-y");
+          const ovBefore = getComputedStyle(hdr).overflowY;
+          const hitBefore = document.elementsFromPoint(160, 180).includes(menu);
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          const ovAfter = getComputedStyle(hdr).overflowY;
+          const hitAfter = document.elementsFromPoint(160, 180).includes(menu);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          const a1 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "overflow-y");
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            hasBefore: Boolean(a0),
+            same: a0 === a1,
+            state: a1?.playState ?? null,
+            ovBefore,
+            ovAfter,
+            hitBefore,
+            hitAfter,
+            events,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+            ancestor: clip?.measured?.ancestorSelector ?? null,
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        }, shouldPause);
+        expect(revRes.hasBefore, label).toBe(true);
+        expect(revRes.same, label).toBe(true);
+        expect(revRes.state, label).toBe(shouldPause ? "paused" : "running");
+        expect(revRes.ovBefore, label).toBe("hidden");
+        expect(revRes.ovAfter, label).toBe("hidden");
+        expect(revRes.hitBefore, label).toBe(false);
+        expect(revRes.hitAfter, label).toBe(false);
+        expect(revRes.events, label).toEqual([]);
+        expect(revRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(revRes.ancestor, label).toBe("#hdr");
+        expect(Math.abs(revRes.px - 108), label).toBeLessThanOrEqual(2);
+      }
+
+      for (const [label, shouldPause] of [
+        ["important-pe-auto-to-none-running", false],
+        ["important-pe-auto-to-none-paused", true],
+      ] as const) {
+        const revPeHtml = `<!doctype html><html><head><style>
+          body { margin: 0; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow: hidden; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); pointer-events: auto; transition: pointer-events 5s linear allow-discrete; background: #fff; }
+          #menu.next { pointer-events: none !important; }
+          #menu button { pointer-events: auto; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const rpPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await rpPage.setContent(revPeHtml);
+        await rpPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const rpRes = await rpPage.evaluate(async (pause) => {
+          const menu = document.getElementById("menu")!;
+          const events: string[] = [];
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            menu.addEventListener(ev, (e) => { if (e.target === menu) events.push(ev); });
+          }
+          void getComputedStyle(menu).pointerEvents;
+          menu.classList.add("next");
+          void getComputedStyle(menu).pointerEvents;
+          const a0 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+          if (a0) {
+            a0.currentTime = 3750;
+            if (pause) a0.pause();
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          const a1 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            hasBefore: Boolean(a0),
+            same: a0 === a1,
+            state: a1?.playState ?? null,
+            peAfter: getComputedStyle(menu).pointerEvents,
+            events,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        }, shouldPause);
+        expect(rpRes.hasBefore, label).toBe(true);
+        expect(rpRes.same, label).toBe(true);
+        expect(rpRes.state, label).toBe(shouldPause ? "paused" : "running");
+        expect(rpRes.peAfter, label).toBe("none");
+        expect(rpRes.events, label).toEqual([]);
+        expect(rpRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(Math.abs(rpRes.px - 108), label).toBeLessThanOrEqual(2);
+      }
+
+      const svgOnlyDiscreteHtml = `<!doctype html><html><head><style>
+        body { margin: 0; }
+        #hdr { position: relative; width: 500px; height: 120px; overflow: hidden; }
+        #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; pointer-events: none; background: #fff; }
+        #menu button { pointer-events: auto; }
+        #menu svg { transition: pointer-events .3s linear allow-discrete; }
+      </style></head><body>
+        <header id="hdr">
+          <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+          <div id="menu" role="menu"><svg id="icon" width="12" height="12"></svg><button role="menuitem">One</button></div>
+        </header>
+      </body></html>`;
+      const svgPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await svgPage.setContent(svgOnlyDiscreteHtml);
+      await svgPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const svgRes = await svgPage.evaluate(async () => {
+        const icon = document.getElementById("icon")!;
+        const svgEvents: string[] = [];
+        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+          icon.addEventListener(ev, () => svgEvents.push(ev));
+        }
+        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        return {
+          svgEvents,
+          codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+          px: Number(clip?.measured?.clippedByPx ?? 0),
+        };
+      });
+      expect(svgRes.svgEvents).toEqual([]);
+      expect(svgRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(Math.abs(svgRes.px - 108)).toBeLessThanOrEqual(2);
+
       const peRunningHtml = peDiscreteHtml.replace("transition: pointer-events 15ms allow-discrete;", "transition: pointer-events 1s linear allow-discrete;");
       const peRunPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
       await peRunPage.setContent(peRunningHtml);
