@@ -8975,28 +8975,104 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const prevStyleAttr = peTarget.getAttribute("style");
           const prevVal = peTarget.style.getPropertyValue("pointer-events");
           const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
-          const suppressedPe = (peCs.transitionBehavior || "").includes("allow-discrete")
-            ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
-            : false;
-          peTarget.style.setProperty("pointer-events", "auto", "important");
-          if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
+          // Hold any descendant whose computed pointer-events is currently "none" and has allow-discrete
+          // so temporarily enabling pointer-events on peTarget never triggers inherited discrete transitions.
+          const heldDescendants = [];
+          if (typeof Element !== "undefined" && typeof peTarget.querySelectorAll === "function") {
+            for (const desc of peTarget.querySelectorAll("*")) {
+              if (!(desc instanceof HTMLElement)) continue;
+              const dcs = getComputedStyle(desc);
+              if (dcs.pointerEvents === "none" && (dcs.transitionBehavior || "").includes("allow-discrete")) {
+                if (typeof desc.animate === "function") {
+                  try {
+                    const dAnim = desc.animate(
+                      [{ pointerEvents: "none" }, { pointerEvents: "none" }],
+                      { duration: 1, fill: "forwards" },
+                    );
+                    heldDescendants.push({ el: desc, anim: dAnim, suppressed: false, prevStyleAttr: null, prevVal: "", prevPrio: "" });
+                    continue;
+                  } catch {}
+                }
+                const dPrevStyle = desc.getAttribute("style");
+                const dPrevVal = desc.style.getPropertyValue("pointer-events");
+                const dPrevPrio = desc.style.getPropertyPriority("pointer-events");
+                const dSup = suppressTransitionProps(desc, dcs, ["pointer-events"]);
+                desc.style.setProperty("pointer-events", "none", "important");
+                heldDescendants.push({ el: desc, anim: null, suppressed: dSup, prevStyleAttr: dPrevStyle, prevVal: dPrevVal, prevPrio: dPrevPrio });
+              }
+            }
+          }
+          // Prefer a temporary WAAPI animation when peTarget uses allow-discrete or has an active
+          // pointer-events transition so any running/paused CSSTransition stays untouched with zero
+          // transitioncancel events; fall back to inline !important if an !important rule overrides WAAPI.
+          let peAnim = null;
+          let peUsedInline = false;
+          let suppressedPe = false;
+          let hasActivePeAnim = false;
+          try {
+            hasActivePeAnim = peTarget.getAnimations().some(
+              (a) => a.playState !== "idle" && a.playState !== "finished" && a.transitionProperty === "pointer-events",
+            );
+          } catch {}
+          const usePeWaapi = (peCs.transitionBehavior || "").includes("allow-discrete") || hasActivePeAnim;
+          if (usePeWaapi && typeof peTarget.animate === "function") {
+            try {
+              peAnim = peTarget.animate(
+                [{ pointerEvents: "auto" }, { pointerEvents: "auto" }],
+                { duration: 1, fill: "forwards" },
+              );
+              if (getComputedStyle(peTarget).pointerEvents !== "auto") {
+                try { peAnim.cancel(); } catch {}
+                peAnim = null;
+              }
+            } catch {
+              peAnim = null;
+            }
+          }
+          if (!peAnim) {
+            peUsedInline = true;
+            suppressedPe = (peCs.transitionBehavior || "").includes("allow-discrete")
+              ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
+              : false;
+            peTarget.style.setProperty("pointer-events", "auto", "important");
+            if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
+          }
           restorePe.push(() => {
-            if (suppressedPe) {
-              suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
-              if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-              else peTarget.style.removeProperty("pointer-events");
+            if (peAnim) {
+              try { peAnim.cancel(); } catch {}
               void getComputedStyle(peTarget).pointerEvents;
             }
-            if (prevStyleAttr === null) {
-              restoreStyleAttrClean(peTarget, null);
-            } else if (suppressedPe) {
-              peTarget.setAttribute("style", prevStyleAttr);
-            } else if (prevVal) {
-              peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-            } else {
-              peTarget.style.removeProperty("pointer-events");
+            if (peUsedInline) {
+              if (suppressedPe) {
+                suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
+                if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+                else peTarget.style.removeProperty("pointer-events");
+                void getComputedStyle(peTarget).pointerEvents;
+              }
+              if (prevStyleAttr === null) {
+                restoreStyleAttrClean(peTarget, null);
+              } else if (suppressedPe) {
+                peTarget.setAttribute("style", prevStyleAttr);
+              } else if (prevVal) {
+                peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+              } else {
+                peTarget.style.removeProperty("pointer-events");
+              }
+              if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
             }
-            if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
+            for (let i = heldDescendants.length - 1; i >= 0; i--) {
+              const h = heldDescendants[i];
+              if (h.anim) {
+                try { h.anim.cancel(); } catch {}
+              } else {
+                if (h.suppressed) {
+                  if (h.prevVal) h.el.style.setProperty("pointer-events", h.prevVal, h.prevPrio);
+                  else h.el.style.removeProperty("pointer-events");
+                  void getComputedStyle(h.el).pointerEvents;
+                }
+                restoreStyleAttrClean(h.el, h.prevStyleAttr);
+              }
+            }
           });
         }
       }
@@ -9034,7 +9110,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       };
       const hasNonAxisTransform = (el) => {
         let node = el;
-        while (node && node !== document.body && node !== document.documentElement) {
+        while (node && node !== document.documentElement) {
           if (isNonAxisTransformStyle(getComputedStyle(node))) return true;
           node = composedParentOf(node);
         }
@@ -9170,7 +9246,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     const activeTransProps = [];
                     try {
                       for (const anim of el.getAnimations()) {
-                        if (anim.playState === "running" && anim.transitionProperty) {
+                        if (anim.playState !== "idle" && anim.playState !== "finished" && anim.transitionProperty) {
                           activeTransProps.push(anim.transitionProperty);
                         }
                       }
@@ -9973,7 +10049,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
               } else {
                 // Fast zero-DOM-mutation path for standard panels (clip-path: none).
-                const measureClippedEdge = (positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, viewLimit, pt) => {
+                const buildCrossCandidates = (midCoord, loCoord, hiCoord) => {
+                  const list = [midCoord];
+                  const spanC = hiCoord - loCoord;
+                  if (spanC > 4) {
+                    for (const v of [loCoord + 2, hiCoord - 2]) {
+                      if (Math.abs(v - midCoord) > 1) list.push(v);
+                    }
+                    const steps = Math.min(16, Math.max(4, Math.ceil(spanC / 24)));
+                    for (let i = 1; i < steps; i++) {
+                      const v = loCoord + (spanC * i) / steps;
+                      if (Math.abs(v - midCoord) > 1) list.push(v);
+                    }
+                  }
+                  return list;
+                };
+                const measureClippedEdge = (positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, viewLimit, crossCandidates, makePt) => {
                   const rawOver = positiveDir ? panelEnd - padEdge : padEdge - panelEnd;
                   if (rawOver <= 2) return 0;
                   const ocmOver = positiveDir ? panelEnd - ocmEdge : ocmEdge - panelEnd;
@@ -9984,6 +10075,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const nearOut = positiveDir
                     ? Math.min(farInView, Math.max(panelStart + 1, padEdge + 1))
                     : Math.max(farInView, Math.min(panelStart - 1, padEdge - 1));
+                  const checkEdge = untransformed ? ocmEdge : padEdge;
+                  const spansEdge = positiveDir ? panelStart + 1 < checkEdge : panelStart - 1 > checkEdge;
+                  const inside = checkEdge - step;
+                  // Pick the first cross-axis coordinate where the panel is actually visible on this edge
+                  // (handles orthogonal double-clipping where another ancestor clips the midpoint on the other axis).
+                  let chosenCross = crossCandidates[0];
+                  if (spansEdge && inside >= 0 && inside < viewLimit) {
+                    let foundCross = null;
+                    for (const c of crossCandidates) {
+                      const ptC = (v) => makePt(c, v);
+                      if (panelAt(...ptC(nearOut)) || panelAt(...ptC(inside))) {
+                        foundCross = c;
+                        break;
+                      }
+                    }
+                    if (foundCross === null) return 0;
+                    chosenCross = foundCross;
+                  }
+                  const pt = (v) => makePt(chosenCross, v);
                   let edge = padEdge;
                   if (panelAt(...pt(nearOut))) {
                     if (panelAt(...pt(farInView))) return 0;
@@ -10014,10 +10124,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       if (revealedByOuter) return 0;
                     }
                   } else {
-                    const checkEdge = untransformed ? ocmEdge : padEdge;
-                    const spansEdge = positiveDir ? panelStart + 1 < checkEdge : panelStart - 1 > checkEdge;
                     if (spansEdge) {
-                      const inside = checkEdge - step;
                       if (inside >= 0 && inside < viewLimit && !panelAt(...pt(inside))) return 0;
                     }
                     if (panelAt(...pt(farInView))) return 0;
@@ -10045,17 +10152,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   return Math.round(effOver) > 2 ? effOver : 0;
                 };
                 if (clipsY) {
+                  const crossXs = buildCrossCandidates(midX, Math.max(left, clipsX ? padLeft : -Infinity), Math.min(right, clipsX ? padRight : Infinity));
                   measuredClip = Math.max(
                     measuredClip,
-                    measureClippedEdge(true, padBottom, ocmBottom, panelRect.bottom, panelRect.top, bottom, window.innerHeight, (v) => [midX, v]),
-                    measureClippedEdge(false, padTop, ocmTop, panelRect.top, panelRect.bottom, top, window.innerHeight, (v) => [midX, v]),
+                    measureClippedEdge(true, padBottom, ocmBottom, panelRect.bottom, panelRect.top, bottom, window.innerHeight, crossXs, (c, v) => [c, v]),
+                    measureClippedEdge(false, padTop, ocmTop, panelRect.top, panelRect.bottom, top, window.innerHeight, crossXs, (c, v) => [c, v]),
                   );
                 }
                 if (clipsX) {
+                  const crossYs = buildCrossCandidates(midY, Math.max(top, clipsY ? padTop : -Infinity), Math.min(bottom, clipsY ? padBottom : Infinity));
                   measuredClip = Math.max(
                     measuredClip,
-                    measureClippedEdge(true, padRight, ocmRight, panelRect.right, panelRect.left, right, window.innerWidth, (v) => [v, midY]),
-                    measureClippedEdge(false, padLeft, ocmLeft, panelRect.left, panelRect.right, left, window.innerWidth, (v) => [v, midY]),
+                    measureClippedEdge(true, padRight, ocmRight, panelRect.right, panelRect.left, right, window.innerWidth, crossYs, (c, v) => [v, c]),
+                    measureClippedEdge(false, padLeft, ocmLeft, panelRect.left, panelRect.right, left, window.innerWidth, crossYs, (c, v) => [v, c]),
                   );
                 }
               }

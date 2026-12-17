@@ -895,15 +895,62 @@ for (const browser of browsers) {
         expect(Math.abs(sRes.px - expectedPx), label).toBeLessThanOrEqual(2);
       }
 
+      const pausedTranslateHtml = clipHtml.replace(
+        "</style>",
+        "#hdr { transform: translateX(0) !important; translate: 0px !important; transition: translate 5s linear; }\n</style>",
+      );
+      const ptPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await ptPage.setContent(pausedTranslateHtml);
+      await ptPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await ptPage.click("#open");
+      const ptRes = await ptPage.evaluate(async () => {
+        const hdr = document.getElementById("hdr")!;
+        const events: string[] = [];
+        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+          hdr.addEventListener(ev, () => events.push(ev));
+        }
+        void getComputedStyle(hdr).translate;
+        hdr.style.setProperty("translate", "70px", "important");
+        void getComputedStyle(hdr).translate;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const a0 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "translate");
+        a0?.pause();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        events.length = 0;
+        const scrollTopBefore = hdr.scrollTop;
+        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))));
+        const a1 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "translate");
+        const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        return {
+          hasBefore: Boolean(a0),
+          same: a0 === a1,
+          state: a1?.playState ?? null,
+          events,
+          scrollTopBefore,
+          scrollTopAfter: hdr.scrollTop,
+          codes: r.findings.map((f: { code: string }) => f.code),
+          px: Number(clip?.measured?.clippedByPx ?? 0),
+        };
+      });
+      expect(ptRes.hasBefore).toBe(true);
+      expect(ptRes.same).toBe(true);
+      expect(ptRes.state).toBe("paused");
+      expect(ptRes.events).toEqual([]);
+      expect(ptRes.scrollTopAfter).toBe(ptRes.scrollTopBefore);
+      expect(ptRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(Math.abs(ptRes.px - 128)).toBeLessThanOrEqual(2);
+
       const peDiscreteHtml = `<!doctype html><html><head><style>
         body { margin: 0; }
         #hdr { position: relative; height: 120px; overflow: hidden; }
         #menu { position: absolute; top: 48px; left: 8px; width: 200px; height: 180px; clip-path: inset(0); pointer-events: none; transition: pointer-events 15ms allow-discrete; background: #fff; }
+        #menu span { transition: pointer-events 15ms allow-discrete; }
         #menu button { pointer-events: auto; }
       </style></head><body>
         <header id="hdr">
           <button id="open" aria-expanded="true" aria-controls="menu">Menu</button>
-          <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          <div id="menu" role="menu"><span id="child">abc</span><button role="menuitem">One</button></div>
         </header>
       </body></html>`;
       const pePage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
@@ -911,24 +958,67 @@ for (const browser of browsers) {
       await pePage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
       const peRes = await pePage.evaluate(async () => {
         const menu = document.getElementById("menu")!;
-        const events: string[] = [];
+        const child = document.getElementById("child")!;
+        const menuEvents: string[] = [];
+        const childEvents: string[] = [];
         for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
-          menu.addEventListener(ev, () => events.push(ev));
+          menu.addEventListener(ev, (e) => { if (e.target === menu) menuEvents.push(ev); });
+          child.addEventListener(ev, (e) => { if (e.target === child) childEvents.push(ev); });
         }
         const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
         await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
         const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
         return {
           hadStyleAfter: menu.hasAttribute("style"),
-          events,
+          childHadStyleAfter: child.hasAttribute("style"),
+          menuEvents,
+          childEvents,
           codes: r.findings.map((f: { code: string }) => f.code),
           px: Number(clip?.measured?.clippedByPx ?? 0),
         };
       });
       expect(peRes.hadStyleAfter).toBe(false);
-      expect(peRes.events).toEqual([]);
+      expect(peRes.childHadStyleAfter).toBe(false);
+      expect(peRes.menuEvents).toEqual([]);
+      expect(peRes.childEvents).toEqual([]);
       expect(peRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
       expect(Math.abs(peRes.px - 108)).toBeLessThanOrEqual(2);
+
+      const peRunningHtml = peDiscreteHtml.replace("transition: pointer-events 15ms allow-discrete;", "transition: pointer-events 1s linear allow-discrete;");
+      const peRunPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await peRunPage.setContent(peRunningHtml);
+      await peRunPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const peRunRes = await peRunPage.evaluate(async () => {
+        const menu = document.getElementById("menu")!;
+        const events: string[] = [];
+        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+          menu.addEventListener(ev, (e) => { if (e.target === menu) events.push(ev); });
+        }
+        void getComputedStyle(menu).pointerEvents;
+        menu.style.pointerEvents = "auto";
+        void getComputedStyle(menu).pointerEvents;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        events.length = 0;
+        const a0 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+        const a1 = menu.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "pointer-events");
+        const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+        return {
+          hasBefore: Boolean(a0),
+          same: a0 === a1,
+          state: a1?.playState ?? null,
+          events,
+          codes: r.findings.map((f: { code: string }) => f.code),
+          px: Number(clip?.measured?.clippedByPx ?? 0),
+        };
+      });
+      expect(peRunRes.hasBefore).toBe(true);
+      expect(peRunRes.same).toBe(true);
+      expect(peRunRes.state).toBe("running");
+      expect(peRunRes.events).toEqual([]);
+      expect(peRunRes.codes.filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED")).toEqual(["ANCESTOR_CLIPPING"]);
+      expect(Math.abs(peRunRes.px - 108)).toBeLessThanOrEqual(2);
 
       for (const [label, transCss] of [
         ["allow-discrete-overflow", "transition: overflow .3s allow-discrete;"],
@@ -1293,6 +1383,47 @@ for (const browser of browsers) {
       });
       await withServer(
         () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+        async (url) => {
+          const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+          expect(report.partial, label + ": " + JSON.stringify(report.partialReasons)).toBe(false);
+          if (expected === 0) {
+            expect(report.violations, label).toEqual([]);
+          } else {
+            expect(report.violations.map((v) => v.code), label).toEqual(["ANCESTOR_CLIPPING"]);
+            expect(report.violations[0]?.measured.ancestorSelector, label).toBe("#hdr");
+            expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expected), label).toBeLessThanOrEqual(2);
+          }
+        },
+      );
+    }
+
+    const orthogonalClipHtml = menuPage({
+      outerStyle: "width: 130px; height: 300px; overflow: hidden;",
+      headerStyle: "position: relative; width: 500px; height: 120px; overflow: hidden;",
+      panelStyle: "position: absolute; left: 80px; top: 48px; width: 200px; height: 180px;",
+    });
+    await withServer(
+      () => new Response(orthogonalClipHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, "orthogonal-clip: " + JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code), "orthogonal-clip").toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector, "orthogonal-clip").toBe("#hdr");
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 108), "orthogonal-clip").toBeLessThanOrEqual(2);
+      },
+    );
+
+    for (const [label, hdrHeight, expected] of [
+      ["body-15deg-clean", 280, 0],
+      ["body-15deg-48px", 180, 48],
+    ] as const) {
+      const bodyRotHtml = menuPage({
+        outerStyle: "margin: 150px 100px; width: 500px;",
+        headerStyle: `position: relative; height: ${hdrHeight}px; overflow: hidden;`,
+        panelStyle: "position: absolute; top: 48px; left: 80px; width: 200px; height: 180px;",
+      }).replace("body { margin: 0;", "body { margin: 0; transform: rotate(15deg);");
+      await withServer(
+        () => new Response(bodyRotHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
         async (url) => {
           const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
           expect(report.partial, label + ": " + JSON.stringify(report.partialReasons)).toBe(false);
