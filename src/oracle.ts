@@ -798,11 +798,11 @@ function aggregateMultiRouteDelta(
 }
 
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
-  if (code === "KEYBOARD_NAV_BROKEN" && (
-    measured.key === "Tab" || measured.key === "Home" || measured.key === "End" ||
-    (measured.witnessKey && (measured.key === "ArrowUp" || measured.key === "ArrowDown"))
-  )) {
-    return code + ":" + measured.key;
+  if (code === "KEYBOARD_NAV_BROKEN") {
+    if (measured.role === "listbox" && measured.witnessKey) return `${code}:listbox-reopen`;
+    if (measured.key === "Tab" || measured.key === "Home" || measured.key === "End") {
+      return code + ":" + measured.key;
+    }
   }
   return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
     ? `${code}:${measured["pattern"]}`
@@ -3568,35 +3568,37 @@ export class KikuOracleEngine {
                   })
                   .catch(() => false);
               }
-              const opened = await page.evaluate(async ({ sel, adapter, kind }) => {
-                const deadline = performance.now() + 120;
+              if (enterClickSeen || focusedTrigger.wasOpen || !(await onWidgetDocument())) return;
+              const opened = await page.evaluate(async ({ sel, adapter, kind, maxWaitMs }) => {
+                const deadline = performance.now() + maxWaitMs;
                 while (performance.now() < deadline) {
                   if (window.__kikuProbe.isStillOpen(sel, adapter, kind)) return true;
                   await new Promise(resolve => setTimeout(resolve, 10));
                 }
                 return window.__kikuProbe.isStillOpen(sel, adapter, kind);
-              }, target).catch(() => false);
-              if (opened || enterClickSeen) return;
-              const listboxTrigger = await page.evaluate((sel) =>
-                window.__kikuProbe.queryComposed(sel)?.getAttribute("aria-haspopup") === "listbox",
-              w.triggerSelector).catch(() => false);
-              if (!listboxTrigger) return;
+              }, { ...target, maxWaitMs: Math.min(120, Math.max(0, remaining())) }).catch(() => false);
+              if (opened || !(await onWidgetDocument())) return;
               const canUseSpace = await page.evaluate((sel) => {
                 const el = window.__kikuProbe.queryComposed(sel);
-                if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
+                if (
+                  !(el instanceof HTMLButtonElement) ||
+                  el.getAttribute("aria-haspopup") !== "listbox" ||
+                  (el.form && el.type !== "button") ||
+                  el.closest(':disabled, [inert], [aria-disabled="true"]')
+                ) return false;
                 el.focus();
                 return window.__kikuProbe.isDeepActive(sel);
               }, w.triggerSelector).catch(() => false);
-              if (!canUseSpace || remaining() <= 20) return;
+              if (!canUseSpace || !(await onWidgetDocument()) || remaining() <= 20) return;
               await page.keyboard.press("Space");
-              await page.evaluate(async ({ sel, adapter, kind }) => {
-                const deadline = performance.now() + 160;
+              await page.evaluate(async ({ sel, adapter, kind, maxWaitMs }) => {
+                const deadline = performance.now() + maxWaitMs;
                 while (performance.now() < deadline) {
                   if (window.__kikuProbe.isStillOpen(sel, adapter, kind)) return true;
                   await new Promise(resolve => setTimeout(resolve, 10));
                 }
                 return window.__kikuProbe.isStillOpen(sel, adapter, kind);
-              }, target).catch(() => false);
+              }, { ...target, maxWaitMs: Math.min(160, Math.max(0, remaining())) }).catch(() => false);
               return;
             }
           }
@@ -4130,16 +4132,15 @@ export class KikuOracleEngine {
               ({ sel, adapter, kind }) =>
                 window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
               { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
-            if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2 &&
-                (inspection.panelRole !== "listbox" || beforeHighlight.activeItem)) {
+            )) as { panelFound: boolean; itemCount: number; sig: string };
+            if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
               await page.keyboard.press("ArrowDown");
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
               let afterHighlight = (await page.evaluate(
                 ({ sel, adapter, kind }) =>
                   window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+              )) as { panelFound: boolean; itemCount: number; sig: string };
               // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
               // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
               if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
@@ -4151,7 +4152,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+                )) as { panelFound: boolean; itemCount: number; sig: string };
               }
               if (beforeHighlight.sig === afterHighlight.sig) {
                 await page.keyboard.press("ArrowUp");
@@ -4160,7 +4161,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+                )) as { panelFound: boolean; itemCount: number; sig: string };
               }
               if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
                 await page.evaluate(
@@ -4171,7 +4172,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+                )) as { panelFound: boolean; itemCount: number; sig: string };
               }
               notePanelCheck("arrows", beforeHighlight.sig === afterHighlight.sig);
               if (beforeHighlight.sig === afterHighlight.sig) {
@@ -4496,7 +4497,8 @@ export class KikuOracleEngine {
                 }
               }
               if (
-                isPrimary && depth === 1 && w.kind === "menu" && inspection.panelRole === "listbox" && inspection.panelSelector &&
+                isPrimary && depth === 1 && (w.kind === "menu" || w.kind === "combobox") &&
+                inspection.panelRole === "listbox" && inspection.panelSelector &&
                 focus.status === "restored" && remaining() > 550 && await beforeAction("cleanup")
               ) {
                 const reopen = await probeListboxKeyboardOpen(page, w.triggerSelector, inspection.panelSelector, remaining);
@@ -6265,7 +6267,7 @@ declare global {
         triggerSelector: string,
         adapter: string,
         kind: string
-      ) => { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+      ) => { panelFound: boolean; itemCount: number; sig: string };
       getTabSelectionState: (triggerSelector: string) => {
         group: number;
         tabCount: number;

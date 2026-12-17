@@ -20,6 +20,8 @@ type ListboxState = {
   active: boolean;
   focusOnTrigger: boolean;
   expanded: boolean;
+  multiselectable: boolean;
+  panelSelector: string | null;
 };
 
 const frames = (page: Page, count = 2) =>
@@ -64,6 +66,8 @@ const stateInPage = ({ opener, panel }: { opener: string; panel: string }): List
       active: false,
       focusOnTrigger: Boolean(trigger && deepActive() === trigger),
       expanded: trigger?.getAttribute("aria-expanded") === "true",
+      multiselectable: false,
+      panelSelector: null,
     };
   }
   const options = Array.from(listbox.querySelectorAll('[role="option"]')).filter((node) =>
@@ -79,6 +83,7 @@ const stateInPage = ({ opener, panel }: { opener: string; panel: string }): List
       if (target?.getAttribute("role") === "option") activeOptions.add(target);
     } catch {}
   };
+  descendantTarget(trigger);
   descendantTarget(listbox);
   descendantTarget(activeElement);
   if (activeElement?.getAttribute("role") === "option" && listbox.contains(activeElement)) activeOptions.add(activeElement);
@@ -91,12 +96,17 @@ const stateInPage = ({ opener, panel }: { opener: string; panel: string }): List
       )
     ) activeOptions.add(option);
   }
+  const resolvedSelector = listbox.id && probe.queryComposed("#" + CSS.escape(listbox.id)) === listbox
+    ? probe.getReadableSelector("#" + CSS.escape(listbox.id))
+    : panel;
   return {
     open: true,
     optionCount: options.length,
     active: options.some((option) => activeOptions.has(option)),
     focusOnTrigger: activeElement === trigger,
     expanded: trigger.getAttribute("aria-expanded") === "true",
+    multiselectable: listbox.getAttribute("aria-multiselectable") === "true",
+    panelSelector: resolvedSelector || panel,
   };
 };
 
@@ -104,15 +114,16 @@ async function readState(page: Page, opener: string, panel: string) {
   return await page.evaluate(stateInPage, { opener, panel }) as ListboxState;
 }
 
-async function settleOpenState(page: Page, opener: string, panel: string) {
+async function settleOpenState(page: Page, opener: string, panel: string, remaining: () => number) {
   await frames(page, 2);
   const started = performance.now();
+  const maxWaitMs = Math.min(260, Math.max(120, Math.floor(remaining() - 250)));
   let state = await readState(page, opener, panel);
-  while (performance.now() - started < 120) {
+  while (performance.now() - started < maxWaitMs) {
     if (state.open && state.optionCount > 0 && state.active) break;
     await frames(page, 1);
     state = await readState(page, opener, panel);
-    if (performance.now() - started >= 120) break;
+    if (performance.now() - started >= maxWaitMs) break;
   }
   return { state, settleMs: Math.round(performance.now() - started) };
 }
@@ -130,14 +141,23 @@ async function closeListbox(page: Page, opener: string, panel: string) {
   return Boolean(state && !state.open && state.focusOnTrigger && !state.expanded);
 }
 
-async function probeDirection(page: Page, opener: string, panel: string, key: Direction) {
+async function probeDirection(page: Page, opener: string, panel: string, key: Direction, remaining: () => number) {
   await page.keyboard.press(key);
-  const opened = await settleOpenState(page, opener, panel);
-  if (!opened.state.open || opened.state.optionCount < 1) {
+  const opened = await settleOpenState(page, opener, panel, remaining);
+  if (!opened.state.open) {
+    return {
+      outcome: "not-opened" as const,
+      restored: opened.state.focusOnTrigger && !opened.state.expanded,
+    };
+  }
+  if (opened.state.optionCount < 1) {
     return { outcome: "inconclusive" as const, restored: await closeListbox(page, opener, panel) };
   }
   if (opened.state.active) {
     return { outcome: "clean" as const, restored: await closeListbox(page, opener, panel) };
+  }
+  if (opened.state.multiselectable) {
+    return { outcome: "inconclusive" as const, restored: await closeListbox(page, opener, panel) };
   }
   for (const witnessKey of ["ArrowDown", "ArrowUp"] as const) {
     await page.keyboard.press(witnessKey);
@@ -150,7 +170,7 @@ async function probeDirection(page: Page, opener: string, panel: string, key: Di
         restored,
         key,
         witnessKey,
-        panelSelector: panel,
+        panelSelector: witness.panelSelector || opened.state.panelSelector || panel,
         optionCount: opened.state.optionCount,
         settleMs: opened.settleMs,
       };
@@ -168,16 +188,30 @@ export async function probeListboxKeyboardOpen(
 ): Promise<ListboxKeyboardOpenProbe> {
   const ready = await page.evaluate(({ opener }) => {
     const trigger = window.__kikuProbe.queryComposed(opener);
-    return trigger !== null && window.__kikuProbe.isDeepActive(opener) &&
+    return trigger !== null &&
+      trigger.tagName !== "INPUT" &&
+      trigger.tagName !== "TEXTAREA" &&
+      !(trigger instanceof HTMLElement && trigger.isContentEditable) &&
+      window.__kikuProbe.isDeepActive(opener) &&
       trigger.getAttribute("aria-expanded") !== "true" &&
       !trigger.closest(':disabled, [inert], [aria-disabled="true"]');
   }, { opener });
   if (!ready) return { status: "inconclusive" };
+  let sawClean = false;
   for (const key of ["ArrowUp", "ArrowDown"] as const) {
-    if (remaining() < 220) return { status: "inconclusive" };
-    const result = await probeDirection(page, opener, panel, key);
+    if (remaining() < 260) return { status: "inconclusive" };
+    const result = await probeDirection(page, opener, panel, key, remaining);
     if (result.outcome === "broken") return { ...result, status: "broken" };
-    if (result.outcome !== "clean" || !result.restored) return { status: "inconclusive" };
+    if (result.outcome === "not-opened") {
+      if (!result.restored) return { status: "inconclusive" };
+      continue;
+    }
+    if (result.outcome === "clean") {
+      sawClean = true;
+      if (!result.restored) return { status: "inconclusive" };
+      continue;
+    }
+    return { status: "inconclusive" };
   }
-  return { status: "clean" };
+  return sawClean ? { status: "clean" } : { status: "inconclusive" };
 }

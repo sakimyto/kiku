@@ -177,4 +177,4 @@ jobs:
       - run: bunx playwright-core install --with-deps chromium firefox webkit
       - run: bun run build
       - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/combobox-editing.test.ts tests/tab-activation.test.ts
-      - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts
+      - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts tests/listbox-reopen.test.ts
