@@ -9046,19 +9046,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         } catch {}
         if (sheets.length === 0) return null;
-        // Build the active cascade layer tree in encounter order (handling forward @layer statements,
-        // dotted sublayer names like @layer lib.inner, nested @layer blocks, anonymous @layer blocks,
-        // and skipping inactive @media/@supports branches). The first leaf node in this tree has the
-        // highest !important cascade priority across all active author layers.
-        const rootNode = { kind: "root", fullName: "", children: [], byName: new Map() };
+        // Build the active cascade layer tree in encounter order (handling forward @layer statements
+        // both at top-level and inside anonymous @layer blocks, dotted sublayer names like @layer lib.inner,
+        // nested @layer blocks, anonymous @layer blocks, and skipping inactive @media/@supports branches).
+        // The first leaf node in this tree has the highest !important cascade priority across all active author layers.
+        const rootNode = { kind: "root", anonHostRule: null, relName: "", children: [], byName: new Map() };
         const ensureNamedPath = (parent, dottedName) => {
           let cur = parent;
           for (const seg of String(dottedName).split(".").map((s) => s.trim()).filter(Boolean)) {
             let child = cur.byName.get(seg);
             if (!child) {
               child = {
-                kind: "named",
-                fullName: cur.fullName ? cur.fullName + "." + seg : seg,
+                kind: cur.anonHostRule ? "anon" : "named",
+                anonHostRule: cur.anonHostRule,
+                relName: cur.relName ? cur.relName + "." + seg : seg,
                 children: [],
                 byName: new Map(),
               };
@@ -9069,41 +9070,40 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           return cur;
         };
-        const walkRules = (rules, parent, insideAnon) => {
+        const walkRules = (rules, parent) => {
           for (const r of rules) {
             if (LayerStmt && r instanceof LayerStmt) {
-              if (!insideAnon && r.nameList) {
+              if (r.nameList) {
                 for (const name of r.nameList) ensureNamedPath(parent, name);
               }
             } else if (LayerBlock && r instanceof LayerBlock) {
-              const isAnon = !r.name || insideAnon;
-              if (isAnon) {
-                const node = { kind: "anon", rule: r, fullName: "", children: [], byName: new Map() };
+              if (!r.name) {
+                const node = { kind: "anon", anonHostRule: r, relName: "", children: [], byName: new Map() };
                 parent.children.push(node);
-                try { walkRules(r.cssRules, node, true); } catch {}
+                try { walkRules(r.cssRules, node); } catch {}
               } else {
                 const node = ensureNamedPath(parent, r.name);
-                try { walkRules(r.cssRules, node, false); } catch {}
+                try { walkRules(r.cssRules, node); } catch {}
               }
             } else if (ImportRule && r instanceof ImportRule) {
               if (!mediaMatches(r.media)) continue;
               if (r.layerName !== null && r.layerName !== undefined) {
-                if (r.layerName && !insideAnon) {
+                if (r.layerName) {
                   const node = ensureNamedPath(parent, r.layerName);
-                  try { if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, node, false); } catch {}
+                  try { if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, node); } catch {}
                 } else {
                   try {
-                    if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent, true);
+                    if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent);
                   } catch {}
                 }
               } else {
                 try {
-                  if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent, insideAnon);
+                  if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent);
                 } catch {}
               }
             } else if (MediaRule && r instanceof MediaRule) {
               if (!mediaMatches(r.media)) continue;
-              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
+              try { walkRules(r.cssRules, parent); } catch {}
             } else if (SupportsRule && r instanceof SupportsRule) {
               let ok = true;
               try {
@@ -9112,20 +9112,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
               } catch {}
               if (!ok) continue;
-              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
+              try { walkRules(r.cssRules, parent); } catch {}
             } else if (GroupingRule && r instanceof GroupingRule) {
-              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
+              try { walkRules(r.cssRules, parent); } catch {}
             }
           }
         };
         for (const s of sheets) {
-          try { walkRules(s.cssRules, rootNode, false); } catch {}
+          try { walkRules(s.cssRules, rootNode); } catch {}
         }
         if (rootNode.children.length === 0) return null;
         let cur = rootNode.children[0];
         while (cur.children.length > 0) cur = cur.children[0];
-        if (cur.kind === "anon") return { kind: "anon", rule: cur.rule };
-        return { kind: "named", name: cur.fullName };
+        if (cur.anonHostRule) return { kind: "anon", rule: cur.anonHostRule, subLayerName: cur.relName };
+        return { kind: "named", name: cur.relName };
       };
       const createAdoptedOverride = (el) => {
         const sel = buildStructuralSelector(el);
@@ -9161,6 +9161,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           return block;
         };
+        const formatAnonText = (block) => {
+          if (!block) return "";
+          if (earliestLayer && earliestLayer.kind === "anon" && earliestLayer.subLayerName) {
+            return "@layer " + earliestLayer.subLayerName + " { " + block + " }";
+          }
+          return block;
+        };
         const render = () => {
           const rules = [];
           if (suppressTransVal !== null) rules.push("transition-property: " + suppressTransVal + " !important");
@@ -9174,7 +9181,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (earliestLayer && earliestLayer.kind === "anon") {
             removeAnonRule();
             if (block) {
-              const idx = earliestLayer.rule.insertRule(block, earliestLayer.rule.cssRules.length);
+              const idx = earliestLayer.rule.insertRule(formatAnonText(block), earliestLayer.rule.cssRules.length);
               anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
             }
           }
@@ -9219,7 +9226,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 if (earliestLayer && earliestLayer.kind === "anon" && anonRuleRef) {
                   removeAnonRule();
                   try {
-                    const idx = earliestLayer.rule.insertRule(transBlock, earliestLayer.rule.cssRules.length);
+                    const idx = earliestLayer.rule.insertRule(formatAnonText(transBlock), earliestLayer.rule.cssRules.length);
                     anonRuleRef = earliestLayer.rule.cssRules[idx] || null;
                   } catch {}
                 }
@@ -9760,14 +9767,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
               }
               if (!done && !hasActiveOv) {
-                if (applySheetProps([["overflow-x", "visible"], ["overflow-y", "visible"]], ["overflow", "overflow-x", "overflow-y"]) && ovDone()) {
+                const elRect = el.getBoundingClientRect();
+                const panelWithinX = panelRect.left >= elRect.left - 1 && panelRect.right <= elRect.right + 1;
+                const panelWithinY = panelRect.top >= elRect.top - 1 && panelRect.bottom <= elRect.bottom + 1;
+                const ovEffectiveDone = () => {
+                  const c = getComputedStyle(el);
+                  const xOk = c.overflowX === "visible" || (c.overflowX === "clip" && panelWithinX);
+                  const yOk = c.overflowY === "visible" || (c.overflowY === "clip" && panelWithinY);
+                  return xOk && yOk;
+                };
+                if (applySheetProps([["overflow-x", "visible"], ["overflow-y", "visible"]], ["overflow", "overflow-x", "overflow-y"]) && ovEffectiveDone()) {
                   done = true;
                 } else {
                   removeSheetProps(["overflow-x", "overflow-y"]);
                 }
               }
               if (!done && !hasActiveOv) {
-                const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
+                const preGeom = capturePanelGeom();
                 if (allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"])) {
                   for (const p of ["overflow", "overflow-x", "overflow-y"]) {
                     if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
@@ -9801,7 +9817,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["content-visibility"]);
                 }
                 if (!done) {
-                  const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
+                  const preGeom = capturePanelGeom();
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"])) {
                     if (!entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
                   }
@@ -9833,7 +9849,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["contain"]);
                 }
                 if (!done) {
-                  const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
+                  const preGeom = capturePanelGeom();
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["contain"])) {
                     if (!entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
                   }

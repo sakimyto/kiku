@@ -1473,6 +1473,7 @@ for (const browser of browsers) {
         ["named-layer-shadow-dom", "@layer lib { #hdr { contain: paint !important; } }", true],
         ["forward-dotted-sublayer", "@layer lib, app; @layer lib.inner { #hdr { contain: paint !important; } }", false],
         ["inactive-media-print-layer", "@media print { @layer ghost { #hdr { color: red; } } } @layer lib { #hdr { contain: paint !important; } }", false],
+        ["anon-layer-forward-order", "@layer { @layer a, b; @layer b { #hdr { color: red; } } @layer a { #hdr { contain: paint !important; } } }", false],
       ] as const) {
         const layerStyle = `
           ${layerBlock}
@@ -1572,62 +1573,71 @@ for (const browser of browsers) {
       expect(leakRes.sheetCountAfter).toBe(1);
       expect(leakRes.peAfter).toBe("none");
 
-      // v25 HIGH 2: inline static overflow-x: clip !important + transitioning overflow-y must scrub the active axis
-      // without mutating inline style (zero MutationObserver records, zero [style*="visible"] opacity/clip-path FP)
-      const inlineSingleAxisPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
-      await inlineSingleAxisPage.setContent(`<!doctype html><html><head><style>
-        body { margin: 0; background: #fff; color: #111; }
-        #hdr { position: relative; width: 500px; height: 120px; overflow-y: visible; transition: overflow-y 5s linear allow-discrete, opacity 1s; }
-        #hdr.next { overflow-y: hidden !important; }
-        #hdr[style*="visible"] { opacity: 0.5; }
-        #hdr[style*="visible"] #menu { clip-path: none; }
-        #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0 0 110px); background: #fff; }
-      </style></head><body>
-        <header id="hdr" style="overflow-x: clip !important">
-          <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
-          <div id="menu" role="menu"><button role="menuitem">One</button></div>
-        </header>
-      </body></html>`);
-      await inlineSingleAxisPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-      const inlineSingleAxisRes = await inlineSingleAxisPage.evaluate(async () => {
-        const hdr = document.getElementById("hdr")!;
-        const events: string[] = [];
-        const muts: string[] = [];
-        const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
-        mo.observe(hdr, { attributes: true });
-        for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
-          hdr.addEventListener(ev, (e) => {
-            if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
-          });
-        }
-        void getComputedStyle(hdr).overflowY;
-        hdr.classList.add("next");
-        void getComputedStyle(hdr).overflowY;
-        const anims = hdr.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "overflow-y");
-        for (const a of anims) {
-          a.currentTime = 3750;
-          a.pause();
-        }
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        events.length = 0;
-        muts.length = 0;
-        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
-        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
-        mo.disconnect();
-        return {
-          muts,
-          events,
-          styleAfter: hdr.getAttribute("style"),
-          codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
-        };
-      });
-      expect(inlineSingleAxisRes.muts).toEqual([]);
-      expect(inlineSingleAxisRes.events).toEqual([]);
-      expect(inlineSingleAxisRes.styleAfter).toBe("overflow-x: clip !important");
-      expect(inlineSingleAxisRes.codes).toEqual([]);
+      // v25 HIGH 2 + v26 HIGH 1: inline static overflow-x: clip !important + transitioning (paused) AND finished
+      // overflow-y must unclip without mutating inline style (zero MutationObserver records, zero [style*="visible"] FP)
+      for (const [label, finishTransition] of [
+        ["inline-single-axis-paused", false],
+        ["inline-single-axis-finished", true],
+      ] as const) {
+        const inlineSingleAxisPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await inlineSingleAxisPage.setContent(`<!doctype html><html><head><style>
+          body { margin: 0; background: #fff; color: #111; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow-y: visible; transition: overflow-y 5s linear allow-discrete, opacity 1s; }
+          #hdr.next { overflow-y: hidden !important; }
+          #hdr[style*="visible"] { opacity: 0.5; }
+          #hdr[style*="visible"] #menu { clip-path: none; }
+          #menu { position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0 0 110px); background: #fff; }
+        </style></head><body>
+          <header id="hdr" style="overflow-x: clip !important">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`);
+        await inlineSingleAxisPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const inlineSingleAxisRes = await inlineSingleAxisPage.evaluate(async (shouldFinish) => {
+          const hdr = document.getElementById("hdr")!;
+          const events: string[] = [];
+          const muts: string[] = [];
+          const mo = new MutationObserver((list) => { for (const m of list) muts.push(m.attributeName || m.type); });
+          mo.observe(hdr, { attributes: true });
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, (e) => {
+              if (e.target === hdr) events.push(ev + ":" + (e as TransitionEvent).propertyName);
+            });
+          }
+          void getComputedStyle(hdr).overflowY;
+          hdr.classList.add("next");
+          void getComputedStyle(hdr).overflowY;
+          const anims = hdr.getAnimations().filter((a) => (a as CSSTransition).transitionProperty === "overflow-y");
+          for (const a of anims) {
+            if (shouldFinish) {
+              a.finish();
+            } else {
+              a.currentTime = 3750;
+              a.pause();
+            }
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          muts.length = 0;
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          mo.disconnect();
+          return {
+            muts,
+            events,
+            styleAfter: hdr.getAttribute("style"),
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+          };
+        }, finishTransition);
+        expect(inlineSingleAxisRes.muts, label).toEqual([]);
+        expect(inlineSingleAxisRes.events, label).toEqual([]);
+        expect(inlineSingleAxisRes.styleAfter, label).toBe("overflow-x: clip !important");
+        expect(inlineSingleAxisRes.codes, label).toEqual([]);
+      }
 
-      // v25 HIGH 3: an exception during restoreScrubbedTransitions's style flush in finally must not skip
-      // sheetOverride.restore() (adoptedStyleSheets + anonymous CSSLayerBlockRule must both be cleaned up)
+      // v25 HIGH 3 + v26 MEDIUM: an exception during restoreScrubbedTransitions's style flush in finally must not skip
+      // sheetOverride.restore() across all 3 engines (disable WAAPI on hdr so WebKit also enters the scrub+finally path)
       const finallyLeakPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
       await finallyLeakPage.setContent(`<!doctype html><html><head><style>
         body { margin: 0; }
@@ -1658,19 +1668,26 @@ for (const browser of browsers) {
           a.pause();
         }
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        // Force the scrub path on every engine (including WebKit where WAAPI would otherwise override overflow)
+        const origAnimate = hdr.animate;
+        (hdr as unknown as { animate?: typeof hdr.animate }).animate = undefined;
         const layerRule = Array.from(document.styleSheets[0]!.cssRules).find(
           (r): r is CSSLayerBlockRule => typeof CSSLayerBlockRule !== "undefined" && r instanceof CSSLayerBlockRule,
         )!;
         const origGcs = window.getComputedStyle;
+        let sawScrubbed = false;
         let injected = false;
         let sawBothActive = false;
         window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
-          if (el === hdr && document.adoptedStyleSheets.length > 0 && layerRule.cssRules.length > 1) {
-            sawBothActive = true;
-            // Throw once during cleanup when scrubbed transitions have been restored back to 3750ms
-            if (!injected && anims.every((a) => Number(a.currentTime) >= 3700)) {
-              injected = true;
-              throw new Error("boom-during-finally");
+          if (el === hdr) {
+            if (anims.some((a) => Number(a.currentTime) < 3700)) sawScrubbed = true;
+            if (document.adoptedStyleSheets.length > 0 && layerRule.cssRules.length > 1) {
+              sawBothActive = true;
+              // Throw once during finally cleanup right after restoreScrubbedTransitions restores 3750ms
+              if (!injected && sawScrubbed && anims.every((a) => Number(a.currentTime) >= 3700)) {
+                injected = true;
+                throw new Error("boom-during-finally");
+              }
             }
           }
           return origGcs.call(window, el, pseudo);
@@ -1681,8 +1698,10 @@ for (const browser of browsers) {
           // ignore if propagated
         } finally {
           window.getComputedStyle = origGcs;
+          hdr.animate = origAnimate;
         }
         return {
+          sawScrubbed,
           sawBothActive,
           injected,
           sheetsAfter: document.adoptedStyleSheets.length,
@@ -1690,7 +1709,9 @@ for (const browser of browsers) {
           containAfter: getComputedStyle(hdr).contain,
         };
       });
+      expect(finallyLeakRes.sawScrubbed).toBe(true);
       expect(finallyLeakRes.sawBothActive).toBe(true);
+      expect(finallyLeakRes.injected).toBe(true);
       expect(finallyLeakRes.sheetsAfter).toBe(0);
       expect(finallyLeakRes.anonRulesAfter).toBe(1);
       expect(finallyLeakRes.containAfter).toBe("paint");
