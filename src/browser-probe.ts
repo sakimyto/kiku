@@ -9147,7 +9147,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         const startScan = positiveDir ? Math.max(mainMin, padEdge + dMain) : Math.min(mainMax, padEdge + dMain);
                         const endScan = positiveDir ? Math.min(mainMax, farInView + dMain) : Math.max(mainMin, farInView + dMain);
                         if (positiveDir ? endScan <= startScan : endScan >= startScan) continue;
-                        const steps = 12;
+                        const steps = Math.min(80, Math.max(12, Math.ceil(Math.abs(endScan - startScan) / 8)));
                         let firstHit = null;
                         let prevMissBeforeFirst = null;
                         let bestHit = null;
@@ -9248,18 +9248,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                           const dy = afterRect.top - panelRect.top;
                           const dCross = isY ? dx : dy;
                           const dMain = isY ? dy : dx;
-                          return measured.filter(({ cross, afterEnd, beforeEnd, preInsideHit }) => {
+                          return measured.filter(({ cross, afterStart, afterEnd, beforeEnd, preInsideHit }) => {
                             if (panelAt(...pt(cross + dCross, afterEnd + dMain))) return false;
                             const nearInside = padEdge - step;
                             if (!preInsideHit && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
-                            if (beforeEnd !== null) {
-                              const justPastCutoff = beforeEnd + 2 * step;
-                              if (
-                                (positiveDir ? justPastCutoff < afterEnd : justPastCutoff > afterEnd) &&
-                                panelAt(...pt(cross + dCross, justPastCutoff + dMain))
-                              ) {
-                                return false;
-                              }
+                            const probeCutoff = (beforeEnd !== null ? beforeEnd : afterStart) + 2 * step;
+                            if (
+                              (positiveDir ? probeCutoff < afterEnd : probeCutoff > afterEnd) &&
+                              panelAt(...pt(cross + dCross, probeCutoff + dMain))
+                            ) {
+                              return false;
                             }
                             return true;
                           });

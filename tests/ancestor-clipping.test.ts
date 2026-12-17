@@ -359,12 +359,13 @@ for (const browser of browsers) {
     );
   }, 15_000);
   test(`${browser}: narrow slit clip-path still detects ancestor clipping`, async () => {
-    for (const panelStyle of [
-      absoluteMenu + " clip-path: inset(0 108px 0 75px);",
-      "position: absolute; top: 48px; left: 8px; width: 480px; height: 180px; clip-path: inset(0 375px 0 88px);",
-    ]) {
+    for (const [headerHeight, panelStyle, expectedPx] of [
+      [190, absoluteMenu + " clip-path: inset(0 108px 0 75px);", 38],
+      [190, "position: absolute; top: 48px; left: 8px; width: 480px; height: 180px; clip-path: inset(0 375px 0 88px);", 38],
+      [100, "position: absolute; top: 48px; left: 8px; width: 200px; height: 480px; clip-path: inset(100px 0 363px);", 17],
+    ] as const) {
       const html = menuPage({
-        headerStyle: "position: relative; height: 190px; overflow: hidden;",
+        headerStyle: `position: relative; height: ${headerHeight}px; overflow: hidden;`,
         panelStyle,
       });
       await withServer(
@@ -374,11 +375,11 @@ for (const browser of browsers) {
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
           expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
           expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
-          expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 38)).toBeLessThanOrEqual(2);
+          expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
         },
       );
     }
-  }, 20_000);
+  }, 25_000);
   test(`${browser}: tighter outer clipper is not misattributed to looser inner ancestor with clip-path menu`, async () => {
     const clipMarginInnerHtml = menuPage({
       outerStyle: "position: relative; height: 170px; overflow: hidden;",
@@ -430,7 +431,23 @@ for (const browser of browsers) {
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
     );
-  }, 25_000);
+    const fullyBelowOuterHtml = menuPage({
+      outerStyle: "position: relative; height: 170px; overflow: hidden;",
+      headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+      panelStyle: absoluteMenu + " clip-path: inset(130px 0 0);",
+    });
+    await withServer(
+      () => new Response(fullyBelowOuterHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "webkit" ? "#hdr" : "#outer");
+        const expectedPx = browser === "webkit" ? 50 : 32;
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(3);
+      },
+    );
+  }, 30_000);
   checkPanel("compound contain: layout paint clips a floating menu", menuPage({
     headerStyle: "position: relative; height: 64px; contain: layout paint;",
     panelStyle: absoluteMenu,
