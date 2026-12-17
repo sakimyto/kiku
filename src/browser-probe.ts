@@ -8980,7 +8980,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const heldDescendants = [];
           if (typeof Element !== "undefined" && typeof peTarget.querySelectorAll === "function") {
             for (const desc of peTarget.querySelectorAll("*")) {
-              if (!(desc instanceof HTMLElement)) continue;
+              if (!(desc instanceof Element)) continue;
               const dcs = getComputedStyle(desc);
               if (dcs.pointerEvents === "none" && (dcs.transitionBehavior || "").includes("allow-discrete")) {
                 if (typeof desc.animate === "function") {
@@ -8993,12 +8993,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     continue;
                   } catch {}
                 }
-                const dPrevStyle = desc.getAttribute("style");
-                const dPrevVal = desc.style.getPropertyValue("pointer-events");
-                const dPrevPrio = desc.style.getPropertyPriority("pointer-events");
-                const dSup = suppressTransitionProps(desc, dcs, ["pointer-events"]);
-                desc.style.setProperty("pointer-events", "none", "important");
-                heldDescendants.push({ el: desc, anim: null, suppressed: dSup, prevStyleAttr: dPrevStyle, prevVal: dPrevVal, prevPrio: dPrevPrio });
+                if (desc instanceof HTMLElement) {
+                  const dPrevStyle = desc.getAttribute("style");
+                  const dPrevVal = desc.style.getPropertyValue("pointer-events");
+                  const dPrevPrio = desc.style.getPropertyPriority("pointer-events");
+                  const dSup = suppressTransitionProps(desc, dcs, ["pointer-events"]);
+                  desc.style.setProperty("pointer-events", "none", "important");
+                  heldDescendants.push({ el: desc, anim: null, suppressed: dSup, prevStyleAttr: dPrevStyle, prevVal: dPrevVal, prevPrio: dPrevPrio });
+                }
               }
             }
           }
@@ -9031,7 +9033,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
           if (!peAnim) {
             peUsedInline = true;
-            suppressedPe = (peCs.transitionBehavior || "").includes("allow-discrete")
+            suppressedPe = !hasActivePeAnim && (peCs.transitionBehavior || "").includes("allow-discrete")
               ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
               : false;
             peTarget.style.setProperty("pointer-events", "auto", "important");
@@ -9049,15 +9051,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 else peTarget.style.removeProperty("pointer-events");
                 void getComputedStyle(peTarget).pointerEvents;
               }
-              if (prevStyleAttr === null) {
-                restoreStyleAttrClean(peTarget, null);
-              } else if (suppressedPe) {
-                peTarget.setAttribute("style", prevStyleAttr);
-              } else if (prevVal) {
-                peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-              } else {
-                peTarget.style.removeProperty("pointer-events");
-              }
+              restoreStyleAttrClean(peTarget, prevStyleAttr);
               if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
             }
             for (let i = heldDescendants.length - 1; i >= 0; i--) {
@@ -9110,7 +9104,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       };
       const hasNonAxisTransform = (el) => {
         let node = el;
-        while (node && node !== document.documentElement) {
+        while (node && node instanceof Element) {
           if (isNonAxisTransformStyle(getComputedStyle(node))) return true;
           node = composedParentOf(node);
         }
@@ -9120,7 +9114,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (typeof DOMMatrix === "undefined") return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
         const chain = [];
         let node = el;
-        while (node && node !== document.documentElement) {
+        while (node && node instanceof Element) {
           chain.push(node);
           node = composedParentOf(node);
         }
@@ -9182,20 +9176,78 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               prevScrollLeft: el.scrollLeft,
               prevScrollTop: el.scrollTop,
               origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
+              unclipAnim: null,
               shiftAnim: null,
+              mutatedInlineStyle: false,
               usedImportantTransform: false,
               usedImportantTranslate: false,
               suppressedDiscrete: false,
             };
             saved.push(entry);
-            if ((cs.transitionBehavior || "").includes("allow-discrete")) {
-              entry.suppressedDiscrete = suppressTransitionProps(el, cs, discreteClipProps);
+            const needsOverflow = cs.overflowX !== "visible" || cs.overflowY !== "visible";
+            const needsContentVis = cs.contentVisibility === "auto";
+            const needsContain = (cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict");
+            const nextContainVal = needsContain
+              ? (() => {
+                  const cVal = cs.contain.trim();
+                  return cVal === "strict"
+                    ? "size layout style"
+                    : cVal === "content"
+                      ? "layout style"
+                      : Array.from(new Set(cVal.split(/\\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
+                })()
+              : "";
+            const preUnclipRect = (needsOverflow && (entry.prevScrollLeft || entry.prevScrollTop)) ? panel.getBoundingClientRect() : null;
+            let hasActiveDiscreteAnim = false;
+            try {
+              hasActiveDiscreteAnim = el.getAnimations().some(
+                (a) => a.playState !== "idle" && a.playState !== "finished" && discreteClipProps.includes(a.transitionProperty),
+              );
+            } catch {}
+            const useDiscreteWaapi =
+              (needsOverflow || needsContentVis || needsContain) &&
+              ((cs.transitionBehavior || "").includes("allow-discrete") || hasActiveDiscreteAnim);
+            let unclippedViaWaapi = false;
+            if (useDiscreteWaapi && typeof el.animate === "function") {
+              const kf = {};
+              if (needsOverflow) { kf.overflowX = "visible"; kf.overflowY = "visible"; }
+              if (needsContentVis) kf.contentVisibility = "visible";
+              if (needsContain) kf.contain = nextContainVal;
+              try {
+                entry.unclipAnim = el.animate([kf, kf], { duration: 1, fill: "forwards" });
+                const checkCs = getComputedStyle(el);
+                unclippedViaWaapi =
+                  (!needsOverflow || (checkCs.overflowX === "visible" && checkCs.overflowY === "visible")) &&
+                  (!needsContentVis || checkCs.contentVisibility === "visible") &&
+                  (!needsContain || !(checkCs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict"));
+                if (!unclippedViaWaapi) {
+                  try { entry.unclipAnim.cancel(); } catch {}
+                  entry.unclipAnim = null;
+                }
+              } catch {
+                unclippedViaWaapi = false;
+                entry.unclipAnim = null;
+              }
             }
-            if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
-              const preUnclipRect = (entry.prevScrollLeft || entry.prevScrollTop) ? panel.getBoundingClientRect() : null;
-              el.style.setProperty("overflow-x", "visible", "important");
-              el.style.setProperty("overflow-y", "visible", "important");
-              if (preUnclipRect) {
+            if (!unclippedViaWaapi) {
+              if (!hasActiveDiscreteAnim && (cs.transitionBehavior || "").includes("allow-discrete")) {
+                entry.suppressedDiscrete = suppressTransitionProps(el, cs, discreteClipProps);
+              }
+              if (needsOverflow) {
+                entry.mutatedInlineStyle = true;
+                el.style.setProperty("overflow-x", "visible", "important");
+                el.style.setProperty("overflow-y", "visible", "important");
+              }
+              if (needsContentVis) {
+                entry.mutatedInlineStyle = true;
+                el.style.setProperty("content-visibility", "visible", "important");
+              }
+              if (needsContain) {
+                entry.mutatedInlineStyle = true;
+                el.style.setProperty("contain", nextContainVal, "important");
+              }
+            }
+            if (needsOverflow && preUnclipRect) {
                 // Flush overflow layout change before starting WAAPI shift so Firefox preserves any active
                 // transform CSSTransition object identity and currentTime without firing transitioncancel.
                 void el.getBoundingClientRect();
@@ -9304,20 +9356,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     }
                   }
                 }
-              }
-            }
-            if (cs.contentVisibility === "auto") {
-              el.style.setProperty("content-visibility", "visible", "important");
-            }
-            if ((cs.contain || "").split(" ").some((t) => t === "paint" || t === "content" || t === "strict")) {
-              const cVal = cs.contain.trim();
-              const nextContain =
-                cVal === "strict"
-                  ? "size layout style"
-                  : cVal === "content"
-                    ? "layout style"
-                    : Array.from(new Set(cVal.split(/\\s+/).map((t) => (t === "paint" ? "layout" : t)).filter(Boolean))).join(" ") || "none";
-              el.style.setProperty("contain", nextContain, "important");
             }
           }
           return fn();
@@ -9332,10 +9370,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               prevContainVal, prevContainPrio,
               prevContentVisVal, prevContentVisPrio,
               prevScrollLeft, prevScrollTop,
-              shiftAnim, usedImportantTransform, usedImportantTranslate, suppressedDiscrete,
+              unclipAnim, shiftAnim, mutatedInlineStyle, usedImportantTransform, usedImportantTranslate, suppressedDiscrete,
             } = saved[i];
             if (shiftAnim) {
               try { shiftAnim.cancel(); } catch {}
+            }
+            if (unclipAnim) {
+              try { unclipAnim.cancel(); } catch {}
             }
             if (usedImportantTransform || usedImportantTranslate || suppressedDiscrete) {
               const ex = [
@@ -9366,7 +9407,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 void getComputedStyle(el).overflowX;
               }
             }
-            restoreStyleAttrClean(el, prevStyleAttr);
+            if (mutatedInlineStyle || usedImportantTransform || usedImportantTranslate || suppressedDiscrete) {
+              restoreStyleAttrClean(el, prevStyleAttr);
+            }
             if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
             if (prevScrollTop) el.scrollTop = prevScrollTop;
             if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();

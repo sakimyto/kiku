@@ -945,12 +945,12 @@ for (const browser of browsers) {
         body { margin: 0; }
         #hdr { position: relative; height: 120px; overflow: hidden; }
         #menu { position: absolute; top: 48px; left: 8px; width: 200px; height: 180px; clip-path: inset(0); pointer-events: none; transition: pointer-events 15ms allow-discrete; background: #fff; }
-        #menu span { transition: pointer-events 15ms allow-discrete; }
+        #menu span, #menu svg { transition: pointer-events 50ms allow-discrete; }
         #menu button { pointer-events: auto; }
       </style></head><body>
         <header id="hdr">
           <button id="open" aria-expanded="true" aria-controls="menu">Menu</button>
-          <div id="menu" role="menu"><span id="child">abc</span><button role="menuitem">One</button></div>
+          <div id="menu" role="menu" style="color:#111"><span id="child">abc</span><svg id="icon" width="12" height="12"></svg><button role="menuitem">One</button></div>
         </header>
       </body></html>`;
       const pePage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
@@ -959,30 +959,102 @@ for (const browser of browsers) {
       const peRes = await pePage.evaluate(async () => {
         const menu = document.getElementById("menu")!;
         const child = document.getElementById("child")!;
+        const icon = document.getElementById("icon")!;
         const menuEvents: string[] = [];
         const childEvents: string[] = [];
+        const svgEvents: string[] = [];
         for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
           menu.addEventListener(ev, (e) => { if (e.target === menu) menuEvents.push(ev); });
           child.addEventListener(ev, (e) => { if (e.target === child) childEvents.push(ev); });
+          icon.addEventListener(ev, (e) => { if (e.target === icon) svgEvents.push(ev); });
         }
         const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
         await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
         const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
         return {
-          hadStyleAfter: menu.hasAttribute("style"),
+          styleAfter: menu.getAttribute("style"),
           childHadStyleAfter: child.hasAttribute("style"),
           menuEvents,
           childEvents,
+          svgEvents,
           codes: r.findings.map((f: { code: string }) => f.code),
           px: Number(clip?.measured?.clippedByPx ?? 0),
         };
       });
-      expect(peRes.hadStyleAfter).toBe(false);
+      expect(peRes.styleAfter).toBe("color:#111");
       expect(peRes.childHadStyleAfter).toBe(false);
       expect(peRes.menuEvents).toEqual([]);
       expect(peRes.childEvents).toEqual([]);
+      expect(peRes.svgEvents).toEqual([]);
       expect(peRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
       expect(Math.abs(peRes.px - 108)).toBeLessThanOrEqual(2);
+
+      for (const [label, shouldPause] of [
+        ["active-overflow-transition-running", false],
+        ["active-overflow-transition-paused", true],
+      ] as const) {
+        const ovTransHtml = `<!doctype html><html><head><style>
+          body { margin: 0; }
+          #hdr { position: relative; width: 500px; height: 120px; overflow: hidden; transition: overflow 5s linear allow-discrete; }
+          #menu { position: absolute; left: 80px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+        </style></head><body>
+          <header id="hdr">
+            <button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button>
+            <div id="menu" role="menu"><button role="menuitem">One</button></div>
+          </header>
+        </body></html>`;
+        const ovPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+        await ovPage.setContent(ovTransHtml);
+        await ovPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const ovRes = await ovPage.evaluate(async (pause) => {
+          const hdr = document.getElementById("hdr")!;
+          const menu = document.getElementById("menu")!;
+          const events: string[] = [];
+          for (const ev of ["transitionrun", "transitionstart", "transitioncancel", "transitionend"]) {
+            hdr.addEventListener(ev, () => events.push(ev));
+          }
+          void getComputedStyle(hdr).overflowY;
+          hdr.style.overflow = "visible";
+          void getComputedStyle(hdr).overflowY;
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          const a0 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "overflow-y");
+          if (pause) a0?.pause();
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          events.length = 0;
+          const ovBefore = getComputedStyle(hdr).overflowY;
+          const hitBefore = document.elementsFromPoint(160, 180).includes(menu);
+          const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+          const ovAfter = getComputedStyle(hdr).overflowY;
+          const hitAfter = document.elementsFromPoint(160, 180).includes(menu);
+          await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          const a1 = hdr.getAnimations().find((a) => (a as CSSTransition).transitionProperty === "overflow-y");
+          const clip = r.findings.find((f: { code: string }) => f.code === "ANCESTOR_CLIPPING");
+          return {
+            hasBefore: Boolean(a0),
+            same: a0 === a1,
+            state: a1?.playState ?? null,
+            ovBefore,
+            ovAfter,
+            hitBefore,
+            hitAfter,
+            events,
+            codes: r.findings.map((f: { code: string }) => f.code).filter((c: string) => c === "ANCESTOR_CLIPPING" || c === "OVERLAY_OCCLUDED"),
+            ancestor: clip?.measured?.ancestorSelector ?? null,
+            px: Number(clip?.measured?.clippedByPx ?? 0),
+          };
+        }, shouldPause);
+        expect(ovRes.hasBefore, label).toBe(true);
+        expect(ovRes.same, label).toBe(true);
+        expect(ovRes.state, label).toBe(shouldPause ? "paused" : "running");
+        expect(ovRes.ovBefore, label).toBe("hidden");
+        expect(ovRes.ovAfter, label).toBe("hidden");
+        expect(ovRes.hitBefore, label).toBe(false);
+        expect(ovRes.hitAfter, label).toBe(false);
+        expect(ovRes.events, label).toEqual([]);
+        expect(ovRes.codes, label).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(ovRes.ancestor, label).toBe("#hdr");
+        expect(Math.abs(ovRes.px - 108), label).toBeLessThanOrEqual(2);
+      }
 
       const peRunningHtml = peDiscreteHtml.replace("transition: pointer-events 15ms allow-discrete;", "transition: pointer-events 1s linear allow-discrete;");
       const peRunPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
@@ -1413,17 +1485,19 @@ for (const browser of browsers) {
       },
     );
 
-    for (const [label, hdrHeight, expected] of [
-      ["body-15deg-clean", 280, 0],
-      ["body-15deg-48px", 180, 48],
+    for (const [label, targetCss, hdrHeight, expected] of [
+      ["body-15deg-clean", "body { margin: 0; transform: rotate(15deg);", 280, 0],
+      ["body-15deg-48px", "body { margin: 0; transform: rotate(15deg);", 180, 48],
+      ["html-15deg-clean", "html { transform: rotate(15deg); } body { margin: 0;", 280, 0],
+      ["html-15deg-48px", "html { transform: rotate(15deg); } body { margin: 0;", 180, 48],
     ] as const) {
-      const bodyRotHtml = menuPage({
+      const rootRotHtml = menuPage({
         outerStyle: "margin: 150px 100px; width: 500px;",
         headerStyle: `position: relative; height: ${hdrHeight}px; overflow: hidden;`,
         panelStyle: "position: absolute; top: 48px; left: 80px; width: 200px; height: 180px;",
-      }).replace("body { margin: 0;", "body { margin: 0; transform: rotate(15deg);");
+      }).replace("body { margin: 0;", targetCss);
       await withServer(
-        () => new Response(bodyRotHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+        () => new Response(rootRotHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
         async (url) => {
           const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
           expect(report.partial, label + ": " + JSON.stringify(report.partialReasons)).toBe(false);
