@@ -9019,103 +9019,113 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const LayerBlock = win && win.CSSLayerBlockRule;
         const LayerStmt = win && win.CSSLayerStatementRule;
         const ImportRule = win && win.CSSImportRule;
+        const MediaRule = win && win.CSSMediaRule;
+        const SupportsRule = win && win.CSSSupportsRule;
         const GroupingRule = win && win.CSSGroupingRule;
         if (!LayerBlock && !LayerStmt) return null;
+        const mediaMatches = (mediaList) => {
+          if (!mediaList || !mediaList.mediaText) return true;
+          const mt = mediaList.mediaText.trim();
+          if (!mt || mt === "all") return true;
+          if (typeof win.matchMedia !== "function") return true;
+          try { return win.matchMedia(mt).matches; } catch { return true; }
+        };
         const sheets = [];
         try {
           if (root && root.styleSheets) {
-            for (const s of root.styleSheets) sheets.push(s);
+            for (const s of root.styleSheets) {
+              if (!s.disabled && mediaMatches(s.media)) sheets.push(s);
+            }
           }
         } catch {}
         try {
           if (root && Array.isArray(root.adoptedStyleSheets)) {
-            for (const s of root.adoptedStyleSheets) sheets.push(s);
+            for (const s of root.adoptedStyleSheets) {
+              if (!s.disabled && mediaMatches(s.media)) sheets.push(s);
+            }
           }
         } catch {}
         if (sheets.length === 0) return null;
-        const firstInRules = (rules, prefix, insideAnon) => {
+        // Build the active cascade layer tree in encounter order (handling forward @layer statements,
+        // dotted sublayer names like @layer lib.inner, nested @layer blocks, anonymous @layer blocks,
+        // and skipping inactive @media/@supports branches). The first leaf node in this tree has the
+        // highest !important cascade priority across all active author layers.
+        const rootNode = { kind: "root", fullName: "", children: [], byName: new Map() };
+        const ensureNamedPath = (parent, dottedName) => {
+          let cur = parent;
+          for (const seg of String(dottedName).split(".").map((s) => s.trim()).filter(Boolean)) {
+            let child = cur.byName.get(seg);
+            if (!child) {
+              child = {
+                kind: "named",
+                fullName: cur.fullName ? cur.fullName + "." + seg : seg,
+                children: [],
+                byName: new Map(),
+              };
+              cur.byName.set(seg, child);
+              cur.children.push(child);
+            }
+            cur = child;
+          }
+          return cur;
+        };
+        const walkRules = (rules, parent, insideAnon) => {
           for (const r of rules) {
             if (LayerStmt && r instanceof LayerStmt) {
-              if (!insideAnon && r.nameList && r.nameList.length > 0) {
-                const n = r.nameList[0];
-                return { kind: "named", name: prefix ? prefix + "." + n : n };
+              if (!insideAnon && r.nameList) {
+                for (const name of r.nameList) ensureNamedPath(parent, name);
               }
             } else if (LayerBlock && r instanceof LayerBlock) {
               const isAnon = !r.name || insideAnon;
-              const nextPrefix = !isAnon ? (prefix ? prefix + "." + r.name : r.name) : prefix;
-              try {
-                const nested = firstInRules(r.cssRules, nextPrefix, isAnon);
-                if (nested) return nested;
-              } catch {}
-              if (isAnon) return { kind: "anon", rule: r };
-              return { kind: "named", name: nextPrefix };
-            } else if (ImportRule && r instanceof ImportRule && r.layerName !== null && r.layerName !== undefined) {
-              if (r.layerName && !insideAnon) {
-                return { kind: "named", name: prefix ? prefix + "." + r.layerName : r.layerName };
+              if (isAnon) {
+                const node = { kind: "anon", rule: r, fullName: "", children: [], byName: new Map() };
+                parent.children.push(node);
+                try { walkRules(r.cssRules, node, true); } catch {}
+              } else {
+                const node = ensureNamedPath(parent, r.name);
+                try { walkRules(r.cssRules, node, false); } catch {}
               }
-              try {
-                if (r.styleSheet && r.styleSheet.cssRules) {
-                  const nested = firstInRules(r.styleSheet.cssRules, prefix, true);
-                  if (nested) return nested;
-                }
-              } catch {}
-            } else if (GroupingRule && r instanceof GroupingRule) {
-              try {
-                const nested = firstInRules(r.cssRules, prefix, insideAnon);
-                if (nested) return nested;
-              } catch {}
-            }
-          }
-          return null;
-        };
-        let earliest = null;
-        for (const s of sheets) {
-          try {
-            const found = firstInRules(s.cssRules, "", false);
-            if (found) {
-              earliest = found;
-              break;
-            }
-          } catch {}
-        }
-        if (earliest && earliest.kind === "named") {
-          // If the earliest layer was forward-declared via @layer statement and later defines a nested sublayer,
-          // that nested sublayer has higher !important priority than the parent layer itself.
-          const refineNamed = (rules, targetName, prefix) => {
-            for (const r of rules) {
-              if (LayerBlock && r instanceof LayerBlock && r.name) {
-                const fullName = prefix ? prefix + "." + r.name : r.name;
-                if (fullName === targetName) {
+            } else if (ImportRule && r instanceof ImportRule) {
+              if (!mediaMatches(r.media)) continue;
+              if (r.layerName !== null && r.layerName !== undefined) {
+                if (r.layerName && !insideAnon) {
+                  const node = ensureNamedPath(parent, r.layerName);
+                  try { if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, node, false); } catch {}
+                } else {
                   try {
-                    const nested = firstInRules(r.cssRules, fullName, false);
-                    if (nested) return nested;
-                  } catch {}
-                } else if (targetName.startsWith(fullName + ".")) {
-                  try {
-                    const deeper = refineNamed(r.cssRules, targetName, fullName);
-                    if (deeper) return deeper;
+                    if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent, true);
                   } catch {}
                 }
-              } else if (GroupingRule && r instanceof GroupingRule) {
+              } else {
                 try {
-                  const deeper = refineNamed(r.cssRules, targetName, prefix);
-                  if (deeper) return deeper;
+                  if (r.styleSheet && r.styleSheet.cssRules) walkRules(r.styleSheet.cssRules, parent, insideAnon);
                 } catch {}
               }
+            } else if (MediaRule && r instanceof MediaRule) {
+              if (!mediaMatches(r.media)) continue;
+              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
+            } else if (SupportsRule && r instanceof SupportsRule) {
+              let ok = true;
+              try {
+                if (r.conditionText && win.CSS && typeof win.CSS.supports === "function") {
+                  ok = win.CSS.supports(r.conditionText);
+                }
+              } catch {}
+              if (!ok) continue;
+              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
+            } else if (GroupingRule && r instanceof GroupingRule) {
+              try { walkRules(r.cssRules, parent, insideAnon); } catch {}
             }
-            return null;
-          };
-          for (const s of sheets) {
-            try {
-              const refined = refineNamed(s.cssRules, earliest.name, "");
-              if (refined) {
-                earliest = refined;
-                break;
-              }
-            } catch {}
           }
+        };
+        for (const s of sheets) {
+          try { walkRules(s.cssRules, rootNode, false); } catch {}
         }
-        return earliest;
+        if (rootNode.children.length === 0) return null;
+        let cur = rootNode.children[0];
+        while (cur.children.length > 0) cur = cur.children[0];
+        if (cur.kind === "anon") return { kind: "anon", rule: cur.rule };
+        return { kind: "named", name: cur.fullName };
       };
       const createAdoptedOverride = (el) => {
         const sel = buildStructuralSelector(el);
@@ -9611,6 +9621,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (!entry.sheetOverride) return;
               for (const k of propNames) entry.sheetOverride.remove(k);
             };
+            const capturePanelGeom = () => {
+              const r = panel.getBoundingClientRect();
+              return {
+                clipPath: getComputedStyle(panel).clipPath || "none",
+                top: r.top,
+                left: r.left,
+                width: r.width,
+                height: r.height,
+              };
+            };
+            const panelGeomChanged = (snap) => {
+              if (!snap) return false;
+              if ((getComputedStyle(panel).clipPath || "none") !== snap.clipPath) return true;
+              const r = panel.getBoundingClientRect();
+              return (
+                Math.abs(r.top - snap.top) > 0.5 ||
+                Math.abs(r.left - snap.left) > 0.5 ||
+                Math.abs(r.width - snap.width) > 0.5 ||
+                Math.abs(r.height - snap.height) > 0.5
+              );
+            };
             const activePropSet = new Set();
             try {
               for (const a of el.getAnimations()) {
@@ -9688,28 +9719,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     }
                   }
                   if (!done) {
-                    const prevStaticVal = el.style.getPropertyValue(staticAxis);
-                    const prevStaticPrio = el.style.getPropertyPriority(staticAxis);
-                    if (prevStaticPrio === "important") {
-                      if (allowDiscrete && suppressTransitionProps(el, cs, [staticAxis])) {
-                        if (!entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
-                      }
-                      el.style.setProperty(staticAxis, "visible", "important");
-                      const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
-                      if (scrubbed) {
-                        entry.mutatedInlineStyle = true;
-                        entry.unclipScrubbed.push(...scrubbed);
-                        done = true;
-                      } else {
-                        if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
-                        else el.style.removeProperty(staticAxis);
-                      }
-                    }
-                  }
-                  if (!done) {
-                    // When the static axis is overflow-*: clip !important (e.g. Chromium overflow-x: clip !important
-                    // paired with transitioning overflow-y: visible -> hidden !important), scrubbing the active axis
-                    // alone unclips the active axis ("clip / visible") without mutating the static axis.
+                    // Prefer scrubbing the active axis alone (zero inline style mutation) when the static axis
+                    // is overflow-*: clip !important (e.g. inline style="overflow-x: clip !important" or stylesheet
+                    // clip !important paired with transitioning overflow-y: visible -> hidden !important).
                     const activeAxisDone = () => {
                       const c = getComputedStyle(el);
                       return (hasActiveOx ? c.overflowX === "visible" : true) && (hasActiveOy ? c.overflowY === "visible" : true);
@@ -9718,6 +9730,31 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (scrubbed) {
                       entry.unclipScrubbed.push(...scrubbed);
                       done = true;
+                    }
+                  }
+                  if (!done) {
+                    const prevStaticVal = el.style.getPropertyValue(staticAxis);
+                    const prevStaticPrio = el.style.getPropertyPriority(staticAxis);
+                    if (prevStaticPrio === "important") {
+                      const preGeom = capturePanelGeom();
+                      if (allowDiscrete && suppressTransitionProps(el, cs, [staticAxis])) {
+                        if (!entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
+                      }
+                      el.style.setProperty(staticAxis, "visible", "important");
+                      if (panelGeomChanged(preGeom)) {
+                        if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
+                        else el.style.removeProperty(staticAxis);
+                      } else {
+                        const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
+                        if (scrubbed) {
+                          entry.mutatedInlineStyle = true;
+                          entry.unclipScrubbed.push(...scrubbed);
+                          done = true;
+                        } else {
+                          if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
+                          else el.style.removeProperty(staticAxis);
+                        }
+                      }
                     }
                   }
                 }
@@ -9730,7 +9767,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
               }
               if (!done && !hasActiveOv) {
-                const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
+                const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
                 if (allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"])) {
                   for (const p of ["overflow", "overflow-x", "overflow-y"]) {
                     if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
@@ -9739,7 +9776,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 entry.mutatedInlineStyle = true;
                 el.style.setProperty("overflow-x", "visible", "important");
                 el.style.setProperty("overflow-y", "visible", "important");
-                if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                if (panelGeomChanged(preGeom)) {
                   restoreStyleAttrClean(el, entry.prevStyleAttr);
                   entry.mutatedInlineStyle = false;
                 }
@@ -9764,13 +9801,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["content-visibility"]);
                 }
                 if (!done) {
-                  const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
+                  const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"])) {
                     if (!entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
                   }
                   entry.mutatedInlineStyle = true;
                   el.style.setProperty("content-visibility", "visible", "important");
-                  if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                  if (panelGeomChanged(preGeom)) {
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
                     entry.mutatedInlineStyle = false;
                   }
@@ -9796,13 +9833,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["contain"]);
                 }
                 if (!done) {
-                  const preInlineClipPath = entry.prevStyleAttr === null ? (getComputedStyle(panel).clipPath || "none") : null;
+                  const preGeom = entry.prevStyleAttr === null ? capturePanelGeom() : null;
                   if (allowDiscrete && suppressTransitionProps(el, cs, ["contain"])) {
                     if (!entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
                   }
                   entry.mutatedInlineStyle = true;
                   el.style.setProperty("contain", nextContainVal, "important");
-                  if (preInlineClipPath !== null && (getComputedStyle(panel).clipPath || "none") !== preInlineClipPath) {
+                  if (panelGeomChanged(preGeom)) {
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
                     entry.mutatedInlineStyle = false;
                   }
@@ -9941,48 +9978,52 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               try { unclipAnims[j].cancel(); } catch {}
             }
             if (unclipScrubbed.length > 0) {
-              restoreScrubbedTransitions(unclipScrubbed);
-              void getComputedStyle(el).overflowX;
+              try { restoreScrubbedTransitions(unclipScrubbed); } catch {}
+              try { void getComputedStyle(el).overflowX; } catch {}
             }
             if (sheetOverride) {
-              sheetOverride.restore();
+              try { sheetOverride.restore(); } catch {}
             }
             const hasSuppressedDiscrete = suppressedDiscreteProps.length > 0;
             if (usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
-              const ex = [
-                ...suppressedDiscreteProps,
-                ...(usedImportantTranslate ? ["translate"] : []),
-                ...(usedImportantTransform ? ["transform"] : []),
-              ];
-              suppressTransitionProps(el, cs, ex);
-              if (usedImportantTranslate) {
-                if (prevTranslateVal) el.style.setProperty("translate", prevTranslateVal, prevTranslatePrio);
-                else el.style.removeProperty("translate");
-                void getComputedStyle(el).translate;
-              }
-              if (usedImportantTransform) {
-                if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
-                else el.style.removeProperty("transform");
-                void getComputedStyle(el).transform;
-              }
-              if (hasSuppressedDiscrete) {
-                if (prevOverflowXVal) el.style.setProperty("overflow-x", prevOverflowXVal, prevOverflowXPrio);
-                else el.style.removeProperty("overflow-x");
-                if (prevOverflowYVal) el.style.setProperty("overflow-y", prevOverflowYVal, prevOverflowYPrio);
-                else el.style.removeProperty("overflow-y");
-                if (prevContainVal) el.style.setProperty("contain", prevContainVal, prevContainPrio);
-                else el.style.removeProperty("contain");
-                if (prevContentVisVal) el.style.setProperty("content-visibility", prevContentVisVal, prevContentVisPrio);
-                else el.style.removeProperty("content-visibility");
-                void getComputedStyle(el).overflowX;
-              }
+              try {
+                const ex = [
+                  ...suppressedDiscreteProps,
+                  ...(usedImportantTranslate ? ["translate"] : []),
+                  ...(usedImportantTransform ? ["transform"] : []),
+                ];
+                suppressTransitionProps(el, cs, ex);
+                if (usedImportantTranslate) {
+                  if (prevTranslateVal) el.style.setProperty("translate", prevTranslateVal, prevTranslatePrio);
+                  else el.style.removeProperty("translate");
+                  try { void getComputedStyle(el).translate; } catch {}
+                }
+                if (usedImportantTransform) {
+                  if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
+                  else el.style.removeProperty("transform");
+                  try { void getComputedStyle(el).transform; } catch {}
+                }
+                if (hasSuppressedDiscrete) {
+                  if (prevOverflowXVal) el.style.setProperty("overflow-x", prevOverflowXVal, prevOverflowXPrio);
+                  else el.style.removeProperty("overflow-x");
+                  if (prevOverflowYVal) el.style.setProperty("overflow-y", prevOverflowYVal, prevOverflowYPrio);
+                  else el.style.removeProperty("overflow-y");
+                  if (prevContainVal) el.style.setProperty("contain", prevContainVal, prevContainPrio);
+                  else el.style.removeProperty("contain");
+                  if (prevContentVisVal) el.style.setProperty("content-visibility", prevContentVisVal, prevContentVisPrio);
+                  else el.style.removeProperty("content-visibility");
+                  try { void getComputedStyle(el).overflowX; } catch {}
+                }
+              } catch {}
             }
             if (mutatedInlineStyle || usedImportantTransform || usedImportantTranslate || hasSuppressedDiscrete) {
-              restoreStyleAttrClean(el, prevStyleAttr);
+              try { restoreStyleAttrClean(el, prevStyleAttr); } catch {}
             }
-            if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
-            if (prevScrollTop) el.scrollTop = prevScrollTop;
-            if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();
+            try {
+              if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
+              if (prevScrollTop) el.scrollTop = prevScrollTop;
+              if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();
+            } catch {}
           }
         }
       };
@@ -10858,7 +10899,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
     } finally {
-      for (const fn of restorePe) fn();
+      for (const fn of restorePe) {
+        try { fn(); } catch {}
+      }
     }
 
     // 5. Panel internal geometry & contrast (preserving contract contrast thresholds when supplied)
