@@ -8993,6 +8993,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               // Counter-translate in the ancestor's own local coordinate space so resetting scrollTop/scrollLeft
               // keeps descendants at their exact pre-unclip viewport coordinates under any ancestor scale/rotation.
               if (entry.prevScrollLeft || entry.prevScrollTop) {
+                el.style.setProperty("transition", "none", "important");
                 const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
                 const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
                 el.style.setProperty("transform", nextTransform, "important");
@@ -9085,7 +9086,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
                 const rawClipX = clipsX && (panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
                 if (rawClipY || rawClipX) {
-                  const fracs = [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92];
                   const collectOuterClippers = () => {
                     const list = [{ el: cur, cs: cst }];
                     if (inTopLayer(cur)) return list;
@@ -9107,7 +9107,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     if (untransformed && ocmOver <= 2) return 0;
                     if (positiveDir ? farInView <= padEdge : farInView >= padEdge) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
-                    const samples = fracs.map((f) => crossLo + (crossHi - crossLo) * f);
+                    const span = Math.max(0, crossHi - crossLo);
+                    const lineCount = Math.min(25, Math.max(9, Math.ceil(span / 10)));
+                    const samples = [];
+                    for (let i = 0; i < lineCount; i++) {
+                      const f = (i + 0.5) / lineCount;
+                      samples.push(crossLo + span * f);
+                    }
                     const scanUnclipped = (targets) => withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
@@ -9166,7 +9172,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             }
                             afterStart = hi;
                           } else if (positiveDir ? fullStart < startScan : fullStart > startScan) {
-                            // Hit right at padEdge; check if visible region extends inward.
                             afterStart = startScan;
                           }
                           out.push({ cross, afterStart: afterStart - dMain, afterEnd: bestHit - dMain });
@@ -9174,10 +9179,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       return out;
                     });
-                    const evalLoss = (unclipped, requireCurBoundary) => {
+                    const evalLoss = (unclipped, outerOnlyTargets) => {
                       const step = positiveDir ? 1 : -1;
+                      let filtered = unclipped;
+                      if (outerOnlyTargets && outerOnlyTargets.length > 0 && unclipped.length > 0) {
+                        // Prove cur itself is necessary (not solely an outer clipper) and not masked by a tighter outer clipper:
+                        // lifting ONLY outer clippers (keeping cur clipped) must still clip afterEnd, and must not newly
+                        // reveal pixels inside cur's own boundary that were already hidden before.
+                        const preInsideHit = unclipped.map(({ cross }) => {
+                          const nearInside = padEdge - step;
+                          return panelAt(...pt(cross, nearInside));
+                        });
+                        filtered = withAncestorsUnclipped(outerOnlyTargets, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = afterRect.left - panelRect.left;
+                          const dy = afterRect.top - panelRect.top;
+                          const dCross = isY ? dx : dy;
+                          const dMain = isY ? dy : dx;
+                          return unclipped.filter(({ cross, afterEnd }, idx) => {
+                            if (panelAt(...pt(cross + dCross, afterEnd + dMain))) return false;
+                            const nearInside = padEdge - step;
+                            if (!preInsideHit[idx] && panelAt(...pt(cross + dCross, nearInside + dMain))) return false;
+                            return true;
+                          });
+                        });
+                      }
                       let maxLoss = 0;
-                      for (const { cross, afterStart, afterEnd } of unclipped) {
+                      for (const { cross, afterStart, afterEnd } of filtered) {
                         if (panelAt(...pt(cross, afterEnd))) continue;
                         const scanStart = positiveDir ? Math.max(nearLimit, panelStart + 1) : Math.min(nearLimit, panelStart - 1);
                         const nearInside = padEdge - step;
@@ -9212,12 +9240,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             beforeEnd = lo;
                           }
                         }
-                        if (requireCurBoundary) {
-                          // When outer clippers were also lifted, only attribute to cur if the observed
-                          // cutoff occurs at or beyond cur's own boundary (not earlier inside a tighter outer clipper).
-                          if (beforeEnd !== null && (positiveDir ? beforeEnd < padEdge - 2 : beforeEnd > padEdge + 2)) {
-                            continue;
-                          }
+                        if (outerOnlyTargets && beforeEnd !== null && (positiveDir ? beforeEnd < padEdge - 2 : beforeEnd > padEdge + 2)) {
+                          continue;
                         }
                         const effectiveStart = beforeEnd !== null ? beforeEnd : afterStart;
                         const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
@@ -9225,11 +9249,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       return maxLoss > 2 ? maxLoss : 0;
                     };
-                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }]), false);
+                    let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }]), null);
                     if (loss === 0) {
                       const allTargets = collectOuterClippers();
                       if (allTargets.length > 1) {
-                        loss = evalLoss(scanUnclipped(allTargets), true);
+                        loss = evalLoss(scanUnclipped(allTargets), allTargets.slice(1));
                       }
                     }
                     return loss;

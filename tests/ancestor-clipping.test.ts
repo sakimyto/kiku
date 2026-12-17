@@ -358,6 +358,58 @@ for (const browser of browsers) {
       },
     );
   }, 15_000);
+  test(`${browser}: narrow slit clip-path still detects ancestor clipping`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; height: 190px; overflow: hidden;",
+      panelStyle: absoluteMenu + " clip-path: inset(0 108px 0 75px);",
+    });
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 38)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 15_000);
+  test(`${browser}: tighter outer clipper is not misattributed to looser inner ancestor with clip-path menu`, async () => {
+    const clipMarginInnerHtml = menuPage({
+      outerStyle: "position: relative; height: 170px; overflow: hidden;",
+      headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+      panelStyle: absoluteMenu + " clip-path: inset(0 0 30px);",
+    });
+    await withServer(
+      () => new Response(clipMarginInnerHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "webkit" ? "#hdr" : "#outer");
+        // WebKit ignores clip-margin so #hdr (160px) clips directly inside #outer (170px) for 10px marginal loss;
+        // Chromium/Firefox clip only at #outer (170px) vs the inset(0 0 30px) menu bottom (198px) for 28px loss.
+        const expectedPx = browser === "webkit" ? 10 : 28;
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
+      },
+    );
+    const looserInnerHtml = menuPage({
+      outerStyle: "position: relative; height: 190px; overflow: hidden;",
+      headerStyle: "position: relative; height: 210px; overflow: hidden;",
+      panelStyle: absoluteMenu + " clip-path: inset(140px 0 0);",
+    });
+    await withServer(
+      () => new Response(looserInnerHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#outer");
+        // Lifting #outer (190px) alone restores 20px up to #hdr's own 210px clip boundary.
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 20)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 20_000);
   checkPanel("compound contain: layout paint clips a floating menu", menuPage({
     headerStyle: "position: relative; height: 64px; contain: layout paint;",
     panelStyle: absoluteMenu,
@@ -475,7 +527,18 @@ for (const browser of browsers) {
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 256)).toBeLessThanOrEqual(4);
       },
     );
-  }, 30_000);
+    const transitionScrollHtml = clipHtml.replace(styleVal, styleVal + ";transition:transform .3s");
+    await withServer(
+      () => new Response(transitionScrollHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - 128)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 35_000);
   test(`${browser}: overflow-clip-margin reduces measured clippedByPx to true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; height: 64px;",
