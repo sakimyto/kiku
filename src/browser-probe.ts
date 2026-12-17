@@ -9546,7 +9546,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return M;
       };
       const panelNeedsScanlines = panelHasClipPath || hasNonAxisTransform(panel);
-      const withAncestorsUnclipped = (targets, fn) => {
+      const withAncestorsUnclipped = (targets, fn, axis = "both") => {
         const saved = [];
         const discreteClipProps = ["overflow", "overflow-x", "overflow-y", "contain", "content-visibility"];
         try {
@@ -9628,26 +9628,54 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               if (!entry.sheetOverride) return;
               for (const k of propNames) entry.sheetOverride.remove(k);
             };
-            const capturePanelGeom = () => {
-              const r = panel.getBoundingClientRect();
-              return {
-                clipPath: getComputedStyle(panel).clipPath || "none",
-                top: r.top,
-                left: r.left,
-                width: r.width,
-                height: r.height,
-              };
+            const hasScrollbarAxis =
+              cs.overflowX === "auto" || cs.overflowY === "auto" || cs.overflowX === "scroll" || cs.overflowY === "scroll";
+            const captureChainGeom = () => {
+              const nodes = [panel];
+              let cn = composedParentOf(panel);
+              while (cn && cn !== el && cn instanceof Element) {
+                nodes.push(cn);
+                cn = composedParentOf(cn);
+              }
+              return nodes.map((n) => {
+                const ncs = getComputedStyle(n);
+                const r = n.getBoundingClientRect();
+                return {
+                  n,
+                  clipPath: ncs.clipPath || "none",
+                  overflowX: ncs.overflowX,
+                  overflowY: ncs.overflowY,
+                  contain: ncs.contain || "none",
+                  contentVisibility: ncs.contentVisibility || "visible",
+                  maskImage: ncs.maskImage || ncs.webkitMaskImage || "none",
+                  top: r.top,
+                  left: r.left,
+                  width: r.width,
+                  height: r.height,
+                };
+              });
             };
-            const panelGeomChanged = (snap) => {
+            const chainGeomChanged = (snap) => {
               if (!snap) return false;
-              if ((getComputedStyle(panel).clipPath || "none") !== snap.clipPath) return true;
-              const r = panel.getBoundingClientRect();
-              return (
-                Math.abs(r.top - snap.top) > 0.5 ||
-                Math.abs(r.left - snap.left) > 0.5 ||
-                Math.abs(r.width - snap.width) > 0.5 ||
-                Math.abs(r.height - snap.height) > 0.5
-              );
+              const checkPos = !entry.prevScrollLeft && !entry.prevScrollTop && !hasScrollbarAxis;
+              const checkSize = !hasScrollbarAxis;
+              for (const s of snap) {
+                const ncs = getComputedStyle(s.n);
+                if (
+                  (ncs.clipPath || "none") !== s.clipPath ||
+                  ncs.overflowX !== s.overflowX ||
+                  ncs.overflowY !== s.overflowY ||
+                  (ncs.contain || "none") !== s.contain ||
+                  (ncs.contentVisibility || "visible") !== s.contentVisibility ||
+                  (ncs.maskImage || ncs.webkitMaskImage || "none") !== s.maskImage
+                ) {
+                  return true;
+                }
+                const r = s.n.getBoundingClientRect();
+                if (checkSize && (Math.abs(r.width - s.width) > 0.5 || Math.abs(r.height - s.height) > 0.5)) return true;
+                if (checkPos && (Math.abs(r.top - s.top) > 0.5 || Math.abs(r.left - s.left) > 0.5)) return true;
+              }
+              return false;
             };
             const activePropSet = new Set();
             try {
@@ -9743,23 +9771,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     const prevStaticVal = el.style.getPropertyValue(staticAxis);
                     const prevStaticPrio = el.style.getPropertyPriority(staticAxis);
                     if (prevStaticPrio === "important") {
-                      const preGeom = capturePanelGeom();
-                      if (allowDiscrete && suppressTransitionProps(el, cs, [staticAxis])) {
-                        if (!entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
-                      }
+                      const preGeom = captureChainGeom();
+                      const didSup = allowDiscrete && suppressTransitionProps(el, cs, [staticAxis]);
                       el.style.setProperty(staticAxis, "visible", "important");
-                      if (panelGeomChanged(preGeom)) {
-                        if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
-                        else el.style.removeProperty(staticAxis);
+                      if (chainGeomChanged(preGeom)) {
+                        if (didSup) void getComputedStyle(el).overflowX;
+                        restoreStyleAttrClean(el, entry.prevStyleAttr);
                       } else {
                         const scrubbed = tryScrubDiscreteTransitions(el, activeProps, ovDone);
                         if (scrubbed) {
+                          if (didSup && !entry.suppressedDiscreteProps.includes(staticAxis)) entry.suppressedDiscreteProps.push(staticAxis);
                           entry.mutatedInlineStyle = true;
                           entry.unclipScrubbed.push(...scrubbed);
                           done = true;
                         } else {
-                          if (prevStaticVal) el.style.setProperty(staticAxis, prevStaticVal, prevStaticPrio);
-                          else el.style.removeProperty(staticAxis);
+                          restoreStyleAttrClean(el, entry.prevStyleAttr);
                         }
                       }
                     }
@@ -9772,29 +9798,49 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 const panelWithinY = panelRect.top >= elRect.top - 1 && panelRect.bottom <= elRect.bottom + 1;
                 const ovEffectiveDone = () => {
                   const c = getComputedStyle(el);
+                  if (axis === "y") return c.overflowY === "visible";
+                  if (axis === "x") return c.overflowX === "visible";
                   const xOk = c.overflowX === "visible" || (c.overflowX === "clip" && panelWithinX);
                   const yOk = c.overflowY === "visible" || (c.overflowY === "clip" && panelWithinY);
                   return xOk && yOk;
                 };
-                if (applySheetProps([["overflow-x", "visible"], ["overflow-y", "visible"]], ["overflow", "overflow-x", "overflow-y"]) && ovEffectiveDone()) {
+                const sheetAxes =
+                  axis === "y" && el.style.getPropertyPriority("overflow-x") === "important"
+                    ? [["overflow-y", "visible"]]
+                    : axis === "x" && el.style.getPropertyPriority("overflow-y") === "important"
+                      ? [["overflow-x", "visible"]]
+                      : [["overflow-x", "visible"], ["overflow-y", "visible"]];
+                const sheetExcl =
+                  sheetAxes.length === 1
+                    ? ["overflow", sheetAxes[0][0]]
+                    : ["overflow", "overflow-x", "overflow-y"];
+                if (applySheetProps(sheetAxes, sheetExcl) && ovEffectiveDone()) {
                   done = true;
                 } else {
-                  removeSheetProps(["overflow-x", "overflow-y"]);
+                  removeSheetProps(sheetAxes.map((a) => a[0]));
                 }
               }
               if (!done && !hasActiveOv) {
-                const preGeom = capturePanelGeom();
-                if (allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"])) {
-                  for (const p of ["overflow", "overflow-x", "overflow-y"]) {
-                    if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
-                  }
-                }
-                entry.mutatedInlineStyle = true;
+                const preGeom = captureChainGeom();
+                const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["overflow", "overflow-x", "overflow-y"]);
                 el.style.setProperty("overflow-x", "visible", "important");
                 el.style.setProperty("overflow-y", "visible", "important");
-                if (panelGeomChanged(preGeom)) {
+                if (chainGeomChanged(preGeom)) {
+                  if (didSup) {
+                    if (entry.prevOverflowXVal) el.style.setProperty("overflow-x", entry.prevOverflowXVal, entry.prevOverflowXPrio);
+                    else el.style.removeProperty("overflow-x");
+                    if (entry.prevOverflowYVal) el.style.setProperty("overflow-y", entry.prevOverflowYVal, entry.prevOverflowYPrio);
+                    else el.style.removeProperty("overflow-y");
+                    void getComputedStyle(el).overflowX;
+                  }
                   restoreStyleAttrClean(el, entry.prevStyleAttr);
-                  entry.mutatedInlineStyle = false;
+                } else {
+                  if (didSup) {
+                    for (const p of ["overflow", "overflow-x", "overflow-y"]) {
+                      if (!entry.suppressedDiscreteProps.includes(p)) entry.suppressedDiscreteProps.push(p);
+                    }
+                  }
+                  entry.mutatedInlineStyle = true;
                 }
               }
             }
@@ -9817,15 +9863,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["content-visibility"]);
                 }
                 if (!done) {
-                  const preGeom = capturePanelGeom();
-                  if (allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"])) {
-                    if (!entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
-                  }
-                  entry.mutatedInlineStyle = true;
+                  const preGeom = captureChainGeom();
+                  const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["content-visibility"]);
                   el.style.setProperty("content-visibility", "visible", "important");
-                  if (panelGeomChanged(preGeom)) {
+                  if (chainGeomChanged(preGeom)) {
+                    if (didSup) {
+                      if (entry.prevContentVisVal) el.style.setProperty("content-visibility", entry.prevContentVisVal, entry.prevContentVisPrio);
+                      else el.style.removeProperty("content-visibility");
+                      void getComputedStyle(el).contentVisibility;
+                    }
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
-                    entry.mutatedInlineStyle = false;
+                  } else {
+                    if (didSup && !entry.suppressedDiscreteProps.includes("content-visibility")) entry.suppressedDiscreteProps.push("content-visibility");
+                    entry.mutatedInlineStyle = true;
                   }
                 }
               }
@@ -9849,15 +9899,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   removeSheetProps(["contain"]);
                 }
                 if (!done) {
-                  const preGeom = capturePanelGeom();
-                  if (allowDiscrete && suppressTransitionProps(el, cs, ["contain"])) {
-                    if (!entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
-                  }
-                  entry.mutatedInlineStyle = true;
+                  const preGeom = captureChainGeom();
+                  const didSup = allowDiscrete && suppressTransitionProps(el, cs, ["contain"]);
                   el.style.setProperty("contain", nextContainVal, "important");
-                  if (panelGeomChanged(preGeom)) {
+                  if (chainGeomChanged(preGeom)) {
+                    if (didSup) {
+                      if (entry.prevContainVal) el.style.setProperty("contain", entry.prevContainVal, entry.prevContainPrio);
+                      else el.style.removeProperty("contain");
+                      void getComputedStyle(el).contain;
+                    }
                     restoreStyleAttrClean(el, entry.prevStyleAttr);
-                    entry.mutatedInlineStyle = false;
+                  } else {
+                    if (didSup && !entry.suppressedDiscreteProps.includes("contain")) entry.suppressedDiscreteProps.push("contain");
+                    entry.mutatedInlineStyle = true;
                   }
                 }
               }
@@ -10268,7 +10322,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         }
                       }
                       return out;
-                    });
+                    }, "both");
                     const evalRotatedLoss = (unclipped, otherTargets) => {
                       const stepL = (positiveDir ? 1 : -1) / Math.max(0.1, normalScale);
                       const measured = [];
@@ -10380,6 +10434,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const clipHintX = [];
                   const clipHintY = [];
                   const addHint = (arr, v) => { if (Number.isFinite(v)) arr.push(v); };
+                  const canBoundInset = !curRotated && !hasNonAxisTransform(panel) && !/\\b(?:margin-box|view-box)\\b/i.test(panelClipPath);
+                  const canBoundBorderBox = canBoundInset && !/\\b(?:content-box|padding-box)\\b/i.test(panelClipPath);
+                  let clipMinX = panelRect.left;
+                  let clipMaxX = panelRect.right;
+                  let clipMinY = panelRect.top;
+                  let clipMaxY = panelRect.bottom;
                   const mInset = panelClipPath.match(/inset\\(([^)]+)\\)/i);
                   if (mInset) {
                     const toks = mInset[1].split(/\\bround\\b/i)[0].trim().split(/\\s+/).filter(Boolean);
@@ -10390,6 +10450,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       const l = parseClipLen(toks[3] ?? toks[1] ?? toks[0], panelRect.width, pScaleX);
                       if (Number.isFinite(l) && Number.isFinite(r)) addHint(clipHintX, panelRect.left + (l + (panelRect.width - r)) / 2);
                       if (Number.isFinite(t) && Number.isFinite(b)) addHint(clipHintY, panelRect.top + (t + (panelRect.height - b)) / 2);
+                      if (canBoundInset) {
+                        if (Number.isFinite(t) && t >= 0) clipMinY = Math.max(clipMinY, panelRect.top + t);
+                        if (Number.isFinite(r) && r >= 0) clipMaxX = Math.min(clipMaxX, panelRect.right - r);
+                        if (Number.isFinite(b) && b >= 0) clipMaxY = Math.min(clipMaxY, panelRect.bottom - b);
+                        if (Number.isFinite(l) && l >= 0) clipMinX = Math.max(clipMinX, panelRect.left + l);
+                      }
                     }
                   }
                   const mAt = panelClipPath.match(/(?:circle|ellipse)\\([^)]*\\bat\\s+([^\\s)]+)\\s+([^\\s)]+)/i);
@@ -10407,6 +10473,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       const ch = parseClipLen(toks[3], panelRect.height, pScaleY);
                       addHint(clipHintX, panelRect.left + x + cw / 2);
                       addHint(clipHintY, panelRect.top + y + ch / 2);
+                      if (canBoundBorderBox && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(cw) && Number.isFinite(ch) && cw >= 0 && ch >= 0) {
+                        clipMinX = Math.max(clipMinX, panelRect.left + x);
+                        clipMaxX = Math.min(clipMaxX, panelRect.left + x + cw);
+                        clipMinY = Math.max(clipMinY, panelRect.top + y);
+                        clipMaxY = Math.min(clipMaxY, panelRect.top + y + ch);
+                      }
                     }
                   }
                   const mRect = panelClipPath.match(/rect\\(([^)]+)\\)/i);
@@ -10419,6 +10491,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       const l = parseClipLen(toks[3], panelRect.width, pScaleX);
                       addHint(clipHintX, panelRect.left + (l + r) / 2);
                       addHint(clipHintY, panelRect.top + (t + b) / 2);
+                      if (canBoundBorderBox) {
+                        if (Number.isFinite(t)) clipMinY = Math.max(clipMinY, panelRect.top + t);
+                        if (Number.isFinite(r)) clipMaxX = Math.min(clipMaxX, panelRect.left + r);
+                        if (Number.isFinite(b)) clipMaxY = Math.min(clipMaxY, panelRect.top + b);
+                        if (Number.isFinite(l)) clipMinX = Math.max(clipMinX, panelRect.left + l);
+                      }
                     }
                   }
                   const mPoly = panelClipPath.match(/polygon\\(([^)]+)\\)/i);
@@ -10444,12 +10522,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         addHint(clipHintX, (xs[i] + xs[j]) / 2);
                         addHint(clipHintY, (ys[i] + ys[j]) / 2);
                       }
+                      if (canBoundBorderBox && xs.length === pts.length && ys.length === pts.length) {
+                        clipMinX = Math.max(clipMinX, Math.min(...xs));
+                        clipMaxX = Math.min(clipMaxX, Math.max(...xs));
+                        clipMinY = Math.max(clipMinY, Math.min(...ys));
+                        clipMaxY = Math.min(clipMaxY, Math.max(...ys));
+                      }
                     }
                   }
                   const measureAxisWithClipPath = (isY, positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, nearLimit, crossLo, crossHi) => {
-                    const rawOver = curRotated ? Math.abs(panelEnd - panelStart) : (positiveDir ? panelEnd - padEdge : padEdge - panelEnd);
+                    const effPanelEnd = !curRotated
+                      ? (isY ? (positiveDir ? clipMaxY : clipMinY) : (positiveDir ? clipMaxX : clipMinX))
+                      : panelEnd;
+                    const rawOver = curRotated ? Math.abs(panelEnd - panelStart) : (positiveDir ? effPanelEnd - padEdge : padEdge - effPanelEnd);
                     if (rawOver <= 2) return 0;
-                    const ocmOver = positiveDir ? panelEnd - ocmEdge : ocmEdge - panelEnd;
+                    const ocmOver = positiveDir ? effPanelEnd - ocmEdge : ocmEdge - effPanelEnd;
                     if (!curRotated && untransformed && ocmOver <= 2) return 0;
                     if (!curRotated && (positiveDir ? farInView <= padEdge : farInView >= padEdge)) return 0;
                     const pt = (cross, main) => (isY ? [cross, main] : [main, cross]);
@@ -10486,6 +10573,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       pushLine(sampleSet, coarseSeen, crossLo + span * f);
                     }
                     const mainHints = isY ? clipHintY : clipHintX;
+                    const scanAxis = curRotated ? "both" : (isY ? "y" : "x");
                     const scanUnclipped = (targets, fine) => withAncestorsUnclipped(targets, () => {
                       const afterRect = panel.getBoundingClientRect();
                       const dx = afterRect.left - panelRect.left;
@@ -10602,7 +10690,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         }
                       }
                       return out;
-                    });
+                    }, scanAxis);
                     const evalLoss = (unclipped, otherTargets) => {
                       const step = positiveDir ? 1 : -1;
                       const measured = [];
@@ -10675,7 +10763,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             }
                             return true;
                           });
-                        });
+                        }, scanAxis);
                       }
                       let maxLoss = 0;
                       for (const { afterStart, afterEnd, beforeEdge } of candidates) {
