@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import * as playwright from "playwright-core";
+import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
+import { probeListboxKeyboardOpen } from "../src/listbox-reopen.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
 type FixtureKind =
@@ -193,6 +195,22 @@ const cases: Array<[FixtureKind, Expected]> = [
 
 for (const browser of ["chromium", "firefox", "webkit"] as const) {
   if (browser !== "chromium" && !existsSync(playwright[browser].executablePath()) && process.env.CI_ALL_ENGINES !== "1") continue;
+  test(`${browser}: a short observation budget cannot prove a missing active option`, async () => {
+    const instance = await playwright[browser].launch();
+    try {
+      const page = await instance.newPage();
+      await page.setContent(listboxFixture("delayed-180ms"));
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await page.focus("#start");
+      const result = await probeListboxKeyboardOpen(page, "#start", "#panel", () => 350);
+      expect(result.status).toBe("inconclusive");
+      expect(await page.getAttribute("#start", "aria-expanded")).toBe("false");
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("start");
+    } finally {
+      await instance.close();
+    }
+  });
+
   test(`${browser}: keyboard-opened listboxes require an active option only with a witness`, async () => {
     const engine = new KikuOracleEngine({ browser });
     let partialStep = 0;
