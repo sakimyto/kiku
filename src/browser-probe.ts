@@ -8946,38 +8946,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     const restorePe = [];
-    for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
-      if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
-        const hadAttr = peTarget.hasAttribute("style");
-        const prevVal = peTarget.style.getPropertyValue("pointer-events");
-        const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
-        peTarget.style.setProperty("pointer-events", "auto", "important");
-        restorePe.push(() => {
-          if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-          else if (!hadAttr) peTarget.removeAttribute("style");
-          else peTarget.style.removeProperty("pointer-events");
-        });
-      }
-    }
     try {
+      for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
+        if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
+          const hadAttr = peTarget.hasAttribute("style");
+          const prevVal = peTarget.style.getPropertyValue("pointer-events");
+          const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
+          peTarget.style.setProperty("pointer-events", "auto", "important");
+          restorePe.push(() => {
+            if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+            else if (!hadAttr) peTarget.removeAttribute("style");
+            else peTarget.style.removeProperty("pointer-events");
+          });
+        }
+      }
       // 3. Ancestor overflow clipping
-      let isTopLayer = false;
-      try {
-        isTopLayer = panel.matches(":popover-open") || panel.matches("dialog:modal");
-      } catch {}
-      if (!isTopLayer) {
-        const posStyle = getComputedStyle(posEl);
-        const isFixed = posStyle.position === "fixed";
-        const isAbsolute = posStyle.position === "absolute";
-        let contained = !isFixed && !isAbsolute;
+      const inTopLayer = (el) => {
+        try { return el.matches(":popover-open") || el.matches("dialog:modal"); }
+        catch { return false; }
+      };
+      const hitRootNode = panel.getRootNode();
+      const hitRoot =
+        typeof ShadowRoot !== "undefined" &&
+        hitRootNode instanceof ShadowRoot &&
+        typeof hitRootNode.elementsFromPoint === "function"
+          ? hitRootNode
+          : document;
+      const panelAt = (x, y) => hitRoot.elementsFromPoint(x, y).some((el) => el === panel || composedContains(panel, el));
+      let ancestorClipped = false;
+      if (!inTopLayer(panel) && (posEl === panel || !inTopLayer(posEl))) {
+        let position = getComputedStyle(posEl).position;
         let cur = composedParentOf(posEl);
-        const hitRootNode = panel.getRootNode();
-        const hitRoot =
-          typeof ShadowRoot !== "undefined" &&
-          hitRootNode instanceof ShadowRoot &&
-          typeof hitRootNode.elementsFromPoint === "function"
-            ? hitRootNode
-            : document;
         const clampMid = (lo, hi, a, b) => {
           if (hi <= lo) return (lo + hi) / 2;
           const start = Math.max(lo, a);
@@ -8986,19 +8985,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return Math.max(lo, Math.min(hi, v));
         };
         while (cur && cur !== document.body && cur !== document.documentElement) {
+          if (inTopLayer(cur)) break;
           const cst = getComputedStyle(cur);
           const fixedCb =
             createsFixedContainingBlock(cst) ||
             (cst.display !== "contents" && cst.display !== "inline" && cst.transformStyle === "preserve-3d");
-          if (isFixed) {
-            if (fixedCb) contained = true;
-          } else if (isAbsolute) {
-            if (fixedCb || (cst.display !== "contents" && cst.position !== "static")) contained = true;
-          }
+          // A positioned wrapper can itself escape ancestors above its containing block.
+          const contained = fixedCb || (position !== "fixed" &&
+            (position !== "absolute" || (cst.display !== "contents" && cst.position !== "static")));
+          if (contained && cst.display !== "contents") position = cst.position;
           if (contained && cst.display !== "inline" && cst.display !== "contents") {
             const paintContain = hasPaintContain(cst);
-            const clipsX = cst.overflowX === "hidden" || cst.overflowX === "clip" || paintContain;
-            const clipsY = cst.overflowY === "hidden" || cst.overflowY === "clip" || paintContain;
+            const { overflowX, overflowY } = cst;
+            // A hidden axis computes the opposite visible axis to auto. Disclosures can scroll there.
+            const clipsX = paintContain || overflowX === "hidden" || overflowX === "clip" ||
+              (!isInFlowDisclosure && overflowX === "auto" && overflowY === "hidden");
+            const clipsY = paintContain || overflowY === "hidden" || overflowY === "clip" ||
+              (!isInFlowDisclosure && overflowY === "auto" && overflowX === "hidden");
             if (clipsX || clipsY) {
               const cRect = cur.getBoundingClientRect();
               const overRight = clipsX ? panelRect.right - cRect.right : 0;
@@ -9007,65 +9010,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const overTop = clipsY ? cRect.top - panelRect.top : 0;
               const over = Math.max(overRight, overLeft, overBottom, overTop);
               if (over > 2) {
-                const midX = clampMid(
-                  panelRect.left + 1,
-                  panelRect.right - 1,
-                  clipsX ? cRect.left : -Infinity,
-                  clipsX ? cRect.right : Infinity
-                );
-                const midY = clampMid(
-                  panelRect.top + 1,
-                  panelRect.bottom - 1,
-                  clipsY ? cRect.top : -Infinity,
-                  clipsY ? cRect.bottom : Infinity
-                );
-                const probePts = [];
-                if (overBottom > 2) {
-                  probePts.push([
-                    midX,
-                    Math.max(
-                      panelRect.top + Math.min(4, panelRect.height / 2),
-                      Math.min(panelRect.bottom - 1, cRect.bottom + Math.min(8, overBottom / 2))
-                    ),
-                  ]);
-                }
-                if (overTop > 2) {
-                  probePts.push([
-                    midX,
-                    Math.min(
-                      panelRect.bottom - Math.min(4, panelRect.height / 2),
-                      Math.max(panelRect.top + 1, cRect.top - Math.min(8, overTop / 2))
-                    ),
-                  ]);
-                }
-                if (overRight > 2) {
-                  probePts.push([
-                    Math.max(
-                      panelRect.left + Math.min(4, panelRect.width / 2),
-                      Math.min(panelRect.right - 1, cRect.right + Math.min(8, overRight / 2))
-                    ),
-                    midY,
-                  ]);
-                }
-                if (overLeft > 2) {
-                  probePts.push([
-                    Math.min(
-                      panelRect.right - Math.min(4, panelRect.width / 2),
-                      Math.max(panelRect.left + 1, cRect.left - Math.min(8, overLeft / 2))
-                    ),
-                    midY,
-                  ]);
-                }
-                let provedUnclipped = false;
-                for (const [px, py] of probePts) {
-                  if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
-                  const stack = hitRoot.elementsFromPoint(px, py);
-                  if (stack.some((el) => el === panel || composedContains(panel, el))) {
-                    provedUnclipped = true;
-                    break;
-                  }
-                }
-                if (!provedUnclipped) {
+                // Sample the far end of each visible slice, past any partial overflow-clip-margin.
+                const left = Math.max(0, panelRect.left + 1);
+                const right = Math.min(window.innerWidth - 1, panelRect.right - 1);
+                const top = Math.max(0, panelRect.top + 1);
+                const bottom = Math.min(window.innerHeight - 1, panelRect.bottom - 1);
+                if (left > right || top > bottom) break;
+                const midX = clampMid(left, right, clipsX ? cRect.left : -Infinity, clipsX ? cRect.right : Infinity);
+                const midY = clampMid(top, bottom, clipsY ? cRect.top : -Infinity, clipsY ? cRect.bottom : Infinity);
+                ancestorClipped =
+                  (overBottom > 2 && bottom > cRect.bottom && !panelAt(midX, bottom)) ||
+                  (overTop > 2 && top < cRect.top && !panelAt(midX, top)) ||
+                  (overRight > 2 && right > cRect.right && !panelAt(right, midY)) ||
+                  (overLeft > 2 && left < cRect.left && !panelAt(left, midY));
+                if (ancestorClipped) {
                   const reason =
                     paintContain && cst.overflowX === "visible" && cst.overflowY === "visible"
                       ? "contain:paint"
@@ -9119,6 +9077,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const insidePanel = panel === topEl || composedContains(panel, topEl) || composedContains(posEl, topEl);
         const isToast = hasComposedAncestor(topEl, '[data-layer="toast"], [role="status"], [aria-live]');
         if (!insidePanel && !isToast) {
+          // A clipped-away pixel has no panel underneath the apparent occluder.
+          if (ancestorClipped && !panelAt(px, py)) continue;
           findings.push({
             code: "OVERLAY_OCCLUDED",
             severity: "error",
