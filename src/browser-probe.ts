@@ -8947,20 +8947,56 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const restorePe = [];
     try {
+      const suppressTransitionProps = (el, cs, excluded) => {
+        const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
+        if (!props.some((p) => p === "all" || excluded.includes(p))) return false;
+        const keep = props.filter((p) => p !== "all" && !excluded.includes(p));
+        try {
+          for (const anim of el.getAnimations()) {
+            const tp = anim.transitionProperty;
+            if (tp && !excluded.includes(tp) && !keep.includes(tp)) keep.push(tp);
+          }
+        } catch {}
+        el.style.setProperty("transition-property", keep.length > 0 ? keep.join(", ") : "none", "important");
+        return true;
+      };
+      const restoreStyleAttrClean = (el, prevStyleAttr) => {
+        if (prevStyleAttr === null) {
+          while (el.style.length > 0) el.style.removeProperty(el.style[0]);
+          void el.getAttribute("style");
+          el.removeAttribute("style");
+        } else {
+          el.setAttribute("style", prevStyleAttr);
+        }
+      };
       for (const peTarget of posEl && posEl !== panel ? [posEl, panel] : [panel]) {
         if (peTarget instanceof HTMLElement && getComputedStyle(peTarget).pointerEvents === "none") {
-          const hadAttr = peTarget.hasAttribute("style");
+          const peCs = getComputedStyle(peTarget);
+          const prevStyleAttr = peTarget.getAttribute("style");
           const prevVal = peTarget.style.getPropertyValue("pointer-events");
           const prevPrio = peTarget.style.getPropertyPriority("pointer-events");
+          const suppressedPe = (peCs.transitionBehavior || "").includes("allow-discrete")
+            ? suppressTransitionProps(peTarget, peCs, ["pointer-events"])
+            : false;
           peTarget.style.setProperty("pointer-events", "auto", "important");
+          if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
           restorePe.push(() => {
-            if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
-            else if (!hadAttr) {
-              while (peTarget.style.length > 0) peTarget.style.removeProperty(peTarget.style[0]);
-              void peTarget.getAttribute("style");
-              peTarget.removeAttribute("style");
+            if (suppressedPe) {
+              suppressTransitionProps(peTarget, peCs, ["pointer-events"]);
+              if (prevVal) peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+              else peTarget.style.removeProperty("pointer-events");
+              void getComputedStyle(peTarget).pointerEvents;
             }
-            else peTarget.style.removeProperty("pointer-events");
+            if (prevStyleAttr === null) {
+              restoreStyleAttrClean(peTarget, null);
+            } else if (suppressedPe) {
+              peTarget.setAttribute("style", prevStyleAttr);
+            } else if (prevVal) {
+              peTarget.style.setProperty("pointer-events", prevVal, prevPrio);
+            } else {
+              peTarget.style.removeProperty("pointer-events");
+            }
+            if (suppressedPe) void getComputedStyle(peTarget).pointerEvents;
           });
         }
       }
@@ -9004,22 +9040,49 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         return false;
       };
+      const getCumulativeLinearMatrix = (el) => {
+        if (typeof DOMMatrix === "undefined") return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
+        const chain = [];
+        let node = el;
+        while (node && node !== document.documentElement) {
+          chain.push(node);
+          node = composedParentOf(node);
+        }
+        chain.reverse();
+        let M = new DOMMatrix();
+        for (const n of chain) {
+          const ncs = getComputedStyle(n);
+          try {
+            if (ncs.rotate && ncs.rotate !== "none" && ncs.rotate !== "0deg") {
+              const rToks = ncs.rotate.trim().split(/\\s+/);
+              let rm = null;
+              if (rToks.length === 1) rm = new DOMMatrix("rotate(" + rToks[0] + ")");
+              else if (rToks.length === 2) rm = new DOMMatrix("rotate" + rToks[0].toUpperCase() + "(" + rToks[1] + ")");
+              else if (rToks.length === 4) rm = new DOMMatrix("rotate3d(" + rToks.join(",") + ")");
+              if (rm) {
+                rm.e = 0; rm.f = 0;
+                M = M.multiply(rm);
+              }
+            }
+            if (ncs.scale && ncs.scale !== "none") {
+              const sToks = ncs.scale.trim().split(/\\s+/).map(Number);
+              if (Number.isFinite(sToks[0])) {
+                M = M.multiply(new DOMMatrix().scale(sToks[0], Number.isFinite(sToks[1]) ? sToks[1] : sToks[0]));
+              }
+            }
+            if (ncs.transform && ncs.transform !== "none") {
+              const tm = new DOMMatrix(ncs.transform);
+              tm.e = 0; tm.f = 0;
+              M = M.multiply(tm);
+            }
+          } catch {}
+        }
+        M.e = 0; M.f = 0;
+        return M;
+      };
       const panelNeedsScanlines = panelHasClipPath || hasNonAxisTransform(panel);
       const withAncestorsUnclipped = (targets, fn) => {
         const saved = [];
-        const suppressTransitionProps = (el, cs, excluded) => {
-          const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
-          if (!props.some((p) => p === "all" || excluded.includes(p))) return false;
-          const keep = props.filter((p) => p !== "all" && !excluded.includes(p));
-          try {
-            for (const anim of el.getAnimations()) {
-              const tp = anim.transitionProperty;
-              if (tp && !excluded.includes(tp) && !keep.includes(tp)) keep.push(tp);
-            }
-          } catch {}
-          el.style.setProperty("transition-property", keep.length > 0 ? keep.join(", ") : "none", "important");
-          return true;
-        };
         const discreteClipProps = ["overflow", "overflow-x", "overflow-y", "contain", "content-visibility"];
         try {
           for (const { el, cs } of targets) {
@@ -9030,6 +9093,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               prevStyleAttr: el.getAttribute("style"),
               prevTransformVal: el.style.getPropertyValue("transform"),
               prevTransformPrio: el.style.getPropertyPriority("transform"),
+              prevTranslateVal: el.style.getPropertyValue("translate"),
+              prevTranslatePrio: el.style.getPropertyPriority("translate"),
               prevOverflowXVal: el.style.getPropertyValue("overflow-x"),
               prevOverflowXPrio: el.style.getPropertyPriority("overflow-x"),
               prevOverflowYVal: el.style.getPropertyValue("overflow-y"),
@@ -9043,6 +9108,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               origTransform: cs.transform && cs.transform !== "none" ? cs.transform : "",
               shiftAnim: null,
               usedImportantTransform: false,
+              usedImportantTranslate: false,
               suppressedDiscrete: false,
             };
             saved.push(entry);
@@ -9063,15 +9129,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 const isRestored = (r) =>
                   Math.abs(r.top - preUnclipRect.top) <= 1 && Math.abs(r.left - preUnclipRect.left) <= 1;
                 if (!isRestored(postUnclipRect)) {
+                  const parentM = getCumulativeLinearMatrix(composedParentOf(el));
+                  const pDet = parentM.a * parentM.d - parentM.b * parentM.c;
+                  const parentInv = Math.abs(pDet) > 1e-6 ? parentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                  const localNeedDx = parentInv.a * needDx + parentInv.c * needDy;
+                  const localNeedDy = parentInv.b * needDx + parentInv.d * needDy;
                   const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
                   const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
                   let shiftedOk = false;
                   if (typeof el.animate === "function") {
-                    // Tier 1: WAAPI individual translate (composite: add) bypasses transform: !important
-                    // and never disturbs active CSS transitions on transform.
+                    // Tier 1: WAAPI individual translate (composite: add) mapped into el's parent local space.
+                    // Bypasses transform: !important and outer scale/rotation without disturbing active transform transitions.
                     try {
                       entry.shiftAnim = el.animate(
-                        [{ translate: needDx + "px " + needDy + "px" }, { translate: needDx + "px " + needDy + "px" }],
+                        [{ translate: localNeedDx + "px " + localNeedDy + "px" }, { translate: localNeedDx + "px " + localNeedDy + "px" }],
                         { duration: 1, fill: "forwards", composite: "add" },
                       );
                       shiftedOk = isRestored(panel.getBoundingClientRect());
@@ -9083,7 +9154,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         try { entry.shiftAnim.cancel(); } catch {}
                         entry.shiftAnim = null;
                       }
-                      // Tier 2: WAAPI transform in el's local coordinate space (handles outer scale/rotation).
+                      // Tier 2: WAAPI transform in el's local coordinate space.
                       entry.shiftAnim = el.animate(
                         [{ transform: nextTransform }, { transform: nextTransform }],
                         { duration: 1, fill: "forwards" },
@@ -9096,15 +9167,65 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     }
                   }
                   if (!shiftedOk) {
-                    // Tier 3: inline transform !important fallback with transition suppression.
-                    entry.usedImportantTransform = true;
-                    suppressTransitionProps(
-                      el,
-                      cs,
-                      entry.suppressedDiscrete ? [...discreteClipProps, "transform"] : ["transform"],
-                    );
-                    el.style.setProperty("transform", nextTransform, "important");
-                    void getComputedStyle(el).transform;
+                    const activeTransProps = [];
+                    try {
+                      for (const anim of el.getAnimations()) {
+                        if (anim.playState === "running" && anim.transitionProperty) {
+                          activeTransProps.push(anim.transitionProperty);
+                        }
+                      }
+                    } catch {}
+                    if (!activeTransProps.includes("translate")) {
+                      // Tier 3a: inline translate !important (never cancels an active transform transition).
+                      let baseTx = 0;
+                      let baseTy = 0;
+                      const tStr = (cs.translate || "none").trim();
+                      if (tStr !== "none") {
+                        const tToks = tStr.split(/\\s+/);
+                        if (tToks[0] && tToks[0].endsWith("px")) baseTx = parseFloat(tToks[0]) || 0;
+                        if (tToks[1] && tToks[1].endsWith("px")) baseTy = parseFloat(tToks[1]) || 0;
+                      }
+                      entry.usedImportantTranslate = true;
+                      suppressTransitionProps(
+                        el,
+                        cs,
+                        entry.suppressedDiscrete ? [...discreteClipProps, "translate"] : ["translate"],
+                      );
+                      el.style.setProperty("translate", (baseTx + localNeedDx) + "px " + (baseTy + localNeedDy) + "px", "important");
+                      void getComputedStyle(el).translate;
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                    }
+                    if (!shiftedOk && !activeTransProps.includes("transform")) {
+                      // Tier 3b: inline transform !important fallback when transform is not actively transitioning.
+                      entry.usedImportantTransform = true;
+                      suppressTransitionProps(
+                        el,
+                        cs,
+                        [
+                          ...(entry.suppressedDiscrete ? discreteClipProps : []),
+                          ...(entry.usedImportantTranslate ? ["translate"] : []),
+                          "transform",
+                        ],
+                      );
+                      el.style.setProperty("transform", nextTransform, "important");
+                      void getComputedStyle(el).transform;
+                      shiftedOk = isRestored(panel.getBoundingClientRect());
+                    }
+                    if (!shiftedOk && typeof panel.animate === "function") {
+                      // Tier 3c: shift panel via WAAPI translate so active !important transitions on el stay untouched.
+                      const pParentM = getCumulativeLinearMatrix(composedParentOf(panel));
+                      const ppDet = pParentM.a * pParentM.d - pParentM.b * pParentM.c;
+                      const ppInv = Math.abs(ppDet) > 1e-6 ? pParentM.inverse() : { a: 1, b: 0, c: 0, d: 1 };
+                      const curPR = panel.getBoundingClientRect();
+                      const remDx = preUnclipRect.left - curPR.left;
+                      const remDy = preUnclipRect.top - curPR.top;
+                      const pDx = ppInv.a * remDx + ppInv.c * remDy;
+                      const pDy = ppInv.b * remDx + ppInv.d * remDy;
+                      entry.shiftAnim = panel.animate(
+                        [{ translate: pDx + "px " + pDy + "px" }, { translate: pDx + "px " + pDy + "px" }],
+                        { duration: 1, fill: "forwards", composite: "add" },
+                      );
+                    }
                   }
                 }
               }
@@ -9129,25 +9250,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             const {
               el, cs, prevStyleAttr,
               prevTransformVal, prevTransformPrio,
+              prevTranslateVal, prevTranslatePrio,
               prevOverflowXVal, prevOverflowXPrio,
               prevOverflowYVal, prevOverflowYPrio,
               prevContainVal, prevContainPrio,
               prevContentVisVal, prevContentVisPrio,
               prevScrollLeft, prevScrollTop,
-              shiftAnim, usedImportantTransform, suppressedDiscrete,
+              shiftAnim, usedImportantTransform, usedImportantTranslate, suppressedDiscrete,
             } = saved[i];
             if (shiftAnim) {
               try { shiftAnim.cancel(); } catch {}
             }
-            if (usedImportantTransform || suppressedDiscrete) {
+            if (usedImportantTransform || usedImportantTranslate || suppressedDiscrete) {
               const ex = [
                 ...(suppressedDiscrete ? discreteClipProps : []),
+                ...(usedImportantTranslate ? ["translate"] : []),
                 ...(usedImportantTransform ? ["transform"] : []),
               ];
               suppressTransitionProps(el, cs, ex);
+              if (usedImportantTranslate) {
+                if (prevTranslateVal) el.style.setProperty("translate", prevTranslateVal, prevTranslatePrio);
+                else el.style.removeProperty("translate");
+                void getComputedStyle(el).translate;
+              }
               if (usedImportantTransform) {
                 if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
                 else el.style.removeProperty("transform");
+                void getComputedStyle(el).transform;
               }
               if (suppressedDiscrete) {
                 if (prevOverflowXVal) el.style.setProperty("overflow-x", prevOverflowXVal, prevOverflowXPrio);
@@ -9158,17 +9287,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 else el.style.removeProperty("contain");
                 if (prevContentVisVal) el.style.setProperty("content-visibility", prevContentVisVal, prevContentVisPrio);
                 else el.style.removeProperty("content-visibility");
+                void getComputedStyle(el).overflowX;
               }
-              void getComputedStyle(el).transform;
-              void getComputedStyle(el).overflowX;
             }
-            if (prevStyleAttr === null) {
-              while (el.style.length > 0) el.style.removeProperty(el.style[0]);
-              void el.getAttribute("style");
-              el.removeAttribute("style");
-            } else {
-              el.setAttribute("style", prevStyleAttr);
-            }
+            restoreStyleAttrClean(el, prevStyleAttr);
             if (prevScrollLeft) el.scrollLeft = prevScrollLeft;
             if (prevScrollTop) el.scrollTop = prevScrollTop;
             if (prevScrollLeft || prevScrollTop) void el.getBoundingClientRect();
@@ -9259,13 +9381,245 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 }
                 return list;
               };
-              const curRotated = isNonAxisTransformStyle(cst);
+              const curRotated = hasNonAxisTransform(cur);
               let measuredClip = 0;
-              if (panelNeedsScanlines) {
-                // When the panel carries a clip-path or non-axis transform (rotation/skew), or the clipping
-                // ancestor itself is rotated, measure exact painted loss attributable to cur across scanlines.
-                const rawClipY = clipsY && (curRotated || panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
-                const rawClipX = clipsX && (curRotated || panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
+              if (curRotated) {
+                // When cur (or an outer ancestor of cur) has a non-axis transform (rotation/skew),
+                // evaluate each of cur's four clip edges along its exact local normal in cur's local frame
+                // so perpendicular loss is measured without 1/sin(theta) magnification or cross-edge leakage.
+                const curM = getCumulativeLinearMatrix(cur);
+                const det = Math.abs(curM.a * curM.d - curM.b * curM.c);
+                if (det > 1e-6 && ocm.ancW > 0 && ocm.ancH > 0) {
+                  const curInv = curM.inverse();
+                  const cx = (cRect.left + cRect.right) / 2;
+                  const cy = (cRect.top + cRect.bottom) / 2;
+                  const lenX = Math.hypot(curM.a, curM.b);
+                  const lenY = Math.hypot(curM.c, curM.d);
+                  const normalScaleY = lenX > 0 ? det / lenX : 1;
+                  const normalScaleX = lenY > 0 ? det / lenY : 1;
+                  const panelCorners = [
+                    [panelRect.left, panelRect.top],
+                    [panelRect.right, panelRect.top],
+                    [panelRect.left, panelRect.bottom],
+                    [panelRect.right, panelRect.bottom],
+                  ];
+                  let pMinLx = Infinity;
+                  let pMaxLx = -Infinity;
+                  let pMinLy = Infinity;
+                  let pMaxLy = -Infinity;
+                  for (const [vx, vy] of panelCorners) {
+                    const lx = curInv.a * (vx - cx) + curInv.c * (vy - cy);
+                    const ly = curInv.b * (vx - cx) + curInv.d * (vy - cy);
+                    if (lx < pMinLx) pMinLx = lx;
+                    if (lx > pMaxLx) pMaxLx = lx;
+                    if (ly < pMinLy) pMinLy = ly;
+                    if (ly > pMaxLy) pMaxLy = ly;
+                  }
+                  const padMinLx = -ocm.ancW / 2 + ocm.bL;
+                  const padMaxLx = ocm.ancW / 2 - ocm.bR;
+                  const padMinLy = -ocm.ancH / 2 + ocm.bT;
+                  const padMaxLy = ocm.ancH / 2 - ocm.bB;
+                  const panelCx0 = (panelRect.left + panelRect.right) / 2;
+                  const panelCy0 = (panelRect.top + panelRect.bottom) / 2;
+                  const measureRotatedEdge = (isY, positiveDir, padEdgeL, panelEndL, panelStartL, crossLoL, crossHiL, normalScale) => {
+                    const rawOverPx = (positiveDir ? panelEndL - padEdgeL : padEdgeL - panelEndL) * normalScale;
+                    if (rawOverPx <= 2) return 0;
+                    const toView = (u, v, dx, dy) => {
+                      const lx = isY ? u : v;
+                      const ly = isY ? v : u;
+                      return [cx + dx + curM.a * lx + curM.c * ly, cy + dy + curM.b * lx + curM.d * ly];
+                    };
+                    const hitLocal = (u, v, dx, dy) => {
+                      const [px, py] = toView(u, v, dx, dy);
+                      if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) return false;
+                      return panelAt(px, py);
+                    };
+                    const eps = 0.02 / Math.max(0.1, normalScale);
+                    const refineLocal = (hitV, missV, u, dx, dy) => {
+                      let lo = hitV;
+                      let hi = missV;
+                      for (let k = 0; k < 20 && Math.abs(hi - lo) > eps; k++) {
+                        const mid = (lo + hi) / 2;
+                        if (hitLocal(u, mid, dx, dy)) lo = mid;
+                        else hi = mid;
+                      }
+                      return { hit: lo, edge: (lo + hi) / 2 };
+                    };
+                    const crossSpanL = Math.max(0, crossHiL - crossLoL);
+                    const crossScale = isY ? lenX : lenY;
+                    const crossSpanPx = crossSpanL * crossScale;
+                    const lineCount = Math.min(120, Math.max(9, Math.ceil(crossSpanPx / 8)));
+                    const coarseLines = [];
+                    for (let i = 0; i < lineCount; i++) {
+                      coarseLines.push(crossLoL + (crossSpanL * (i + 0.5)) / lineCount);
+                    }
+                    for (const f of [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92]) {
+                      coarseLines.push(crossLoL + crossSpanL * f);
+                    }
+                    const scanRotatedUnclipped = (targets, fine) => withAncestorsUnclipped(targets, () => {
+                      const afterRect = panel.getBoundingClientRect();
+                      const dx = (afterRect.left + afterRect.right) / 2 - panelCx0;
+                      const dy = (afterRect.top + afterRect.bottom) / 2 - panelCy0;
+                      let lines = coarseLines;
+                      let mainSpacingPx = 8;
+                      let maxSteps = 80;
+                      if (fine) {
+                        const fineCount = Math.min(300, Math.max(lineCount + 1, Math.ceil(crossSpanPx / 2)));
+                        lines = [];
+                        for (let i = 0; i < fineCount; i++) {
+                          lines.push(crossLoL + (crossSpanL * (i + 0.5)) / fineCount);
+                        }
+                        mainSpacingPx = 3;
+                        maxSteps = 120;
+                      }
+                      const out = [];
+                      const startV = positiveDir ? Math.max(panelStartL, padEdgeL) : Math.min(panelStartL, padEdgeL);
+                      const endV = panelEndL;
+                      if (positiveDir ? endV <= startV : endV >= startV) return out;
+                      const spanPx = Math.abs(endV - startV) * normalScale;
+                      const steps = Math.min(maxSteps, Math.max(12, Math.ceil(spanPx / mainSpacingPx)));
+                      for (const u of lines) {
+                        let firstHit = null;
+                        let prevMiss = null;
+                        let bestHit = null;
+                        let firstMissAfter = null;
+                        for (let s = 0; s <= steps; s++) {
+                          const v = startV + ((endV - startV) * s) / steps;
+                          if (hitLocal(u, v, dx, dy)) {
+                            if (firstHit === null) {
+                              firstHit = v;
+                              if (s > 0) prevMiss = startV + ((endV - startV) * (s - 1)) / steps;
+                            }
+                            bestHit = v;
+                            firstMissAfter = null;
+                          } else if (bestHit !== null && firstMissAfter === null) {
+                            firstMissAfter = v;
+                          }
+                        }
+                        if (bestHit !== null) {
+                          let afterHit = bestHit;
+                          let afterEnd = bestHit;
+                          if (firstMissAfter !== null) {
+                            const ref = refineLocal(bestHit, firstMissAfter, u, dx, dy);
+                            afterHit = ref.hit;
+                            afterEnd = ref.edge;
+                          } else {
+                            const beyond = endV + (positiveDir ? 1 : -1) / Math.max(0.1, normalScale);
+                            if (!hitLocal(u, beyond, dx, dy)) {
+                              const ref = refineLocal(bestHit, beyond, u, dx, dy);
+                              afterHit = ref.hit;
+                              afterEnd = ref.edge;
+                            }
+                          }
+                          let afterStartHit = firstHit;
+                          let afterStart = firstHit;
+                          if (prevMiss !== null) {
+                            const ref = refineLocal(firstHit, prevMiss, u, dx, dy);
+                            afterStartHit = ref.hit;
+                            afterStart = ref.edge;
+                          }
+                          out.push({ u, afterStart, afterStartHit, afterEnd, afterHit });
+                        }
+                      }
+                      return out;
+                    });
+                    const evalRotatedLoss = (unclipped, otherTargets) => {
+                      const stepL = (positiveDir ? 1 : -1) / Math.max(0.1, normalScale);
+                      const measured = [];
+                      for (const { u, afterStart, afterStartHit, afterEnd, afterHit } of unclipped) {
+                        if (hitLocal(u, afterHit, 0, 0)) continue;
+                        const nearInside = padEdgeL - stepL;
+                        const hasNearInside =
+                          (positiveDir ? nearInside >= panelStartL && nearInside < afterHit : nearInside <= panelStartL && nearInside > afterHit) &&
+                          hitLocal(u, nearInside, 0, 0);
+                        const hasAfterStart =
+                          (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) &&
+                          hitLocal(u, afterStartHit, 0, 0);
+                        let beforeEdge = null;
+                        if (hasAfterStart || hasNearInside) {
+                          const lo = hasAfterStart && hasNearInside
+                            ? (positiveDir ? Math.max(afterStartHit, nearInside) : Math.min(afterStartHit, nearInside))
+                            : (hasAfterStart ? afterStartHit : nearInside);
+                          beforeEdge = refineLocal(lo, afterHit, u, 0, 0).edge;
+                        } else if (positiveDir ? afterStartHit < afterHit : afterStartHit > afterHit) {
+                          const probeSteps = Math.min(32, Math.max(8, Math.ceil((Math.abs(afterHit - afterStartHit) * normalScale) / 6)));
+                          let found = null;
+                          for (let s = 1; s < probeSteps; s++) {
+                            const v = afterStartHit + ((afterHit - afterStartHit) * s) / probeSteps;
+                            if (hitLocal(u, v, 0, 0)) { found = v; break; }
+                          }
+                          if (found !== null) {
+                            beforeEdge = refineLocal(found, afterHit, u, 0, 0).edge;
+                          }
+                        }
+                        if (otherTargets && beforeEdge !== null && ((positiveDir ? padEdgeL - beforeEdge : beforeEdge - padEdgeL) * normalScale > 2)) {
+                          continue;
+                        }
+                        measured.push({ u, afterStart, afterStartHit, afterEnd, afterHit, beforeEdge, preInsideHit: hasNearInside });
+                      }
+                      let candidates = measured;
+                      if (otherTargets && otherTargets.length > 0 && measured.length > 0) {
+                        candidates = withAncestorsUnclipped(otherTargets, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = (afterRect.left + afterRect.right) / 2 - panelCx0;
+                          const dy = (afterRect.top + afterRect.bottom) / 2 - panelCy0;
+                          return measured.filter(({ u, afterStartHit, afterHit, beforeEdge, preInsideHit }) => {
+                            if (hitLocal(u, afterHit, dx, dy)) return false;
+                            if (!preInsideHit && hitLocal(u, padEdgeL - stepL, dx, dy)) return false;
+                            const probeCutoff = beforeEdge !== null ? beforeEdge + 0.5 * stepL : afterStartHit;
+                            if (
+                              (positiveDir ? probeCutoff <= afterHit : probeCutoff >= afterHit) &&
+                              hitLocal(u, probeCutoff, dx, dy)
+                            ) {
+                              return false;
+                            }
+                            return true;
+                          });
+                        });
+                      }
+                      let maxLossPx = 0;
+                      for (const { afterStart, afterEnd, beforeEdge } of candidates) {
+                        const effectiveStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const lossPx = (positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd) * normalScale;
+                        if (lossPx > maxLossPx) maxLossPx = lossPx;
+                      }
+                      return Math.round(maxLossPx) > 2 ? maxLossPx : 0;
+                    };
+                    let loss = evalRotatedLoss(scanRotatedUnclipped([{ el: cur, cs: cst }], false), null);
+                    if (loss < rawOverPx - 2 && crossSpanPx > 2) {
+                      loss = Math.max(loss, evalRotatedLoss(scanRotatedUnclipped([{ el: cur, cs: cst }], true), null));
+                    }
+                    if (loss === 0) {
+                      const allTargets = collectChainClippers();
+                      if (allTargets.length > 1) {
+                        loss = evalRotatedLoss(scanRotatedUnclipped(allTargets, false), allTargets.slice(1));
+                        if (loss < rawOverPx - 2 && crossSpanPx > 2) {
+                          loss = Math.max(loss, evalRotatedLoss(scanRotatedUnclipped(allTargets, true), allTargets.slice(1)));
+                        }
+                      }
+                    }
+                    return loss;
+                  };
+                  if (clipsY) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureRotatedEdge(true, true, padMaxLy, pMaxLy, pMinLy, pMinLx, pMaxLx, normalScaleY),
+                      measureRotatedEdge(true, false, padMinLy, pMinLy, pMaxLy, pMinLx, pMaxLx, normalScaleY),
+                    );
+                  }
+                  if (clipsX) {
+                    measuredClip = Math.max(
+                      measuredClip,
+                      measureRotatedEdge(false, true, padMaxLx, pMaxLx, pMinLx, pMinLy, pMaxLy, normalScaleX),
+                      measureRotatedEdge(false, false, padMinLx, pMinLx, pMaxLx, pMinLy, pMaxLy, normalScaleX),
+                    );
+                  }
+                }
+              } else if (panelNeedsScanlines) {
+                // When the panel carries a clip-path or non-axis transform (rotation/skew) inside an axis-aligned
+                // clipping ancestor, measure exact painted loss attributable to cur across scanlines.
+                const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
+                const rawClipX = clipsX && (panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
                 if (rawClipY || rawClipX) {
                   const pScaleX = panel.offsetWidth > 0 ? panelRect.width / panel.offsetWidth : 1;
                   const pScaleY = panel.offsetHeight > 0 ? panelRect.height / panel.offsetHeight : 1;
