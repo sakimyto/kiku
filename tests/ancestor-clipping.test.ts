@@ -1830,6 +1830,15 @@ for (const browser of browsers) {
           "#outer",
           4,
         ],
+        [
+          "outer-contain-paint-clip-margin-150px",
+          "position: relative; height: 100px; contain: paint; overflow-clip-margin: 150px;",
+          "position: relative; width: 500px; height: 120px; overflow: hidden;",
+          "",
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          browser === "webkit" ? "#outer" : "#hdr",
+          browser === "webkit" ? 20 : 108,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
@@ -1887,6 +1896,8 @@ for (const browser of browsers) {
       for (const [label, outerCss, wrapExtraCss, menuLeftPx] of [
         ["non-clipping-outer-300px", "position: relative; height: 300px; overflow: hidden;", "", 8],
         ["non-clipping-outer-300px-left-0", "position: relative; height: 300px; overflow: hidden;", "", 0],
+        ["non-clipping-outer-228px-flush-bottom", "position: relative; height: 228px; overflow: hidden;", "", 0],
+        ["non-clipping-outer-229px-near-bottom", "position: relative; height: 229px; overflow: hidden;", "", 0],
         ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;", 8],
         ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;", 8],
       ] as const) {

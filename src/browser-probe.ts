@@ -10623,10 +10623,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                           const oaPaint = hasPaintContain(oacs);
                           const oaOv = isY ? oacs.overflowY : oacs.overflowX;
                           let guaranteedOuterEdge = null;
-                          if (oaPaint || oaOv === "hidden") {
+                          if (oaOv === "hidden") {
                             const oap = getClipPadBox(oa, oacs);
                             guaranteedOuterEdge = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
-                          } else if (oaOv === "clip") {
+                          } else if (oaPaint || oaOv === "clip") {
                             const oap = getClipPadBox(oa, oacs);
                             const oPadE = isY ? (positiveDir ? oap.bottom : oap.top) : (positiveDir ? oap.right : oap.left);
                             const oOcmE = isY ? (positiveDir ? oap.ocmBottom : oap.ocmTop) : (positiveDir ? oap.ocmRight : oap.ocmLeft);
@@ -10743,7 +10743,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                               const oaEdge = isY
                                 ? (positiveDir ? oap.bottom : oap.top)
                                 : (positiveDir ? oap.right : oap.left);
-                              if (positiveDir ? oaEdge < panelEnd + 2 : oaEdge > panelEnd - 2) {
+                              if (positiveDir ? oaEdge < panelEnd - 0.5 : oaEdge > panelEnd + 0.5) {
                                 return null;
                               }
                             }
