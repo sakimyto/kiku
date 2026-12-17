@@ -2034,6 +2034,36 @@ for (const browser of browsers) {
           "#hdr",
           108,
         ],
+        // v37 HIGH 1: disjoint panel clip-path (gap 120..180, second lobe 180..228) under 150px outer round clip must stay 0% FP
+        [
+          "outer-150px-round-disjoint-panel-polygon",
+          "position: relative; height: 150px; clip-path: inset(0 round 8px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: polygon(0 0, 100% 0, 100% 72px, 0 72px, 0 132px, 100% 132px, 100% 100%, 0 100%);",
+          null,
+          0,
+        ],
+        // v37 HIGH 2: concave outer polygon() notch (120..180) re-opening at 180..210 must detect true 90px clipping
+        [
+          "outer-300px-concave-polygon-reopening",
+          "position: relative; height: 300px; clip-path: polygon(0 0, 100% 0, 100% 210px, 0 210px, 0 180px, 90% 180px, 90% 120px, 0 120px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          90,
+        ],
+        // v37 bonus: menu starting at top:120px (zero initial live hit inside 120px header) under rounded outer clip must keep 0 DOM mutations
+        [
+          "outer-300px-round-zero-initial-hit-top-120px",
+          "position: relative; height: 300px; clip-path: inset(0 round 8px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 120px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          180,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
