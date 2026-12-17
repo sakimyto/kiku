@@ -2054,6 +2054,16 @@ for (const browser of browsers) {
           "#hdr",
           90,
         ],
+        // v38 HIGH: narrow 7px re-opening (144..151px) in concave outer polygon() must not be skipped
+        [
+          "outer-300px-concave-polygon-narrow-7px-reopening",
+          "position: relative; height: 300px; clip-path: polygon(0 0, 100% 0, 100% 151px, 0 151px, 0 144px, 90% 144px, 90% 120px, 0 120px);",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          "#hdr",
+          31,
+        ],
         // v37 bonus: menu starting at top:120px (zero initial live hit inside 120px header) under rounded outer clip must keep 0 DOM mutations
         [
           "outer-300px-round-zero-initial-hit-top-120px",

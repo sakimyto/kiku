@@ -11548,34 +11548,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                               bestEnd = seg.end;
                               break;
                             }
-                            const stride = Math.max(1, Math.ceil(hits.length / 16));
                             let hitIdx = -1;
-                            for (let idx = lastIdx - 1; idx >= 0; idx -= stride) {
+                            for (let idx = lastIdx - 1; idx >= 0; idx--) {
                               const ok = outerAllows(rec.cross, hits[idx]);
                               if (ok === null) return null;
                               if (ok) {
                                 hitIdx = idx;
                                 break;
                               }
-                              if (idx > 0 && idx - stride < 0) {
-                                const ok0 = outerAllows(rec.cross, hits[0]);
-                                if (ok0 === null) return null;
-                                if (ok0) {
-                                  hitIdx = 0;
-                                  break;
-                                }
-                              }
                             }
                             if (hitIdx !== -1) {
-                              let exactIdx = hitIdx;
-                              const maxFwd = Math.min(lastIdx - 1, hitIdx + stride - 1);
-                              for (let fi = hitIdx + 1; fi <= maxFwd; fi++) {
-                                const ok = outerAllows(rec.cross, hits[fi]);
-                                if (ok === null) return null;
-                                if (ok) exactIdx = fi;
-                              }
-                              let lo = hits[exactIdx];
-                              let hi = hits[exactIdx + 1];
+                              let lo = hits[hitIdx];
+                              let hi = hits[hitIdx + 1];
                               const provenOver = positiveDir ? lo > padEdge + 2 : lo < padEdge - 2;
                               if (provenOver || Math.abs(hi - lo) <= 1.5) {
                                 for (let k = 0; k < 8 && Math.abs(hi - lo) > 0.25; k++) {
@@ -11608,9 +11592,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                               firstStart = seg.start;
                               break;
                             }
-                            const stride = Math.max(1, Math.ceil(hits.length / 16));
                             let hitIdx = -1;
-                            for (let idx = 1; idx < hits.length; idx += stride) {
+                            for (let idx = 1; idx < hits.length; idx++) {
                               const ok = outerAllows(rec.cross, hits[idx]);
                               if (ok === null) return null;
                               if (ok) {
@@ -11619,15 +11602,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                               }
                             }
                             if (hitIdx !== -1) {
-                              let exactIdx = hitIdx;
-                              const minBack = Math.max(1, hitIdx - stride + 1);
-                              for (let bi = hitIdx - 1; bi >= minBack; bi--) {
-                                const ok = outerAllows(rec.cross, hits[bi]);
-                                if (ok === null) return null;
-                                if (ok) exactIdx = bi;
-                              }
-                              let loHit = hits[exactIdx];
-                              let loMiss = hits[exactIdx - 1];
+                              let loHit = hits[hitIdx];
+                              let loMiss = hits[hitIdx - 1];
                               for (let k = 0; k < 8 && Math.abs(loHit - loMiss) > 0.25; k++) {
                                 const mid = (loHit + loMiss) / 2;
                                 const midOk = outerAllows(rec.cross, mid);
