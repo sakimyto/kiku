@@ -9130,8 +9130,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!trigger) return { panelFound: false, itemCount: 0, sig: "" };
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
-    const rawItems = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
-    const itemsList = Array.from(rawItems).filter((node) => !node.hidden && isVisible(node));
+    const isMenu = kind === "menu" && panel.matches('[role="menu"]');
+    // This probe sends Down and Up. A horizontal menu uses a different axis.
+    if (isMenu && panel.matches('[aria-orientation="horizontal" i]')) {
+      return { panelFound: true, itemCount: 0, sig: "" };
+    }
+    const items = '[role="menuitem"], [role="option"], [data-slot="item"]';
+    const rawItems = panel.querySelectorAll(isMenu ? items + ', [role="menuitemcheckbox"], [role="menuitemradio"]' : items);
+    const itemsList = Array.from(rawItems).filter((node) => {
+      if (node.hidden || !isVisible(node)) return false;
+      if (!isMenu) return true;
+      return node.closest('[role="menu"]') === panel && isComposedVisible(node) &&
+        !node.closest(':disabled, [aria-disabled="true" i], [inert], [aria-hidden="true" i]');
+    });
     const hasActiveMarker = (item) =>
       item.getAttribute("aria-selected") === "true" ||
       (item.hasAttribute("aria-current") && item.getAttribute("aria-current") !== "false") ||

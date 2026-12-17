@@ -182,6 +182,8 @@ MCP で同じ画面を再検証するときは、`kiku_verify` または `kiku_p
 
 `bun run bench:menu-previews` は公開済みの React Spectrum の変更を Storybook と PR のドキュメント画面で再検証します（ネットワーク接続が必要です）。[対象と結果](docs/concept-and-design.md#menu-preview-experiment)
 
+縦向きの ARIA メニューでは、`kiku verify` は表示中の有効な項目（`menuitem`、`menuitemcheckbox`、`menuitemradio`）が 2 つ以上あれば ArrowDown を押し、移動しなければ ArrowUp も試します。[実ブラウザのテスト](tests/cross-engine.test.ts)
+
 Escape で閉じた後もチェックが残る想定のプレビューで、`kiku probe-menu <preview-url> --target "#show"` を実行できます。未選択の 1 項目をチェックし、ArrowDown、閉じる、再度開く、の順に操作します。独立したセッションで Tab と Escape を比較し、JSON で保持 `retained`（終了 0）、消失 `lost` と消えた項目名（1）、判定不能 `inconclusive`（2）を返します。再表示時と 500 ms 後の値が食い違う場合や、Tab でも選択が戻る場合は判定不能です。Chromium を使い、観測時間は両セッション合計で既定 15 秒（`--budget <ms>`）です。
 
 プレビューでクリック後の寸法を確認するには `kiku probe-size` を使います。既定では指定した枠の幅と高さが変わらないことを検査します。`--min-height` を指定すると、操作後に初めて現れる要素にも高さの下限を設定できます。
