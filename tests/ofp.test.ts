@@ -360,13 +360,12 @@ test("ofp/1 registry pins every known upstream shape, its no-control cells and t
       source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
       noControl: [{ platform: "darwin", engine: "firefox" }, { platform: "darwin", engine: "webkit" }],
     },
-    "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+    "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
   });
   expect(ofp.listOfpGaps()).toEqual({
-    protocol: "ofp/1", shapes: 8, caught: 6,
+    protocol: "ofp/1", shapes: 8, caught: 7,
     gaps: [
       { preset: "programmatic-dom-click", source: "tailwindlabs/headlessui#3768" },
-      { preset: "deferred-listbox-options", source: "tailwindlabs/headlessui#3721" },
     ],
   });
   for (const shape of Object.values<OfpKnownShape>(ofp.knownOfpShapes)) {
@@ -579,23 +578,23 @@ test("Node CLI packs locally, replays on request and rejects invalid input witho
     expect(pack.status, pack.stderr).toBe(0);
     expect(JSON.parse(pack.stdout)).toMatchObject({ replayed: false, preset: value.preset, env: value.env, declaredOutcome: value.outcome });
     expect(JSON.parse(pack.stdout).independentCheck).toBeUndefined();
-    expect(JSON.parse(pack.stdout).known).toEqual({ source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] });
+    expect(JSON.parse(pack.stdout).known).toEqual({ source: "tailwindlabs/headlessui#3721", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] });
     expect(JSON.parse(pack.stdout).registry).toBeUndefined();
     const replay = invoke("pack", file, "--replay", "--format", "json");
     expect(replay.status, replay.stderr).toBe(0);
     expect(JSON.parse(replay.stdout)).toMatchObject({
-      protocol: "ofp/1", replayed: true, reproHash: JSON.parse(pack.stdout).reproHash, outcome: "missed",
-      observedByTool: { codes: [], violations: 0 },
+      protocol: "ofp/1", replayed: true, reproHash: JSON.parse(pack.stdout).reproHash, outcome: "confirmed",
+      observedByTool: { codes: ["KEYBOARD_NAV_BROKEN"], violations: 1 },
       independentCheck: { faultyMatchedExpectation: false, repairedMatchedExpectation: true },
-      known: { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+      known: { source: "tailwindlabs/headlessui#3721", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
       registry: "agrees",
     });
     expect(invoke("pack", file, "--browser=webkit").status).toBe(2);
     const pretty = invoke("pack", file, "--replay", "--browser=webkit", "--format", "pretty");
     expect(pretty.status, pretty.stderr).toBe(0);
-    expect(pretty.stdout).toContain("webkit · missed");
-    expect(pretty.stdout).toContain("known tailwindlabs/headlessui#3721 · missed · registry agrees, nothing new to report");
-    expect(invoke("pack", file, "--format", "pretty").stdout).toContain("known tailwindlabs/headlessui#3721 · missed\n");
+    expect(pretty.stdout).toContain("webkit · confirmed · findings 1 → 0");
+    expect(pretty.stdout).toContain("known tailwindlabs/headlessui#3721 · confirmed · registry agrees, nothing new to report");
+    expect(invoke("pack", file, "--format", "pretty").stdout).toContain("known tailwindlabs/headlessui#3721 · confirmed\n");
     expect(pretty.stdout).toContain("explicit consent");
     expect(pretty.stdout).toContain(computeOfpReproHash({ ...value, env: { ...value.env, engine: "webkit" } }));
     for (const args of [
@@ -662,12 +661,11 @@ test("Node CLI lists the known gaps without a browser and rejects replay flags w
   });
   const gaps = invoke("gaps");
   expect(gaps.status, gaps.stderr).toBe(0);
-  expect(gaps.stdout).toBe('{"protocol":"ofp/1","shapes":8,"caught":6,"gaps":[{"preset":"programmatic-dom-click","source":"tailwindlabs/headlessui#3768"},{"preset":"deferred-listbox-options","source":"tailwindlabs/headlessui#3721"}]}\n');
+  expect(gaps.stdout).toBe('{"protocol":"ofp/1","shapes":8,"caught":7,"gaps":[{"preset":"programmatic-dom-click","source":"tailwindlabs/headlessui#3768"}]}\n');
   expect(invoke("gaps", "--format", "json").stdout).toBe(gaps.stdout);
   expect(invoke("gaps", "--format=pretty").stdout).toBe([
-    "ofp/1 · 8 known shapes · 6 caught · 2 missed",
+    "ofp/1 · 8 known shapes · 7 caught · 1 missed",
     "programmatic-dom-click · tailwindlabs/headlessui#3768",
-    "deferred-listbox-options · tailwindlabs/headlessui#3721",
     "",
   ].join("\n"));
   for (const args of [

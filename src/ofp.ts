@@ -189,7 +189,7 @@ export const knownOfpShapes = {
     source: "tailwindlabs/headlessui#3798", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN", "KEYBOARD_NAV_BROKEN"],
     noControl: [{ platform: "darwin", engine: "firefox" }, { platform: "darwin", engine: "webkit" }],
   },
-  "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "missed", codes: [] },
+  "deferred-listbox-options": { source: "tailwindlabs/headlessui#3721", verdict: "confirmed", codes: ["KEYBOARD_NAV_BROKEN"] },
 } satisfies Record<OfpBehaviorPreset, OfpKnownShape>;
 
 export function createOfpCapsule(preset: OfpBehaviorPreset): OfpPresetCapsuleV1 {

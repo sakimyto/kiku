@@ -219,6 +219,7 @@ async function compare(name: Engine) {
       } else if (id === 3721) {
         assert.deepEqual(before.behavior, [null, null], label);
         assert.deepEqual(after.behavior, ["C", "A"], label);
+        expected.push("KEYBOARD_NAV_BROKEN/ArrowUp");
       } else if (id === 3798) {
         assert.deepEqual(before.behavior, [2, 2], label);
         if (name === "chromium") assert.deepEqual(after.behavior, [0, 4], label);
@@ -244,7 +245,7 @@ async function compare(name: Engine) {
       const fixed = checked.checks.filter(row => row.outcome === "fixed").map(row => row.action).sort();
       const expectedActions: Partial<Record<Case, string[]>> = {
         1673: ["Tab exits menu"], 2172: ["Shift+Tab containment"], 3389: ["Shift+Tab containment"],
-        3704: ["Escape returns focus"], 1424: ["Escape preserves parent"],
+        3704: ["Escape returns focus"], 1424: ["Escape preserves parent"], 3721: ["Listbox keyboard reopen"],
         3798: expected.map(code => code.split("/")[1] + " caret").sort(),
       };
       assert.deepEqual(fixed, expectedActions[id] ?? [], label + " keyboard checks");

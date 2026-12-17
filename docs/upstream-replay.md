@@ -16,7 +16,7 @@ For additional engines, run `bunx playwright-core install firefox webkit` and pa
 
 The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection or caret position. kiku then checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Errors or missing checks fail the run.
 
-The runner also serves the two builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. In Chromium the six repairs cover seven actions because Home and End are checked separately. The four application-specific examples must have no verified repairs.
+The runner also serves the two builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. In Chromium the seven repairs cover eight actions because Home and End are checked separately. The three application-specific examples must have no verified repairs.
 
 The following results were observed on macOS in Chromium with Playwright Core 1.65.2. The upstream links identify the fixes. These are independent examples built from the published packages. Selecting ten cases from one library cannot establish a general detection or false-positive rate.
 
@@ -29,11 +29,11 @@ The following results were observed on macOS in Chromium with Playwright Core 1.
 | [1424](https://github.com/tailwindlabs/headlessui/pull/1424) | 1.6.1 → 1.6.2 | A child consumes Escape and its parent stays open | Verified repair |
 | [3389](https://github.com/tailwindlabs/headlessui/pull/3389) | 2.2.7 → 2.2.8 | Shift+Tab wraps to a disclosure summary inside a modal | Verified repair |
 | [2145](https://github.com/tailwindlabs/headlessui/pull/2145) | 1.7.7 → 1.7.8 | After reversing tabs, the controlled index matches the active label | Direct replay only |
-| [3721](https://github.com/tailwindlabs/headlessui/pull/3721) | 2.2.2 → 2.2.3 | First and last options are selected for navigation after late registration | Direct replay only |
+| [3721](https://github.com/tailwindlabs/headlessui/pull/3721) | 2.2.2 → 2.2.3 | First and last options are selected for navigation after late registration | Verified repair |
 | [3766](https://github.com/tailwindlabs/headlessui/pull/3766) | 2.2.6 → 2.2.7 | Clicking a retained menu item invokes its handler once | Direct replay only |
 | [3768](https://github.com/tailwindlabs/headlessui/pull/3768) | 2.2.6 → 2.2.7 | A programmatic button click opens a menu | Direct replay only |
 
-Chromium reproduced all ten differences and verified six repairs automatically. On macOS, WebKit reproduced nine and Firefox eight. Each verified five automatically. Neither showed a caret difference on plain Home and End. Firefox invoked the item once in both versions. The denominator includes non-reproductions. A fixture can observe application-specific state such as a callback count that a general browser check cannot infer.
+Chromium reproduced all ten differences and verified seven repairs automatically. On macOS, WebKit reproduced nine and Firefox eight. Each verified six automatically. Neither showed a caret difference on plain Home and End. Firefox invoked the item once in both versions. The denominator includes non-reproductions. A fixture can observe application-specific state such as a callback count that a general browser check cannot infer.
 
 The earlier seven examples used a different setup. For example, the nested menu now consumes Escape and the trigger tracks the ID the dialog actually rendered. Reversing the tabs exposes a controlled index mismatch, and deferring option registration exposes the listbox race. Run both kiku versions against the same fixtures for comparisons.
 
