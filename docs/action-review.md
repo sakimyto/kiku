@@ -3,7 +3,7 @@
 Run kiku 0.1.11 or later against a disposable local app without real accounts or sensitive data. Start with a route where you can confirm the failure yourself.
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.13 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.14 playwright-core@1.65.2
 npx playwright-core install chromium
 ```
 

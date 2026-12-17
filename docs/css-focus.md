@@ -7,7 +7,7 @@ A shopping cart shows a toolbar only after a control receives focus. The initial
 Save [css-focus.mjs](../examples/css-focus.mjs) in an empty directory. Read the file before running it. Use Node.js 20 or later.
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.13 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.14 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
