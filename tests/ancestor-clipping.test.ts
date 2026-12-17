@@ -250,6 +250,10 @@ for (const browser of browsers) {
     headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
     panelStyle: absoluteMenu + " clip-path: inset(152px 0 17px);",
   }), browser === "webkit" ? ["ANCESTOR_CLIPPING"] : [], "#hdr");
+  checkPanel("exact 2px clip-margin loss on a clip-path menu stays within the 2px tolerance", menuPage({
+    headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+    panelStyle: absoluteMenu + " clip-path: inset(152px 0 16px);",
+  }), browser === "webkit" ? ["ANCESTOR_CLIPPING"] : [], "#hdr");
   test(`${browser}: scaled ancestor still detects clipping of a clip-path menu with true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; width: 260px; height: 198px; overflow: hidden; transform: scale(0.5); transform-origin: top left;",
@@ -508,7 +512,21 @@ for (const browser of browsers) {
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
     );
-  }, 25_000);
+    const transformedOuterHtml = menuPage({
+      outerStyle: "position: relative; height: 170px; overflow: clip;",
+      headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 220px; transform: translate(0, 0);",
+      panelStyle: "position: absolute; top: 178px; left: 8px; " + menuSize,
+    });
+    await withServer(
+      () => new Response(transformedOuterHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "firefox" ? "#outer" : "#hdr");
+      },
+    );
+  }, 30_000);
   test(`${browser}: scrolled overflow:hidden ancestor keeps detecting clipping and preserves exact style attribute`, async () => {
     const styleVal = "position:relative;height:100px;overflow:hidden";
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scrolled Clipping</title>
@@ -644,10 +662,32 @@ for (const browser of browsers) {
       expect(afterProbe.scrollAfter).toBe(afterProbe.scrollBefore);
       expect(afterProbe.c1).toEqual(["ANCESTOR_CLIPPING"]);
       expect(afterProbe.c2).toEqual(["ANCESTOR_CLIPPING"]);
+
+      const opacityStyleVal = styleVal + ";transition:opacity 10s;opacity:1";
+      const opacityScrollHtml = clipHtml.replace(styleVal, opacityStyleVal);
+      const opPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
+      await opPage.setContent(opacityScrollHtml);
+      await opPage.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await opPage.click("#open");
+      const opacityRes = await opPage.evaluate(() => {
+        const hdr = document.getElementById("hdr")!;
+        void getComputedStyle(hdr).opacity;
+        hdr.style.opacity = "0.6";
+        void getComputedStyle(hdr).opacity;
+        const animsBefore = hdr.getAnimations().length;
+        const r = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        const animsAfter = hdr.getAnimations().length;
+        const opAfter = parseFloat(getComputedStyle(hdr).opacity);
+        return { animsBefore, animsAfter, opAfter, codes: r.findings.map((f: { code: string }) => f.code) };
+      });
+      expect(opacityRes.animsBefore).toBe(1);
+      expect(opacityRes.animsAfter).toBe(1);
+      expect(opacityRes.opAfter).toBeGreaterThan(0.8);
+      expect(opacityRes.codes).toEqual(["ANCESTOR_CLIPPING"]);
     } finally {
       await transInstance.close();
     }
-  }, 40_000);
+  }, 45_000);
   test(`${browser}: overflow-clip-margin reduces measured clippedByPx to true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; height: 64px;",

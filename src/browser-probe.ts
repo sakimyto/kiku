@@ -8976,11 +8976,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const panelHasClipPath = (getComputedStyle(panel).clipPath || "none").trim() !== "none";
       const withAncestorsUnclipped = (targets, fn) => {
         const saved = [];
+        const disableTransformTransition = (el, cs) => {
+          const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
+          const affectsTransform = props.some((p) => p === "all" || p === "transform");
+          if (!affectsTransform) return false;
+          const activeOther = [];
+          try {
+            for (const anim of el.getAnimations()) {
+              const tp = anim.transitionProperty;
+              if (tp && tp !== "transform" && !activeOther.includes(tp)) activeOther.push(tp);
+            }
+          } catch {}
+          const keep = props.filter((p) => p !== "all" && p !== "transform");
+          for (const tp of activeOther) {
+            if (!keep.includes(tp)) keep.push(tp);
+          }
+          el.style.setProperty("transition-property", keep.length > 0 ? keep.join(", ") : "none", "important");
+          return true;
+        };
         try {
           for (const { el, cs } of targets) {
             if (!(el instanceof HTMLElement)) continue;
             const entry = {
               el,
+              cs,
               prevStyleAttr: el.getAttribute("style"),
               prevTransformVal: el.style.getPropertyValue("transform"),
               prevTransformPrio: el.style.getPropertyPriority("transform"),
@@ -8997,7 +9016,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               // keeps descendants at their exact pre-unclip viewport coordinates under any ancestor scale/rotation.
               if (entry.prevScrollLeft || entry.prevScrollTop) {
                 entry.shifted = true;
-                el.style.setProperty("transition", "none", "important");
+                disableTransformTransition(el, cs);
                 const shift = "translate(" + (-entry.prevScrollLeft) + "px, " + (-entry.prevScrollTop) + "px)";
                 const nextTransform = entry.origTransform ? entry.origTransform + " " + shift : shift;
                 el.style.setProperty("transform", nextTransform, "important");
@@ -9020,11 +9039,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return fn();
         } finally {
           for (let i = saved.length - 1; i >= 0; i--) {
-            const { el, prevStyleAttr, prevTransformVal, prevTransformPrio, prevScrollLeft, prevScrollTop, shifted } = saved[i];
+            const { el, cs, prevStyleAttr, prevTransformVal, prevTransformPrio, prevScrollLeft, prevScrollTop, shifted } = saved[i];
             if (shifted) {
-              // Restore transform while transition is still disabled and flush computed style so restoring
-              // the raw style attribute cannot trigger a reverse CSS transition animation.
-              el.style.setProperty("transition", "none", "important");
+              // Restore transform while only transform transitions are disabled and flush computed style
+              // so restoring the raw style attribute preserves unrelated active transitions without reverse animation.
+              disableTransformTransition(el, cs);
               if (prevTransformVal) el.style.setProperty("transform", prevTransformVal, prevTransformPrio);
               else el.style.removeProperty("transform");
               void getComputedStyle(el).transform;
@@ -9091,6 +9110,20 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 Math.abs(scaleY - 1) < 0.01 &&
                 (cst.transform === "none" || !cst.transform) &&
                 (cst.scale === "none" || !cst.scale);
+              const collectOuterClippers = () => {
+                const list = [{ el: cur, cs: cst }];
+                if (inTopLayer(cur)) return list;
+                let a = composedParentOf(cur);
+                while (a && a !== document.body && a !== document.documentElement) {
+                  const acs = getComputedStyle(a);
+                  if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
+                    list.push({ el: a, cs: acs });
+                  }
+                  if (inTopLayer(a)) break;
+                  a = composedParentOf(a);
+                }
+                return list;
+              };
               let measuredClip = 0;
               if (panelHasClipPath) {
                 // When the panel itself carries a clip-path (any shape, reference box, or scale),
@@ -9098,20 +9131,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 const rawClipY = clipsY && (panelRect.bottom - padBottom > 2 || padTop - panelRect.top > 2);
                 const rawClipX = clipsX && (panelRect.right - padRight > 2 || padLeft - panelRect.left > 2);
                 if (rawClipY || rawClipX) {
-                  const collectOuterClippers = () => {
-                    const list = [{ el: cur, cs: cst }];
-                    if (inTopLayer(cur)) return list;
-                    let a = composedParentOf(cur);
-                    while (a && a !== document.body && a !== document.documentElement) {
-                      const acs = getComputedStyle(a);
-                      if (hasPaintContain(acs) || acs.overflowX !== "visible" || acs.overflowY !== "visible") {
-                        list.push({ el: a, cs: acs });
-                      }
-                      if (inTopLayer(a)) break;
-                      a = composedParentOf(a);
-                    }
-                    return list;
-                  };
                   const measureAxisWithClipPath = (isY, positiveDir, padEdge, ocmEdge, panelEnd, panelStart, farInView, nearLimit, crossLo, crossHi) => {
                     const rawOver = positiveDir ? panelEnd - padEdge : padEdge - panelEnd;
                     if (rawOver <= 2) return 0;
@@ -9274,7 +9293,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
                         if (loss > maxLoss) maxLoss = loss;
                       }
-                      return maxLoss > 2 ? maxLoss : 0;
+                      return Math.round(maxLoss) > 2 ? maxLoss : 0;
                     };
                     let loss = evalLoss(scanUnclipped([{ el: cur, cs: cst }]), null);
                     if (loss === 0) {
@@ -9335,11 +9354,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       if (inside >= 0 && inside < viewLimit && !panelAt(...pt(inside))) return 0;
                     }
                     if (panelAt(...pt(farInView))) return 0;
+                    // For a transformed ancestor declaring overflow-clip-margin, engines differ on whether
+                    // the clip-margin stays active (e.g. Firefox honors it while Chromium drops it). If outer
+                    // clippers exist, check whether lifting only outer clippers reveals nearOut/farInView.
+                    if (!untransformed && Math.abs(ocmEdge - padEdge) > 2) {
+                      const outerOnly = collectOuterClippers().slice(1);
+                      if (outerOnly.length > 0) {
+                        const revealedByOuter = withAncestorsUnclipped(outerOnly, () => {
+                          const afterRect = panel.getBoundingClientRect();
+                          const dx = afterRect.left - panelRect.left;
+                          const dy = afterRect.top - panelRect.top;
+                          const [nx, ny] = pt(nearOut);
+                          const [fx, fy] = pt(farInView);
+                          return panelAt(nx + dx, ny + dy) || panelAt(fx + dx, fy + dy);
+                        });
+                        if (revealedByOuter) return 0;
+                      }
+                    }
                     edge = checkEdge;
                   }
                   const rawEffOver = positiveDir ? panelEnd - edge : edge - panelEnd;
                   const effOver = Math.min(rawEffOver, Math.abs(panelEnd - panelStart));
-                  return effOver > 2 ? effOver : 0;
+                  return Math.round(effOver) > 2 ? effOver : 0;
                 };
                 if (clipsY) {
                   measuredClip = Math.max(
