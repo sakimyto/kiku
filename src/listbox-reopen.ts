@@ -114,10 +114,13 @@ async function readState(page: Page, opener: string, panel: string) {
   return await page.evaluate(stateInPage, { opener, panel }) as ListboxState;
 }
 
+const observationMs = 260;
+const followUpMs = 250;
+
 async function settleOpenState(page: Page, opener: string, panel: string, remaining: () => number) {
   await frames(page, 2);
   const started = performance.now();
-  const maxWaitMs = Math.min(260, Math.max(120, Math.floor(remaining() - 250)));
+  const maxWaitMs = Math.min(observationMs, remaining() - followUpMs);
   let state = await readState(page, opener, panel);
   while (performance.now() - started < maxWaitMs) {
     if (state.open && state.optionCount > 0 && state.active) break;
@@ -125,7 +128,7 @@ async function settleOpenState(page: Page, opener: string, panel: string, remain
     state = await readState(page, opener, panel);
     if (performance.now() - started >= maxWaitMs) break;
   }
-  return { state, settleMs: Math.round(performance.now() - started) };
+  return { state, fullWindow: maxWaitMs === observationMs, settleMs: Math.round(performance.now() - started) };
 }
 
 async function closeListbox(page: Page, opener: string, panel: string) {
@@ -144,6 +147,9 @@ async function closeListbox(page: Page, opener: string, panel: string) {
 async function probeDirection(page: Page, opener: string, panel: string, key: Direction, remaining: () => number) {
   await page.keyboard.press(key);
   const opened = await settleOpenState(page, opener, panel, remaining);
+  if (!opened.fullWindow) {
+    return { outcome: "inconclusive" as const, restored: opened.state.open && await closeListbox(page, opener, panel) };
+  }
   if (!opened.state.open) {
     return {
       outcome: "not-opened" as const,
@@ -199,7 +205,7 @@ export async function probeListboxKeyboardOpen(
   if (!ready) return { status: "inconclusive" };
   let sawClean = false;
   for (const key of ["ArrowUp", "ArrowDown"] as const) {
-    if (remaining() < 260) return { status: "inconclusive" };
+    if (remaining() < observationMs + followUpMs) return { status: "inconclusive" };
     const result = await probeDirection(page, opener, panel, key, remaining);
     if (result.outcome === "broken") return { ...result, status: "broken" };
     if (result.outcome === "not-opened") {

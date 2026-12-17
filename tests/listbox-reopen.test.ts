@@ -202,10 +202,17 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       await page.setContent(listboxFixture("delayed-180ms"));
       await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
       await page.focus("#start");
-      const result = await probeListboxKeyboardOpen(page, "#start", "#panel", () => 350);
-      expect(result.status).toBe("inconclusive");
-      expect(await page.getAttribute("#start", "aria-expanded")).toBe("false");
-      expect(await page.evaluate(() => document.activeElement?.id)).toBe("start");
+      for (const initialBudget of [350, 550]) {
+        let budget = initialBudget;
+        const result = await probeListboxKeyboardOpen(page, "#start", "#panel", () => {
+          const remaining = budget;
+          budget = 350;
+          return remaining;
+        });
+        expect(result.status).toBe("inconclusive");
+        expect(await page.getAttribute("#start", "aria-expanded")).toBe("false");
+        expect(await page.evaluate(() => document.activeElement?.id)).toBe("start");
+      }
     } finally {
       await instance.close();
     }
