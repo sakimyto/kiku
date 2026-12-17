@@ -246,6 +246,10 @@ for (const browser of browsers) {
     popoverStyle: "position:fixed; inset:48px auto auto 8px; width:260px; height:222px; overflow:visible; contain:paint; margin:0; padding:0; border:0",
     panelStyle: absoluteMenu + " clip-path:inset(0 0 6px);",
   }), []);
+  checkPanel("1px clip-margin loss on a clip-path menu stays below the 2px threshold", menuPage({
+    headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+    panelStyle: absoluteMenu + " clip-path: inset(152px 0 17px);",
+  }), browser === "webkit" ? ["ANCESTOR_CLIPPING"] : [], "#hdr");
   test(`${browser}: scaled ancestor still detects clipping of a clip-path menu with true painted loss`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; width: 260px; height: 198px; overflow: hidden; transform: scale(0.5); transform-origin: top left;",
@@ -475,7 +479,36 @@ for (const browser of browsers) {
         expect(Math.abs(Number(v.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
     );
-  }, 15_000);
+    const panelBelowInnerHtml = menuPage({
+      outerStyle: "position: relative; height: 170px; overflow: clip;",
+      headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+      panelStyle: "position: absolute; top: 178px; left: 8px; " + menuSize,
+    });
+    await withServer(
+      () => new Response(panelBelowInnerHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "webkit" ? "#hdr" : "#outer");
+      },
+    );
+    const singleBelowInnerHtml = menuPage({
+      headerStyle: "position: relative; height: 160px; overflow: clip; overflow-clip-margin: 50px;",
+      panelStyle: "position: absolute; top: 178px; left: 8px; " + menuSize,
+    });
+    await withServer(
+      () => new Response(singleBelowInnerHtml, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
+        expect(report.violations[0]?.measured.ancestorSelector).toBe("#hdr");
+        const expectedPx = browser === "webkit" ? 180 : 148;
+        expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
+      },
+    );
+  }, 25_000);
   test(`${browser}: scrolled overflow:hidden ancestor keeps detecting clipping and preserves exact style attribute`, async () => {
     const styleVal = "position:relative;height:100px;overflow:hidden";
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scrolled Clipping</title>

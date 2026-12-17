@@ -9204,9 +9204,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                         const hasNearInside =
                           (positiveDir ? nearInside >= scanStart && nearInside < afterEnd : nearInside <= scanStart && nearInside > afterEnd) &&
                           panelAt(...pt(cross, nearInside));
+                        const hasAfterStart =
+                          (positiveDir ? afterStart < afterEnd : afterStart > afterEnd) &&
+                          panelAt(...pt(cross, afterStart));
                         let beforeEnd = null;
-                        if (hasNearInside) {
-                          let lo = nearInside;
+                        if (hasAfterStart || hasNearInside) {
+                          let lo = hasAfterStart && hasNearInside
+                            ? (positiveDir ? Math.max(afterStart, nearInside) : Math.min(afterStart, nearInside))
+                            : (hasAfterStart ? afterStart : nearInside);
                           let hi = afterEnd;
                           for (let k = 0; k < 8; k++) {
                             const mid = (lo + hi) / 2;
@@ -9214,11 +9219,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             else hi = mid;
                           }
                           beforeEnd = lo;
-                        } else if (positiveDir ? scanStart < afterEnd : scanStart > afterEnd) {
-                          const probeSteps = 8;
+                        } else if (positiveDir ? afterStart < afterEnd : afterStart > afterEnd) {
+                          const probeSteps = Math.min(20, Math.max(8, Math.ceil(Math.abs(afterEnd - afterStart) / 8)));
                           let found = null;
-                          for (let s = 0; s < probeSteps; s++) {
-                            const v = scanStart + ((afterEnd - scanStart) * s) / probeSteps;
+                          for (let s = 1; s < probeSteps; s++) {
+                            const v = afterStart + ((afterEnd - afterStart) * s) / probeSteps;
                             if (panelAt(...pt(cross, v))) { found = v; break; }
                           }
                           if (found !== null) {
@@ -9306,8 +9311,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   if (!hasOverflowInView) return 0;
                   const step = positiveDir ? 1 : -1;
                   const nearOut = positiveDir
-                    ? Math.min(farInView, padEdge + 1)
-                    : Math.max(farInView, padEdge - 1);
+                    ? Math.min(farInView, Math.max(panelStart + 1, padEdge + 1))
+                    : Math.max(farInView, Math.min(panelStart - 1, padEdge - 1));
                   let edge = padEdge;
                   if (panelAt(...pt(nearOut))) {
                     if (panelAt(...pt(farInView))) return 0;
@@ -9323,14 +9328,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       return 0;
                     }
                   } else {
-                    const spansEdge = positiveDir ? panelStart + 1 < padEdge : panelStart - 1 > padEdge;
+                    const checkEdge = untransformed ? ocmEdge : padEdge;
+                    const spansEdge = positiveDir ? panelStart + 1 < checkEdge : panelStart - 1 > checkEdge;
                     if (spansEdge) {
-                      const inside = padEdge - step;
+                      const inside = checkEdge - step;
                       if (inside >= 0 && inside < viewLimit && !panelAt(...pt(inside))) return 0;
                     }
                     if (panelAt(...pt(farInView))) return 0;
+                    edge = checkEdge;
                   }
-                  const effOver = positiveDir ? panelEnd - edge : edge - panelEnd;
+                  const rawEffOver = positiveDir ? panelEnd - edge : edge - panelEnd;
+                  const effOver = Math.min(rawEffOver, Math.abs(panelEnd - panelStart));
                   return effOver > 2 ? effOver : 0;
                 };
                 if (clipsY) {
