@@ -9089,6 +9089,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       complexCandidates: innerScan.complexCandidates,
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
+      panelRole: panel.getAttribute("role"),
       controlledModal,
       virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
         trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
@@ -9126,30 +9127,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function getMenuHighlightState(triggerSelector, adapter, kind) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { panelFound: false, itemCount: 0, sig: "" };
+    if (!trigger) return { panelFound: false, itemCount: 0, sig: "", activeItem: false };
     const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
-    if (!panel) return { panelFound: false, itemCount: 0, sig: "" };
+    if (!panel) return { panelFound: false, itemCount: 0, sig: "", activeItem: false };
     const rawItems = panel.querySelectorAll('[role="menuitem"], [role="option"], [data-slot="item"]');
     const itemsList = Array.from(rawItems).filter((node) => !node.hidden && isVisible(node));
-    const highlighted =
-      panel.querySelector('[data-highlighted]') ||
-      panel.querySelector('[data-active]') ||
-      panel.querySelector('[aria-selected="true"]');
+    const hasActiveMarker = (item) =>
+      item.getAttribute("aria-selected") === "true" ||
+      (item.hasAttribute("aria-current") && item.getAttribute("aria-current") !== "false") ||
+      ["data-active", "data-focus", "data-highlighted", "data-selected"].some((name) =>
+        item.hasAttribute(name) && item.getAttribute(name) !== "false"
+      );
+    const highlightedItems = itemsList.filter(hasActiveMarker);
     const activeEl = resolveDeepActiveElement() || document.activeElement;
     const activeIdx = activeEl ? itemsList.indexOf(activeEl) : -1;
-    const hiIdx = highlighted ? itemsList.indexOf(highlighted) : -1;
     const activeDesc =
       trigger.getAttribute("aria-activedescendant") ||
       panel.getAttribute("aria-activedescendant") ||
       (activeEl ? activeEl.getAttribute("aria-activedescendant") : "") ||
       "";
+    const activeItem = itemsList.some((item) =>
+      item === activeEl ||
+      (activeDesc !== "" && item.id === activeDesc) ||
+      hasActiveMarker(item)
+    );
     const sig =
       (activeEl ? buildSelector(activeEl) + "#" + activeIdx : "") +
       "|" +
-      (highlighted ? buildSelector(highlighted) + "#" + hiIdx : "") +
+      highlightedItems.map((item) => buildSelector(item) + "#" + itemsList.indexOf(item)).join(",") +
       "|" +
       activeDesc;
-    return { panelFound: true, itemCount: itemsList.length, sig };
+    return { panelFound: true, itemCount: itemsList.length, sig, activeItem };
   }
 
   const tabGroups = new WeakMap();

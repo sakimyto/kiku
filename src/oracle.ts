@@ -8,6 +8,7 @@ import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
+import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
@@ -740,6 +741,14 @@ function buildFixHints(
           `Move focus to the next enabled tab on ${measured.key}. In automatic mode, update aria-selected too.`,
         ] };
       }
+      if (measured?.role === "listbox" && measured?.witnessKey) {
+        return {
+          cause,
+          suggestedActions: [
+            "When ArrowUp or ArrowDown opens a collapsed listbox, activate the selected option or the first/last option immediately instead of waiting for a second arrow key",
+          ],
+        };
+      }
       if (measured?.role === "combobox") {
         return {
           cause,
@@ -789,7 +798,10 @@ function aggregateMultiRouteDelta(
 }
 
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
-  if (code === "KEYBOARD_NAV_BROKEN" && (measured.key === "Tab" || measured.key === "Home" || measured.key === "End")) {
+  if (code === "KEYBOARD_NAV_BROKEN" && (
+    measured.key === "Tab" || measured.key === "Home" || measured.key === "End" ||
+    (measured.witnessKey && (measured.key === "ArrowUp" || measured.key === "ArrowDown"))
+  )) {
     return code + ":" + measured.key;
   }
   return code === "AI_SLOP_PATTERN" && typeof measured["pattern"] === "string"
@@ -3501,6 +3513,7 @@ export class KikuOracleEngine {
               return { wasOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind) };
             }, target);
             if (focusedTrigger) {
+              let enterClickSeen = false;
               try {
                 await page.keyboard.press("Enter");
                 if (await onWidgetDocument()) {
@@ -3538,20 +3551,52 @@ export class KikuOracleEngine {
                   }
                 }
               } finally {
-                await page
+                enterClickSeen = await page
                   .evaluate(() => {
                     const win = window as unknown as {
+                      __kikuEnterClickSeen?: boolean;
                       __kikuEnterClickTarget?: HTMLElement;
                       __kikuEnterClickHandler?: () => void;
                     };
+                    const seen = Boolean(win.__kikuEnterClickSeen);
                     if (win.__kikuEnterClickTarget && win.__kikuEnterClickHandler) {
                       win.__kikuEnterClickTarget.removeEventListener("click", win.__kikuEnterClickHandler, { capture: true });
                     }
                     delete win.__kikuEnterClickTarget;
                     delete win.__kikuEnterClickHandler;
+                    return seen;
                   })
-                  .catch(() => {});
+                  .catch(() => false);
               }
+              const opened = await page.evaluate(async ({ sel, adapter, kind }) => {
+                const deadline = performance.now() + 120;
+                while (performance.now() < deadline) {
+                  if (window.__kikuProbe.isStillOpen(sel, adapter, kind)) return true;
+                  await new Promise(resolve => setTimeout(resolve, 10));
+                }
+                return window.__kikuProbe.isStillOpen(sel, adapter, kind);
+              }, target).catch(() => false);
+              if (opened || enterClickSeen) return;
+              const listboxTrigger = await page.evaluate((sel) =>
+                window.__kikuProbe.queryComposed(sel)?.getAttribute("aria-haspopup") === "listbox",
+              w.triggerSelector).catch(() => false);
+              if (!listboxTrigger) return;
+              const canUseSpace = await page.evaluate((sel) => {
+                const el = window.__kikuProbe.queryComposed(sel);
+                if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
+                el.focus();
+                return window.__kikuProbe.isDeepActive(sel);
+              }, w.triggerSelector).catch(() => false);
+              if (!canUseSpace || remaining() <= 20) return;
+              await page.keyboard.press("Space");
+              await page.evaluate(async ({ sel, adapter, kind }) => {
+                const deadline = performance.now() + 160;
+                while (performance.now() < deadline) {
+                  if (window.__kikuProbe.isStillOpen(sel, adapter, kind)) return true;
+                  await new Promise(resolve => setTimeout(resolve, 10));
+                }
+                return window.__kikuProbe.isStillOpen(sel, adapter, kind);
+              }, target).catch(() => false);
               return;
             }
           }
@@ -4045,7 +4090,7 @@ export class KikuOracleEngine {
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
-            action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent",
+            action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
           ) => {
             // Keep the existing dialog keys compatible with saved snapshots.
@@ -4059,6 +4104,7 @@ export class KikuOracleEngine {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
                 "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
                 return: "Escape returns focus", parent: "Escape preserves parent",
+                "listbox-reopen": "Listbox keyboard reopen",
               };
               describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
                 JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, panelRole]));
@@ -4084,15 +4130,16 @@ export class KikuOracleEngine {
               ({ sel, adapter, kind }) =>
                 window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
               { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-            )) as { panelFound: boolean; itemCount: number; sig: string };
-            if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2) {
+            )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
+            if (beforeHighlight.panelFound && beforeHighlight.itemCount >= 2 &&
+                (inspection.panelRole !== "listbox" || beforeHighlight.activeItem)) {
               await page.keyboard.press("ArrowDown");
               await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
               let afterHighlight = (await page.evaluate(
                 ({ sel, adapter, kind }) =>
                   window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-              )) as { panelFound: boolean; itemCount: number; sig: string };
+              )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
               // A valid non-wrapping combobox/menu opened on its last item will not advance on ArrowDown;
               // verify ArrowUp before reporting keyboard navigation as broken (0% FP).
               if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
@@ -4104,7 +4151,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string };
+                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
               }
               if (beforeHighlight.sig === afterHighlight.sig) {
                 await page.keyboard.press("ArrowUp");
@@ -4113,7 +4160,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string };
+                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
               }
               if (beforeHighlight.sig === afterHighlight.sig && activeBrowser === "webkit" && remaining() > 50) {
                 await page.evaluate(
@@ -4124,7 +4171,7 @@ export class KikuOracleEngine {
                   ({ sel, adapter, kind }) =>
                     window.__kikuProbe.getMenuHighlightState(sel, adapter, kind),
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
-                )) as { panelFound: boolean; itemCount: number; sig: string };
+                )) as { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
               }
               notePanelCheck("arrows", beforeHighlight.sig === afterHighlight.sig);
               if (beforeHighlight.sig === afterHighlight.sig) {
@@ -4446,6 +4493,37 @@ export class KikuOracleEngine {
                 }
                 if (tab !== "exited" && await page.evaluate(ps => window.__kikuProbe.isFocusInside(ps), inspection.panelSelector)) {
                   await page.keyboard.press("Escape");
+                }
+              }
+              if (
+                isPrimary && depth === 1 && w.kind === "menu" && inspection.panelRole === "listbox" && inspection.panelSelector &&
+                focus.status === "restored" && remaining() > 550 && await beforeAction("cleanup")
+              ) {
+                const reopen = await probeListboxKeyboardOpen(page, w.triggerSelector, inspection.panelSelector, remaining);
+                if (!(await onWidgetDocument())) return;
+                if (reopen.status !== "inconclusive") notePanelCheck("listbox-reopen", reopen.status === "broken");
+                if (reopen.status === "broken") {
+                  const finding: RawFinding = {
+                    code: "KEYBOARD_NAV_BROKEN",
+                    severity: "error",
+                    target: {
+                      selector: reopen.panelSelector,
+                      role: "listbox",
+                      textPreview: w.textPreview,
+                      sourceHint: w.sourceHint,
+                      classes: [],
+                    },
+                    measured: {
+                      key: reopen.key,
+                      witnessKey: reopen.witnessKey,
+                      optionCount: reopen.optionCount,
+                      settleMs: reopen.settleMs,
+                      role: "listbox",
+                    },
+                    cause: `${reopen.key} opened the listbox without an active option; ${reopen.witnessKey} activated an option only after the listbox was already open`,
+                  };
+                  record(finding, vp.label, [...statePath, "Escape", reopen.key, reopen.witnessKey]);
+                  await captureEvidence(finding);
                 }
               }
               if (focus.status === "not-restored") {
@@ -6165,6 +6243,7 @@ declare global {
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
+        panelRole?: string | null;
         controlledModal?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
@@ -6186,7 +6265,7 @@ declare global {
         triggerSelector: string,
         adapter: string,
         kind: string
-      ) => { panelFound: boolean; itemCount: number; sig: string };
+      ) => { panelFound: boolean; itemCount: number; sig: string; activeItem: boolean };
       getTabSelectionState: (triggerSelector: string) => {
         group: number;
         tabCount: number;
