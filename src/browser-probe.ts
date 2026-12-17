@@ -10202,23 +10202,35 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   rect: r,
                 };
               };
-              const collectChainClippers = () => {
-                const list = [{ el: cur, cs: cst }, ...visitedClippers];
+              const collectChainClippers = (axis = "both", bounds = panelRect) => {
+                const mayClipOnAxis = (el, acs) => {
+                  const aPaint = hasPaintContain(acs);
+                  const aClipsX = aPaint || acs.overflowX !== "visible";
+                  const aClipsY = aPaint || acs.overflowY !== "visible";
+                  if (!aClipsX && !aClipsY) return false;
+                  if (hasNonAxisTransform(el)) return true;
+                  const ap = getClipPadBox(el, acs);
+                  const clipsYEdge = aClipsY && (ap.bottom < bounds.bottom - 2 || ap.top > bounds.top + 2);
+                  const clipsXEdge = aClipsX && (ap.right < bounds.right - 2 || ap.left > bounds.left + 2);
+                  if (axis === "y") {
+                    const totallyHidesX = aClipsX && (ap.right <= bounds.left + 2 || ap.left >= bounds.right - 2);
+                    return clipsYEdge || totallyHidesX;
+                  }
+                  if (axis === "x") {
+                    const totallyHidesY = aClipsY && (ap.bottom <= bounds.top + 2 || ap.top >= bounds.bottom - 2);
+                    return clipsXEdge || totallyHidesY;
+                  }
+                  return clipsYEdge || clipsXEdge;
+                };
+                const list = [{ el: cur, cs: cst }];
+                for (const vc of visitedClippers) {
+                  if (mayClipOnAxis(vc.el, vc.cs)) list.push(vc);
+                }
                 if (inTopLayer(cur)) return list;
                 let a = composedParentOf(cur);
                 while (a && a !== document.body && a !== document.documentElement) {
                   const acs = getComputedStyle(a);
-                  const aPaint = hasPaintContain(acs);
-                  const aClipsX = aPaint || acs.overflowX !== "visible";
-                  const aClipsY = aPaint || acs.overflowY !== "visible";
-                  if (aClipsX || aClipsY) {
-                    const ap = getClipPadBox(a, acs);
-                    const mayClipPanel =
-                      hasNonAxisTransform(a) ||
-                      (aClipsY && (ap.bottom < panelRect.bottom - 2 || ap.top > panelRect.top + 2)) ||
-                      (aClipsX && (ap.right < panelRect.right - 2 || ap.left > panelRect.left + 2));
-                    if (mayClipPanel) list.push({ el: a, cs: acs });
-                  }
+                  if (mayClipOnAxis(a, acs)) list.push({ el: a, cs: acs });
                   if (inTopLayer(a)) break;
                   a = composedParentOf(a);
                 }
@@ -10447,7 +10459,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       loss = Math.max(loss, evalRotatedLoss(scanRotatedUnclipped([{ el: cur, cs: cst }], true), null));
                     }
                     if (loss === 0) {
-                      const allTargets = collectChainClippers();
+                      const allTargets = collectChainClippers("both", panelRect);
                       if (allTargets.length > 1) {
                         loss = evalRotatedLoss(scanRotatedUnclipped(allTargets, false), allTargets.slice(1));
                         if (loss < rawOverPx - 2 && crossSpanPx > 2) {
@@ -10740,9 +10752,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                             if (oaClipsMain) {
                               if (hasNonAxisTransform(oa)) return null;
                               const oap = getClipPadBox(oa, oacs);
-                              const oaEdge = isY
+                              let oaEdge = isY
                                 ? (positiveDir ? oap.bottom : oap.top)
                                 : (positiveDir ? oap.right : oap.left);
+                              const oaPaint = hasPaintContain(oacs);
+                              const oaOv = isY ? oacs.overflowY : oacs.overflowX;
+                              if ((oaPaint || oaOv === "clip") && oaOv !== "hidden") {
+                                const oaOcmEdge = isY
+                                  ? (positiveDir ? oap.ocmBottom : oap.ocmTop)
+                                  : (positiveDir ? oap.ocmRight : oap.ocmLeft);
+                                // If overflow-clip-margin expands oa beyond its padding edge, verify empirically
+                                // whether this browser actually paints panel past oaEdge (e.g. Chromium/Firefox
+                                // honor overflow-clip-margin on contain:paint while WebKit clips at padding-box).
+                                if (positiveDir ? oaOcmEdge > oaEdge + 0.5 : oaOcmEdge < oaEdge - 0.5) {
+                                  const probeLimit = positiveDir ? Math.min(padEdge - 1, panelEnd - 1) : Math.max(padEdge + 1, panelEnd + 1);
+                                  const probeVs = positiveDir
+                                    ? [oaEdge + 2, (oaEdge + probeLimit) / 2, probeLimit]
+                                    : [oaEdge - 2, (oaEdge + probeLimit) / 2, probeLimit];
+                                  let paintsPastPad = false;
+                                  for (const pv of probeVs) {
+                                    if (positiveDir ? pv <= oaEdge || pv > probeLimit : pv >= oaEdge || pv < probeLimit) continue;
+                                    for (const cross of sampleSet) {
+                                      if (panelAt(...pt(cross, pv))) {
+                                        paintsPastPad = true;
+                                        break;
+                                      }
+                                    }
+                                    if (paintsPastPad) break;
+                                  }
+                                  if (paintsPastPad) oaEdge = oaOcmEdge;
+                                }
+                              }
                               if (positiveDir ? oaEdge < panelEnd - 0.5 : oaEdge > panelEnd + 0.5) {
                                 return null;
                               }
@@ -11205,7 +11245,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       loss = Math.max(loss, evalLoss(scanUnclipped([{ el: cur, cs: cst }], true), null));
                     }
                     if (loss === 0) {
-                      const allTargets = collectChainClippers();
+                      const effBounds = !curRotated
+                        ? { left: clipMinX, right: clipMaxX, top: clipMinY, bottom: clipMaxY }
+                        : panelRect;
+                      const allTargets = collectChainClippers(scanAxis, effBounds);
                       if (allTargets.length > 1) {
                         loss = evalLoss(scanUnclipped(allTargets, false), allTargets.slice(1));
                         if (loss < rawOver - 2 && span > 2) {

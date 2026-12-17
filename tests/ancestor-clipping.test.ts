@@ -1839,6 +1839,15 @@ for (const browser of browsers) {
           browser === "webkit" ? "#outer" : "#hdr",
           browser === "webkit" ? 20 : 108,
         ],
+        [
+          "outer-contain-paint-clip-margin-150px-inline-important",
+          "position: relative; height: 100px; contain: paint; overflow-clip-margin: 150px;",
+          "position: relative; width: 500px; height: 120px;",
+          ' style="overflow:hidden !important"',
+          "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
+          browser === "webkit" ? "#outer" : "#hdr",
+          browser === "webkit" ? 20 : 108,
+        ],
       ] as const) {
         const outerTightPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await outerTightPage.setContent(`<!doctype html><html><head><style>
@@ -1893,13 +1902,15 @@ for (const browser of browsers) {
 
       // v29 HIGH 2 + v30 HIGH 2: non-clipping outer overflow:hidden (300px, including flush left:0) and #wrap with
       // translate:none !important / transform:none !important must keep zero DOM mutations and zero transition events
-      for (const [label, outerCss, wrapExtraCss, menuLeftPx] of [
-        ["non-clipping-outer-300px", "position: relative; height: 300px; overflow: hidden;", "", 8],
-        ["non-clipping-outer-300px-left-0", "position: relative; height: 300px; overflow: hidden;", "", 0],
-        ["non-clipping-outer-228px-flush-bottom", "position: relative; height: 228px; overflow: hidden;", "", 0],
-        ["non-clipping-outer-229px-near-bottom", "position: relative; height: 229px; overflow: hidden;", "", 0],
-        ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;", 8],
-        ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;", 8],
+      for (const [label, outerCss, wrapExtraCss, menuLeftPx, menuClipCss] of [
+        ["non-clipping-outer-300px", "position: relative; height: 300px; overflow: hidden;", "", 8, "clip-path: inset(0);"],
+        ["non-clipping-outer-300px-left-0", "position: relative; height: 300px; overflow: hidden;", "", 0, "clip-path: inset(0);"],
+        ["non-clipping-outer-228px-flush-bottom", "position: relative; height: 228px; overflow: hidden;", "", 0, "clip-path: inset(0);"],
+        ["non-clipping-outer-229px-near-bottom", "position: relative; height: 229px; overflow: hidden;", "", 0, "clip-path: inset(0);"],
+        ["non-clipping-outer-228px-orthogonal-width-180px", "position: relative; width: 180px; height: 228px; overflow: hidden;", "", 0, "clip-path: inset(0 40px 0 0);"],
+        ["non-clipping-outer-228px-orthogonal-calc", "position: relative; width: 180px; height: 228px; overflow: hidden;", "", 0, "clip-path: inset(0 calc(15% + 10px) 0 0);"],
+        ["wrap-translate-none-important", "position: relative; height: 300px;", "translate: none !important;", 8, "clip-path: inset(0);"],
+        ["wrap-translate-and-transform-none-important", "position: relative; height: 300px;", "translate: none !important; transform: none !important;", 8, "clip-path: inset(0);"],
       ] as const) {
         const multiWrapPage = await transInstance.newPage({ viewport: { width: 800, height: 600 } });
         await multiWrapPage.setContent(`<!doctype html><html><head><style>
@@ -1908,7 +1919,7 @@ for (const browser of browsers) {
           #hdr { position: relative; width: 500px; height: 120px; transition: opacity 1s; }
           #hdr[style*="visible"] { opacity: 0.5; }
           #wrap { position: relative; height: 118px; clip-path: inset(0); ${wrapExtraCss} }
-          #menu { position: absolute; left: ${menuLeftPx}px; top: 48px; width: 200px; height: 180px; clip-path: inset(0); background: #fff; }
+          #menu { position: absolute; left: ${menuLeftPx}px; top: 48px; width: 200px; height: 180px; ${menuClipCss} background: #fff; }
         </style></head><body>
           <div id="outer">
             <header id="hdr" style="overflow:hidden !important">
