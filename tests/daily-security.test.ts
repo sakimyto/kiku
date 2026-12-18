@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { auditStatus, workflowFindings } from "../scripts/audit/daily-security.ts";
+import { auditStatus, mcpRegistryExpectedSteps, workflowFindings } from "../scripts/audit/daily-security.ts";
 
 const workflow = (uses: string, permissions = "contents: read", event = "pull_request") => `
 on: ${event}
@@ -78,106 +78,106 @@ test("public reports and comments cannot trigger workflows even with read-only p
 
 test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id-token scoped", () => {
   const mcpPath = ".github/workflows/publish-mcp-registry.yml";
-  const downloadLine =
-    'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"';
-  const checksumLine = 'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
-  const extractLine = 'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher';
-  const baseRefGuard = [
-    'test "$GITHUB_REF" = "refs/heads/main"',
-    'test "$GITHUB_REF_NAME" = "main"',
-  ].join("\n");
-  const baseValidate = [
-    "set -euo pipefail",
-    'tmp="$(mktemp -d)"',
-    'trap \'rm -rf "$tmp"\' EXIT',
-    downloadLine,
-    checksumLine,
-    extractLine,
-    'test -x "$tmp/mcp-publisher"',
-    '"$tmp/mcp-publisher" validate',
-  ].join("\n");
-  const basePublish = [
-    "set -euo pipefail",
-    'test "$GITHUB_REF" = "refs/heads/main"',
-    'test "$GITHUB_REF_NAME" = "main"',
-    'tmp="$(mktemp -d)"',
-    'trap \'rm -rf "$tmp"\' EXIT',
-    downloadLine,
-    checksumLine,
-    extractLine,
-    'test -x "$tmp/mcp-publisher"',
-    '"$tmp/mcp-publisher" login github-oidc',
-    '"$tmp/mcp-publisher" publish',
-  ].join("\n");
+  const checksumLine =
+    'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
+  const baseRefGuard = mcpRegistryExpectedSteps.refGuard.join("\n");
+  const baseNpmVerify = mcpRegistryExpectedSteps.npmVerify.join("\n");
+  const baseValidate = mcpRegistryExpectedSteps.validatePublisher.join("\n");
+  const basePublish = mcpRegistryExpectedSteps.publishPublisher.join("\n");
+  const baseReadback = mcpRegistryExpectedSteps.readback.join("\n");
+  const defaultSha = "3d76bc8282264915d92b5a6ca4b9936f30ab4198224934252e1ca7938b10cde4";
+  const indentRun = (text: string) => text.split("\n").map(line => `          ${line}`).join("\n");
   const mcpJob = (opts?: {
     guard?: string;
     grants?: string;
     events?: string;
     needs?: string;
+    workflowExtra?: string;
     validateJobExtra?: string;
+    publishJobExtra?: string;
     refGuardRun?: string;
+    npmVerifyRun?: string;
     validateStepExtra?: string;
     publishStepExtra?: string;
     validateRun?: string;
     publishRun?: string;
+    readbackRun?: string;
+    validateEnvExtra?: string;
+    publishSha256?: string;
+    extraPublishStep?: string;
   }) => {
     const guard = opts?.guard ?? "github.ref == 'refs/heads/main'";
     const grants = opts?.grants ?? "contents: read, id-token: write";
     const events = opts?.events ?? "workflow_dispatch";
     const needs = opts?.needs ?? "[validate]";
-    const refGuardRun = opts?.refGuardRun ?? baseRefGuard;
-    const validateRun = opts?.validateRun ?? baseValidate;
-    const publishRun = opts?.publishRun ?? basePublish;
-    const pinnedEnv = `        env:
+    const validateEnv = `        env:
           MCP_PUBLISHER_VERSION: v1.8.36
-          MCP_PUBLISHER_SHA256: 3d76bc8282264915d92b5a6ca4b9936f30ab4198224934252e1ca7938b10cde4`;
+          MCP_PUBLISHER_SHA256: ${defaultSha}${opts?.validateEnvExtra ? `\n          ${opts.validateEnvExtra}` : ""}`;
+    const publishEnv = `        env:
+          MCP_PUBLISHER_VERSION: v1.8.36
+          MCP_PUBLISHER_SHA256: ${opts?.publishSha256 ?? defaultSha}`;
     return `
 on: ${events}
 permissions: { contents: read }
-jobs:
+${opts?.workflowExtra ? `${opts.workflowExtra}\n` : ""}jobs:
   validate:
 ${opts?.validateJobExtra ? `    ${opts.validateJobExtra}\n` : ""}    steps:
       - uses: actions/checkout@${sha}
       - run: |
-${refGuardRun.split("\n").map(line => `          ${line}`).join("\n")}
+${indentRun(opts?.refGuardRun ?? baseRefGuard)}
+      - run: |
+${indentRun(opts?.npmVerifyRun ?? baseNpmVerify)}
       - ${opts?.validateStepExtra ? `${opts.validateStepExtra}\n        ` : ""}run: |
-${validateRun.split("\n").map(line => `          ${line}`).join("\n")}
-${pinnedEnv}
+${indentRun(opts?.validateRun ?? baseValidate)}
+${validateEnv}
   publish-mcp-registry:
     if: ${guard}
     needs: ${needs}
     permissions: { ${grants} }
-    steps:
+${opts?.publishJobExtra ? `    ${opts.publishJobExtra}\n` : ""}    steps:
       - uses: actions/checkout@${sha}
       - ${opts?.publishStepExtra ? `${opts.publishStepExtra}\n        ` : ""}run: |
-${publishRun.split("\n").map(line => `          ${line}`).join("\n")}
-${pinnedEnv}
+${indentRun(opts?.publishRun ?? basePublish)}
+${publishEnv}
+      - run: |
+${indentRun(opts?.readbackRun ?? baseReadback)}${opts?.extraPublishStep ? `\n      - ${opts.extraPublishStep}` : ""}
 `;
   };
+  const err = "job-permissions:publish-mcp-registry";
   expect(workflowFindings(mcpPath, mcpJob())).toEqual([]);
-  expect(workflowFindings(mcpPath, mcpJob({ guard: "always()" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ grants: "contents: write, id-token: write" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ events: "[push, workflow_dispatch]" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ needs: "[]" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "if: false" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: true" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "shell: sh" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateJobExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "if: false" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "shell: sh" }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `# ${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `# ${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', 'exit 0\n"$tmp/mcp-publisher" validate') }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', 'exit 0\n"$tmp/mcp-publisher" publish') }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `${checksumLine} || true`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ refGuardRun: baseRefGuard.replace('test "$GITHUB_REF" = "refs/heads/main"', '# test "$GITHUB_REF" = "refs/heads/main"') }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', '# "$tmp/mcp-publisher" validate') }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', '# "$tmp/mcp-publisher" publish') }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(path, mcpJob())).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ guard: "always()" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ grants: "contents: write, id-token: write" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ events: "[push, workflow_dispatch]" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ needs: "[]" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "if: false" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: true" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: '${{ true }}'" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "shell: sh" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateJobExtra: "continue-on-error: '${{ true }}'" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "if: false" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "continue-on-error: '${{ true }}'" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "shell: sh" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ workflowExtra: "defaults:\n  run:\n    shell: bash -n {0}" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateJobExtra: "defaults:\n      run:\n        shell: bash -n {0}" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishJobExtra: "defaults:\n      run:\n        shell: bash -n {0}" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ workflowExtra: "env:\n  BASH_ENV: /tmp/evil" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishJobExtra: "env:\n      BASH_ENV: /tmp/evil" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateEnvExtra: "BASH_ENV: /tmp/evil" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishSha256: "0".repeat(64) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ npmVerifyRun: `exit 0\n${baseNpmVerify}` }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ readbackRun: `exit 0\n${baseReadback}` }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ extraPublishStep: "run: echo extra" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `# ${checksumLine}`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `# ${checksumLine}`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', 'exit 0\n"$tmp/mcp-publisher" validate') }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', 'exit 0\n"$tmp/mcp-publisher" publish') }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `${checksumLine} || true`) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ refGuardRun: baseRefGuard.replace('test "$GITHUB_REF" = "refs/heads/main"', '# test "$GITHUB_REF" = "refs/heads/main"') }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', '# "$tmp/mcp-publisher" validate') }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', '# "$tmp/mcp-publisher" publish') }))).toContain(err);
+  expect(workflowFindings(path, mcpJob())).toContain(err);
 });
