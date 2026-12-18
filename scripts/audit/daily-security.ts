@@ -19,6 +19,7 @@ export function auditStatus(code: number, output: string): Status {
 }
 
 const releasePath = ".github/workflows/release.yml";
+const mcpRegistryPath = ".github/workflows/publish-mcp-registry.yml";
 const readOnly = (value: unknown) => value === "read-all" ||
   (isRecord(value) && Object.values(value).every(level => level === "read" || level === "none"));
 const pinned = (ref: unknown) => typeof ref === "string" && (
@@ -67,7 +68,14 @@ export function workflowFindings(path: string, contents: string): string[] {
       job.if === "needs.verify.outputs.npm_tag == 'latest'" &&
       exactNeeds(["verify", "publish"]) &&
       isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
-    if (!releasePublish && !githubRelease) findings.add(`job-permissions:${id}`);
+    const mcpRegistryPublish = path === mcpRegistryPath &&
+      events.length === 1 && events[0] === "workflow_dispatch" &&
+      id === "publish-mcp-registry" &&
+      job.if === "github.ref == 'refs/heads/main'" &&
+      exactNeeds(["validate"]) &&
+      isRecord(grants) && Object.keys(grants).length === 2 &&
+      grants.contents === "read" && grants["id-token"] === "write";
+    if (!releasePublish && !githubRelease && !mcpRegistryPublish) findings.add(`job-permissions:${id}`);
   }
   return [...findings];
 }

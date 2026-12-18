@@ -35,6 +35,30 @@ test("the GitHub Action uses a green check-circle in Marketplace", () => {
   });
 });
 
+test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHub OIDC on main only", () => {
+  const raw = read(".github/workflows/publish-mcp-registry.yml");
+  const wf = Bun.YAML.parse(raw) as {
+    on: Record<string, unknown>;
+    permissions: Record<string, string>;
+    jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Array<{ uses?: string; run?: string; env?: Record<string, string> }> }>;
+  };
+  expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
+  expect(wf.permissions).toEqual({ contents: "read" });
+  const publish = wf.jobs["publish-mcp-registry"]!;
+  expect(publish.if).toBe("github.ref == 'refs/heads/main'");
+  expect(publish.needs).toEqual(["validate"]);
+  expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+  for (const job of Object.values(wf.jobs)) {
+    for (const step of job.steps) {
+      if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
+    }
+  }
+  expect(raw).toContain("sha256sum -c -");
+  expect(raw).toContain("login github-oidc");
+  expect(raw).toContain("publish");
+  expect(raw).toContain("registry.modelcontextprotocol.io/v0/servers");
+});
+
 for (const lang of ["en", "ja"] as const) {
   const file = lang === "en" ? "README.md" : "README.ja.md";
   test(`${file} connects agents and shows the measured comparison before beta feedback`, () => {

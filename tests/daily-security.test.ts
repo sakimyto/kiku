@@ -75,3 +75,32 @@ test("public reports and comments cannot trigger workflows even with read-only p
       .toContain("issue-trigger");
   }
 });
+
+test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id-token scoped", () => {
+  const mcpPath = ".github/workflows/publish-mcp-registry.yml";
+  const mcpJob = (
+    guard = "github.ref == 'refs/heads/main'",
+    grants = "contents: read, id-token: write",
+    events = "workflow_dispatch",
+    needs = "[validate]",
+  ) => `
+on: ${events}
+permissions: { contents: read }
+jobs:
+  validate:
+    steps:
+      - uses: actions/checkout@${sha}
+  publish-mcp-registry:
+    if: ${guard}
+    needs: ${needs}
+    permissions: { ${grants} }
+    steps:
+      - uses: actions/checkout@${sha}
+`;
+  expect(workflowFindings(mcpPath, mcpJob())).toEqual([]);
+  expect(workflowFindings(mcpPath, mcpJob("always()"))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob(undefined, "contents: write, id-token: write"))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob(undefined, undefined, "[push, workflow_dispatch]"))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob(undefined, undefined, undefined, "[]"))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(path, mcpJob())).toContain("job-permissions:publish-mcp-registry");
+});
