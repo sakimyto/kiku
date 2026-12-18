@@ -68,11 +68,33 @@ export function workflowFindings(path: string, contents: string): string[] {
       job.if === "needs.verify.outputs.npm_tag == 'latest'" &&
       exactNeeds(["verify", "publish"]) &&
       isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
+    const hasOrderedTokens = (steps: unknown, tokens: string[]) => Array.isArray(steps) && steps.some(step => {
+      if (!isRecord(step) || typeof step.run !== "string") return false;
+      let cursor = -1;
+      for (const token of tokens) {
+        const next = step.run.indexOf(token, cursor + 1);
+        if (next === -1) return false;
+        cursor = next;
+      }
+      return true;
+    });
+    const validateJob = isRecord(config.jobs.validate) ? config.jobs.validate : null;
+    const mcpRegistryValidated = !!validateJob &&
+      hasOrderedTokens(validateJob.steps, ['test "$GITHUB_REF" = "refs/heads/main"']) &&
+      hasOrderedTokens(validateJob.steps, ["sha256sum -c -", "tar -xzf", "mcp-publisher\" validate"]);
+    const mcpRegistryPublished = hasOrderedTokens(job.steps, [
+      'test "$GITHUB_REF" = "refs/heads/main"',
+      "sha256sum -c -",
+      "tar -xzf",
+      "mcp-publisher\" login github-oidc",
+      "mcp-publisher\" publish",
+    ]);
     const mcpRegistryPublish = path === mcpRegistryPath &&
       events.length === 1 && events[0] === "workflow_dispatch" &&
       id === "publish-mcp-registry" &&
       job.if === "github.ref == 'refs/heads/main'" &&
       exactNeeds(["validate"]) &&
+      mcpRegistryValidated && mcpRegistryPublished &&
       isRecord(grants) && Object.keys(grants).length === 2 &&
       grants.contents === "read" && grants["id-token"] === "write";
     if (!releasePublish && !githubRelease && !mcpRegistryPublish) findings.add(`job-permissions:${id}`);

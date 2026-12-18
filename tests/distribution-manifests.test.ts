@@ -40,11 +40,21 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
   const wf = Bun.YAML.parse(raw) as {
     on: Record<string, unknown>;
     permissions: Record<string, string>;
-    jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Array<{ uses?: string; run?: string; env?: Record<string, string> }> }>;
+    jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Array<{ name?: string; uses?: string; run?: string; env?: Record<string, string> }> }>;
+  };
+  const assertOrdered = (text: string, tokens: string[]) => {
+    let cursor = -1;
+    for (const token of tokens) {
+      const next = text.indexOf(token, cursor + 1);
+      expect(next).toBeGreaterThan(cursor);
+      cursor = next;
+    }
   };
   expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
   expect(wf.permissions).toEqual({ contents: "read" });
+  const validate = wf.jobs.validate!;
   const publish = wf.jobs["publish-mcp-registry"]!;
+  expect(validate.permissions).toBeUndefined();
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
   expect(publish.needs).toEqual(["validate"]);
   expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
@@ -53,10 +63,32 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
       if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
     }
   }
-  expect(raw).toContain("sha256sum -c -");
-  expect(raw).toContain("login github-oidc");
-  expect(raw).toContain("publish");
-  expect(raw).toContain("registry.modelcontextprotocol.io/v0/servers");
+  const refGuardStep = validate.steps.find(step => step.run?.includes('test "$GITHUB_REF" = "refs/heads/main"'));
+  expect(refGuardStep?.run).toContain('test "$GITHUB_REF_NAME" = "main"');
+
+  const validatePublisher = validate.steps.find(step => step.env?.MCP_PUBLISHER_SHA256)!;
+  const publishPublisher = publish.steps.find(step => step.env?.MCP_PUBLISHER_SHA256)!;
+  expect(validatePublisher.env?.MCP_PUBLISHER_VERSION).toMatch(/^v\d+\.\d+\.\d+$/);
+  expect(validatePublisher.env?.MCP_PUBLISHER_SHA256).toMatch(/^[a-f0-9]{64}$/);
+  expect(publishPublisher.env).toEqual(validatePublisher.env);
+
+  assertOrdered(validatePublisher.run!, [
+    "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz",
+    "sha256sum -c -",
+    "tar -xzf \"$tmp/mcp-publisher.tar.gz\" -C \"$tmp\" mcp-publisher",
+    "\"$tmp/mcp-publisher\" validate",
+  ]);
+  assertOrdered(publishPublisher.run!, [
+    'test "$GITHUB_REF" = "refs/heads/main"',
+    'test "$GITHUB_REF_NAME" = "main"',
+    "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz",
+    "sha256sum -c -",
+    "tar -xzf \"$tmp/mcp-publisher.tar.gz\" -C \"$tmp\" mcp-publisher",
+    "\"$tmp/mcp-publisher\" login github-oidc",
+    "\"$tmp/mcp-publisher\" publish",
+  ]);
+  const readback = publish.steps.find(step => step.run?.includes("registry.modelcontextprotocol.io/v0/servers"));
+  expect(readback?.run).toContain("entry?.server?.name === server.name && entry?.server?.version === server.version");
 });
 
 for (const lang of ["en", "ja"] as const) {
