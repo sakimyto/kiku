@@ -68,27 +68,58 @@ export function workflowFindings(path: string, contents: string): string[] {
       job.if === "needs.verify.outputs.npm_tag == 'latest'" &&
       exactNeeds(["verify", "publish"]) &&
       isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
-    const hasOrderedTokens = (steps: unknown, tokens: string[]) => Array.isArray(steps) && steps.some(step => {
-      if (!isRecord(step) || typeof step.run !== "string") return false;
-      let cursor = -1;
-      for (const token of tokens) {
-        const next = step.run.indexOf(token, cursor + 1);
-        if (next === -1) return false;
-        cursor = next;
-      }
-      return true;
-    });
+    const activeLines = (run: string) =>
+      run.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith("#"));
+    const hasPinnedPublisherEnv = (step: Record<string, unknown>) =>
+      isRecord(step.env) &&
+      typeof step.env.MCP_PUBLISHER_VERSION === "string" &&
+      /^v\d+\.\d+\.\d+$/.test(step.env.MCP_PUBLISHER_VERSION) &&
+      typeof step.env.MCP_PUBLISHER_SHA256 === "string" &&
+      /^[a-f0-9]{64}$/.test(step.env.MCP_PUBLISHER_SHA256);
+    const hasStrictLines = (steps: unknown, expected: string[], requirePinnedEnv = false) =>
+      Array.isArray(steps) && steps.some(step => {
+        if (!isRecord(step) || typeof step.run !== "string") return false;
+        if (Object.hasOwn(step, "if") || step["continue-on-error"] === true) return false;
+        if (requirePinnedEnv && !hasPinnedPublisherEnv(step)) return false;
+        const lines = activeLines(step.run);
+        let cursor = -1;
+        for (const line of expected) {
+          const next = lines.indexOf(line, cursor + 1);
+          if (next === -1) return false;
+          cursor = next;
+        }
+        return true;
+      });
     const validateJob = isRecord(config.jobs.validate) ? config.jobs.validate : null;
+    const downloadLine =
+      'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"';
+    const checksumLine = 'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
+    const extractLine = 'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher';
     const mcpRegistryValidated = !!validateJob &&
-      hasOrderedTokens(validateJob.steps, ['test "$GITHUB_REF" = "refs/heads/main"']) &&
-      hasOrderedTokens(validateJob.steps, ["sha256sum -c -", "tar -xzf", "mcp-publisher\" validate"]);
-    const mcpRegistryPublished = hasOrderedTokens(job.steps, [
+      !Object.hasOwn(validateJob, "if") &&
+      hasStrictLines(validateJob.steps, [
+        'test "$GITHUB_REF" = "refs/heads/main"',
+        'test "$GITHUB_REF_NAME" = "main"',
+      ]) &&
+      hasStrictLines(validateJob.steps, [
+        "set -euo pipefail",
+        downloadLine,
+        checksumLine,
+        extractLine,
+        'test -x "$tmp/mcp-publisher"',
+        '"$tmp/mcp-publisher" validate',
+      ], true);
+    const mcpRegistryPublished = hasStrictLines(job.steps, [
+      "set -euo pipefail",
       'test "$GITHUB_REF" = "refs/heads/main"',
-      "sha256sum -c -",
-      "tar -xzf",
-      "mcp-publisher\" login github-oidc",
-      "mcp-publisher\" publish",
-    ]);
+      'test "$GITHUB_REF_NAME" = "main"',
+      downloadLine,
+      checksumLine,
+      extractLine,
+      'test -x "$tmp/mcp-publisher"',
+      '"$tmp/mcp-publisher" login github-oidc',
+      '"$tmp/mcp-publisher" publish',
+    ], true);
     const mcpRegistryPublish = path === mcpRegistryPath &&
       events.length === 1 && events[0] === "workflow_dispatch" &&
       id === "publish-mcp-registry" &&
