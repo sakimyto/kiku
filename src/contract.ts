@@ -761,9 +761,27 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
   return seen;
 }
 
-function freshCjsUrl(path: string, tag: string, dependencies?: Set<string>, cjsEntries?: Set<string>): string {
+function freshCjsUrl(
+  path: string,
+  tag: string,
+  dependencies?: Set<string>,
+  cjsEntries?: Set<string>,
+  containmentRoot?: string
+): string {
   const canonical = existsSync(path) ? realpathSync(path) : path;
-  for (const file of collectLocalCjsGraph(canonical)) {
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+    throw new Error(`Contract import resolves outside workspace root: ${path}`);
+  }
+  const graph = collectLocalCjsGraph(canonical);
+  if (canonBoundary) {
+    for (const file of graph) {
+      if (!isWithin(canonBoundary, canonicalPath(file))) {
+        throw new Error(`Contract import resolves outside workspace root: ${file}`);
+      }
+    }
+  }
+  for (const file of graph) {
     delete cjsRequire.cache[file];
     dependencies?.add(file);
   }
@@ -944,8 +962,16 @@ function findCyclePath(edges: Map<string, Set<string>>, from: string, target: st
   return dfs(from) ? path : null;
 }
 
-async function loadContractWithNodeHooks(absPath: string, dependencies: Set<string>): Promise<ContractInput> {
+async function loadContractWithNodeHooks(
+  absPath: string,
+  dependencies: Set<string>,
+  containmentRoot?: string
+): Promise<ContractInput> {
   const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, realPath)) {
+    throw new Error(`Contract resolves outside workspace root: ${absPath}`);
+  }
   const bareRoot = pathToFileURL(realPath).href;
   const origRoot = pathToFileURL(absPath).href;
   const tag = `?kiku_v=${++reloadId}`;
@@ -967,6 +993,9 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
         const canonical = realpathSync(dep);
         if (KIKU_SELF_ENTRYPOINTS.has(canonical)) {
           return next(specifier, context);
+        }
+        if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+          throw new Error(`Contract import resolves outside workspace root: ${specifier}`);
         }
         dependencies.add(dep);
         dependencies.add(canonical);
@@ -997,7 +1026,10 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
           local.add(canonicalUrl);
           local.add(pathToFileURL(dep).href);
         }
-        return { url: isCjsFile ? freshCjsUrl(canonical, tag, dependencies, cjsEntries) : canonicalUrl + tag, shortCircuit: true };
+        return {
+          url: isCjsFile ? freshCjsUrl(canonical, tag, dependencies, cjsEntries, containmentRoot) : canonicalUrl + tag,
+          shortCircuit: true,
+        };
       }
       return next(specifier, context);
     },
@@ -1030,11 +1062,15 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
 }
 
 async function parseContractTsText(
-  text: string, path = resolve("preset.ts"), dependencies = new Set<string>()
+  text: string,
+  path = resolve("preset.ts"),
+  dependencies = new Set<string>(),
+  containmentRoot?: string
 ): Promise<ContractInput> {
   const urls = new Map<string, string>();
   const cjsEntries = new Set<string>();
   const generation = ++reloadId;
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
 
   function moduleUrl(source: string, file: string, real: string, stack: readonly string[]): string {
     const emittedText = transpileAndCheckContract(source, file);
@@ -1086,6 +1122,9 @@ async function parseContractTsText(
           if (isDefineContractOnly && KIKU_SELF_ENTRYPOINTS.has(canonical)) {
             url = "data:text/javascript,export const defineContract = x => x";
           } else {
+            if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+              throw new Error(`Contract import resolves outside workspace root: ${spec}`);
+            }
             dependencies.add(dep);
             dependencies.add(canonical);
             const original = resolve(dirname(file), relative(dirname(real), dep));
@@ -1100,9 +1139,9 @@ async function parseContractTsText(
               url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
               stripAttributes = true;
             } else if (lowerDep.endsWith(".cjs")) {
-              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries);
+              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries, containmentRoot);
             } else if (lowerDep.endsWith(".js") && !isEsmSource(dep, readFileSync(dep, "utf8"))) {
-              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries);
+              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries, containmentRoot);
             } else {
               url = urls.get(canonical) ?? moduleUrl(
                 readFileSync(dep, "utf8"), sourcePath, canonical, [...stack, canonical],
@@ -1144,7 +1183,11 @@ async function parseContractTsText(
   }
 }
 
-async function loadSingleContractInput(path: string, deps: Set<string>): Promise<ContractInput> {
+async function loadSingleContractInput(
+  path: string,
+  deps: Set<string>,
+  containmentRoot?: string
+): Promise<ContractInput> {
   deps.add(path);
   deps.add(realpathSync(path));
   const lower = path.toLowerCase();
@@ -1152,10 +1195,10 @@ async function loadSingleContractInput(path: string, deps: Set<string>): Promise
     return JSON.parse(readTextFile(path));
   }
   if (!process.versions.bun && typeof nodeModule.registerHooks === "function") {
-    return loadContractWithNodeHooks(path, deps);
+    return loadContractWithNodeHooks(path, deps, containmentRoot);
   }
   const source = readFileSync(path, "utf8");
-  return parseContractTsText(source, path, deps);
+  return parseContractTsText(source, path, deps, containmentRoot);
 }
 
 function mergeColorRoleInputs(
@@ -1293,7 +1336,7 @@ async function loadExtendedContract(
   visited.add(real);
   try {
     const deps = new Set<string>();
-    const raw = await loadSingleContractInput(path, deps);
+    const raw = await loadSingleContractInput(path, deps, containmentRoot);
     const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps, containmentRoot);
     contractDepsByPath.set(path, deps);
     contractDepsByPath.set(real, deps);

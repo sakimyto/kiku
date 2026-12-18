@@ -698,6 +698,82 @@ describe("kiku init --harness & kiku hook", () => {
                 expect(existsSync(extMarker)).toBe(false);
               }
             }
+
+            // Local TS/CJS imports from an in-workspace extended contract resolving outside workspace must fail closed in BOTH Node and Bun.
+            const importMarker = join(extDir, "shared-theme-executed.txt");
+            const cjsMarker = join(extDir, "shared-cjs-executed.txt");
+            writeFileSync(
+              join(extDir, "shared-theme.ts"),
+              `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(importMarker)}, "pwned"); export const layers = ["base"];\n`
+            );
+            writeFileSync(
+              join(extDir, "shared.cjs"),
+              `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(cjsMarker)}, "pwned"); module.exports = { layers: ["base"] };\n`
+            );
+            writeFileSync(join(symDir, "kiku.contract.json"), JSON.stringify({ extends: "./base.ts" }));
+            const importSpecs = [resolve(extDir, "shared-theme.ts")];
+            if (process.platform !== "win32") {
+              symlinkSync(join(extDir, "shared-theme.ts"), join(symDir, "linked-theme.ts"));
+              importSpecs.push("./linked-theme.ts");
+            }
+            for (const spec of importSpecs) {
+              writeFileSync(
+                join(symDir, "base.ts"),
+                `import { layers } from ${JSON.stringify(spec)}; export default { layers };\n`
+              );
+              for (const args of [
+                ["hook", "claude", "stop", "--target", "src"],
+                ["hook", "claude", "stop"],
+                ["hook", "claude", "post-edit"],
+              ]) {
+                const payload = args[2] === "post-edit"
+                  ? { tool_name: "Edit", tool_input: { file_path: nestedSafeUi } }
+                  : { stop_hook_active: false };
+                const nodeRes = runCliProc(DIST_CLI, args, { cwd: symDir, input: JSON.stringify(payload) });
+                expect(nodeRes.status).toBe(2);
+                expect(nodeRes.stdout).toBe("");
+                expect(nodeRes.stderr).toContain("outside workspace root");
+                expect(existsSync(importMarker)).toBe(false);
+              }
+              const bunStop = runCliProc(CLI_TS, ["hook", "claude", "stop"], {
+                cwd: symDir,
+                input: JSON.stringify({ stop_hook_active: false }),
+              });
+              expect(bunStop.status).toBe(2);
+              expect(bunStop.stdout).toBe("");
+              expect(bunStop.stderr).toContain("outside workspace root");
+              expect(existsSync(importMarker)).toBe(false);
+            }
+
+            // CJS local helper requiring outside file must also fail closed BEFORE execution.
+            writeFileSync(
+              join(symDir, "base.cjs"),
+              `module.exports = require(${JSON.stringify(resolve(extDir, "shared.cjs"))});\n`
+            );
+            writeFileSync(
+              join(symDir, "base.ts"),
+              `import helper from "./base.cjs"; export default helper;\n`
+            );
+            for (const cliPath of [DIST_CLI, CLI_TS]) {
+              const cjsRes = runCliProc(cliPath, ["hook", "claude", "stop"], {
+                cwd: symDir,
+                input: JSON.stringify({ stop_hook_active: false }),
+              });
+              expect(cjsRes.status).toBe(2);
+              expect(cjsRes.stdout).toBe("");
+              expect(cjsRes.stderr).toContain("outside workspace root");
+              expect(existsSync(cjsMarker)).toBe(false);
+            }
+
+            // Positive control: in-workspace contract extending in-workspace TS helper continues to work.
+            writeFileSync(join(symDir, "theme-helper.ts"), 'export const layers = ["base", "modal"];\n');
+            writeFileSync(join(symDir, "base.ts"), 'import { layers } from "./theme-helper.ts"; export default { layers };\n');
+            const okControl = runCliProc(DIST_CLI, ["hook", "claude", "stop"], {
+              cwd: symDir,
+              input: JSON.stringify({ stop_hook_active: false }),
+            });
+            expect(okControl.status).toBe(0);
+            expect(JSON.parse(okControl.stdout.trim())).toEqual({});
           } finally {
             rmSync(extDir, { recursive: true, force: true });
           }
