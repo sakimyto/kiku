@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.15] - 2026-12-18
+
+- Add Official MCP Registry manifest (`server.json`, schema `2025-12-11`) and `package.json#mcpName` (`io.github.sakimyto/kiku`) so `@sakimyto/kiku` can be published and discovered in the Official MCP Registry over `stdio` ([#140](https://github.com/sakimyto/kiku/pull/140)).
+- Add GitHub Actions Marketplace branding (`icon: check-circle`, `color: green`) to `action.yml` ([#140](https://github.com/sakimyto/kiku/pull/140)).
+- Restructure `README.md` and `README.ja.md` around a 30-second zero-app `kiku demo` quickstart, one-command MCP configs for Claude Code, Codex CLI, Cursor, and VS Code, and the measured two-route benchmark comparison; add copyable MCP setup tabs to the bilingual homepage (`site/content.ts`) with regression tests (`tests/distribution-manifests.test.ts`) ([#140](https://github.com/sakimyto/kiku/pull/140)).
+
 ## [0.1.14] - 2026-12-18
 
 - Align `ANCESTOR_CLIPPING` detection with real browser painting across fixed containing blocks, top-layer popovers/dialogs, `display: contents`, live `overflow-clip-margin` compositor behavior, and non-rectangular or concave `clip-path` boundaries using zero-DOM-mutation `adoptedStyleSheets` and WAAPI live probes, gated on all three engines in CI and release workflows ([#137](https://github.com/sakimyto/kiku/pull/137)).
