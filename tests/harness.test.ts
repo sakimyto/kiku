@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -10,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -160,7 +162,16 @@ describe("kiku init --harness & kiku hook", () => {
             permissions: { allow: ["Read"] },
             hooks: {
               PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo pre" }] }],
-              PostToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "prettier --write" }] }],
+              PostToolUse: [
+                { matcher: "Write", hooks: [{ type: "command", command: "prettier --write" }] },
+                {
+                  matcher: "Bash",
+                  hooks: [
+                    { type: "command", command: "echo bash-only" },
+                    { type: "command", command: "npx -y @sakimyto/kiku hook claude post-edit" },
+                  ],
+                },
+              ],
               Stop: [{ hooks: [{ type: "command", command: "npm run lint && npx -y @sakimyto/kiku hook claude stop --target src" }] }],
             },
           },
@@ -204,16 +215,26 @@ describe("kiku init --harness & kiku hook", () => {
         ) + "\n"
       );
 
+      if (process.platform !== "win32") {
+        chmodSync(join(dir, ".claude", "settings.json"), 0o600);
+      }
+
       const first = writeHarnessFiles(dir, "all");
       expect(first.updatedFiles).toHaveLength(3);
       expect(first.createdFiles).toHaveLength(0);
+      if (process.platform !== "win32") {
+        expect(statSync(join(dir, ".claude", "settings.json")).mode & 0o777).toBe(0o600);
+      }
 
       const claudeCfg = JSON.parse(readFileSync(join(dir, ".claude", "settings.json"), "utf8"));
       expect(claudeCfg.permissions).toEqual({ allow: ["Read"] });
       expect(claudeCfg.hooks.PreToolUse).toHaveLength(1);
-      expect(claudeCfg.hooks.PostToolUse).toHaveLength(2);
+      expect(claudeCfg.hooks.PostToolUse).toHaveLength(3);
       expect(claudeCfg.hooks.PostToolUse[0].hooks[0].command).toBe("prettier --write");
-      expect(claudeCfg.hooks.PostToolUse[1].hooks[0].command).toBe("npx -y @sakimyto/kiku hook claude post-edit");
+      expect(claudeCfg.hooks.PostToolUse[1].matcher).toBe("Bash");
+      expect(claudeCfg.hooks.PostToolUse[1].hooks).toEqual([{ type: "command", command: "echo bash-only" }]);
+      expect(claudeCfg.hooks.PostToolUse[2].matcher).toBe("Write|Edit|MultiEdit");
+      expect(claudeCfg.hooks.PostToolUse[2].hooks[0].command).toBe("npx -y @sakimyto/kiku hook claude post-edit");
       expect(claudeCfg.hooks.Stop).toHaveLength(2);
       expect(claudeCfg.hooks.Stop[0].hooks[0].command).toBe(
         "npm run lint && npx -y @sakimyto/kiku hook claude stop --target src"
@@ -229,10 +250,39 @@ describe("kiku init --harness & kiku hook", () => {
       expect(cursorCfg.hooks.stop[1].loop_limit).toBe(3);
 
       const codexCfg = JSON.parse(readFileSync(join(dir, ".codex", "hooks.json"), "utf8"));
-      expect(codexCfg.hooks.PostToolUse).toHaveLength(1);
+      expect(codexCfg.hooks.PostToolUse).toHaveLength(2);
       expect(codexCfg.hooks.PostToolUse[0].matcher).toBe("apply_patch");
-      expect(codexCfg.hooks.PostToolUse[0].hooks).toHaveLength(2);
-      expect(codexCfg.hooks.PostToolUse[0].hooks[1].command).toBe("npx -y @sakimyto/kiku hook codex post-edit");
+      expect(codexCfg.hooks.PostToolUse[0].hooks).toEqual([{ type: "command", command: "echo custom-first" }]);
+      expect(codexCfg.hooks.PostToolUse[1].matcher).toBe("apply_patch|Write|Edit");
+      expect(codexCfg.hooks.PostToolUse[1].hooks[0].command).toBe("npx -y @sakimyto/kiku hook codex post-edit");
+
+      // Compatible superset matcher holding a user hook + kiku hook stays in-place cleanly.
+      writeFileSync(
+        join(dir, ".codex", "hooks.json"),
+        JSON.stringify(
+          {
+            hooks: {
+              PostToolUse: [
+                {
+                  matcher: "apply_patch|Write|Edit|MultiEdit",
+                  hooks: [
+                    { type: "command", command: "echo superset-first" },
+                    { type: "command", command: "npx kiku hook codex post-edit" },
+                  ],
+                },
+              ],
+            },
+          },
+          null,
+          2
+        ) + "\n"
+      );
+      writeHarnessFiles(dir, "codex");
+      const codexSuperset = JSON.parse(readFileSync(join(dir, ".codex", "hooks.json"), "utf8"));
+      expect(codexSuperset.hooks.PostToolUse).toHaveLength(1);
+      expect(codexSuperset.hooks.PostToolUse[0].matcher).toBe("apply_patch|Write|Edit|MultiEdit");
+      expect(codexSuperset.hooks.PostToolUse[0].hooks[0].command).toBe("echo superset-first");
+      expect(codexSuperset.hooks.PostToolUse[0].hooks[1].command).toBe("npx -y @sakimyto/kiku hook codex post-edit");
 
       // Idempotent second run changes nothing.
       const beforeText = readFileSync(join(dir, ".claude", "settings.json"), "utf8");
@@ -258,6 +308,19 @@ describe("kiku init --harness & kiku hook", () => {
       expect(() => planHarnessFiles(dir, "all", { url: "http://127.0.0.1:9999" })).toThrow(/Unsupported Cursor hooks version/);
       expect(() => writeHarnessFiles(dir, "all", { url: "http://127.0.0.1:9999" })).toThrow(/Unsupported Cursor hooks version/);
       expect(readFileSync(join(dir, ".claude", "settings.json"), "utf8")).toBe(claudeBeforeAbort);
+      writeFileSync(join(dir, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: {} }));
+
+      // Malformed nested hook entries (null entries, non-string command) must fail preflight cleanly.
+      const nestedClaudePath = join(dir, ".claude", "settings.json");
+      const claudeSnapshot = readFileSync(nestedClaudePath, "utf8");
+      for (const badHooks of [[{ hooks: [null] }], [{ hooks: [{ type: "command", command: 42 }] }]]) {
+        writeFileSync(nestedClaudePath, JSON.stringify({ hooks: { Stop: badHooks } }));
+        expect(() => planHarnessFiles(dir, "all")).toThrow(/Invalid hook/);
+        expect(() => writeHarnessFiles(dir, "all")).toThrow(/Invalid hook/);
+      }
+      writeFileSync(join(dir, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: { stop: [{ command: 42 }] } }));
+      expect(() => planHarnessFiles(dir, "all")).toThrow(/Invalid hook command/);
+      writeFileSync(nestedClaudePath, claudeSnapshot);
       writeFileSync(join(dir, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: {} }));
 
       // Malformed JSON and wrong Cursor version fail closed without --force, succeed with --force.
@@ -349,6 +412,19 @@ describe("kiku init --harness & kiku hook", () => {
       expect(existsSync(join(dir, "atomic-abort", "CLAUDE.md"))).toBe(false);
       expect(existsSync(join(dir, "atomic-abort", ".claude", "settings.json"))).toBe(false);
 
+      // Failed nested hook validation in init --harness must also abort before writing any file.
+      mkdirSync(join(dir, "atomic-nested-abort", ".claude"), { recursive: true });
+      writeFileSync(
+        join(dir, "atomic-nested-abort", ".claude", "settings.json"),
+        JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: 42 }] }] } })
+      );
+      const abortedNested = runCliProc(CLI_TS, ["init", "atomic-nested-abort", "--harness"], { cwd: dir });
+      expect(abortedNested.status).toBe(2);
+      expect(abortedNested.stderr).toContain("Invalid hook command");
+      expect(existsSync(join(dir, "atomic-nested-abort", "kiku.contract.ts"))).toBe(false);
+      expect(existsSync(join(dir, "atomic-nested-abort", ".cursor", "hooks.json"))).toBe(false);
+      expect(existsSync(join(dir, "atomic-nested-abort", ".codex", "hooks.json"))).toBe(false);
+
       // Refused .codex symlink target must not be reported as installed in nextSteps.
       const outDir = join(dir, "outside-codex");
       mkdirSync(outDir, { recursive: true });
@@ -413,6 +489,22 @@ describe("kiku init --harness & kiku hook", () => {
         "src/Moved.tsx",
         "src/Renamed.tsx",
       ]);
+      // Non-patch shell heredocs mentioning apply_patch markers must NOT be treated as edited files.
+      const shellHeredocPayload = {
+        tool_name: "shell",
+        tool_input: {
+          command: `cat <<'EOF'\n${patch}\nEOF`,
+        },
+      };
+      expect(extractEditedPaths("codex", shellHeredocPayload)).toEqual([]);
+      const shellHeredocRes = await evaluateAgentHook({
+        client: "codex",
+        event: "post-edit",
+        cwd: dir,
+        payload: shellHeredocPayload,
+      });
+      expect(shellHeredocRes.blocked).toBe(false);
+      expect(shellHeredocRes.output).toEqual({});
 
       // Workspace containment & symlink escape check for both post-edit and stop.
       const outsideDir = mkdtempSync(join(tmpdir(), "kiku-harness-esc-"));
@@ -451,6 +543,22 @@ describe("kiku init --harness & kiku hook", () => {
         });
         expect(stopWithOutsideLink.blocked).toBe(false);
         expect(stopWithOutsideLink.output).toEqual({});
+
+        // Explicit --target pointing to a symlink/junction escaping workspace must also scan 0 files (0% FP).
+        const symlinkRoot = join(dir, "linked-src");
+        symlinkSync(outsideDir, symlinkRoot, "junction");
+        const stopWithSymlinkTarget = await evaluateAgentHook({
+          client: "claude",
+          event: "stop",
+          cwd: dir,
+          target: "linked-src",
+          payload: { stop_hook_active: false },
+        });
+        expect(stopWithSymlinkTarget.blocked).toBe(false);
+        expect(stopWithSymlinkTarget.filesChecked).toBe(0);
+        expect(stopWithSymlinkTarget.output).toEqual({});
+        rmSync(symlinkRoot, { recursive: true, force: true });
+
         rmSync(escapedDir, { recursive: true, force: true });
         if (process.platform !== "win32") {
           rmSync(join(dir, "src", "Escaped.tsx"));
@@ -509,11 +617,18 @@ describe("kiku init --harness & kiku hook", () => {
       expect(codexCliCommandRes.stderr).toBe("");
       expect(JSON.parse(codexCliCommandRes.stdout.trim()).decision).toBe("block");
 
-      // Contract stdout logs/writes must be isolated to stderr so CLI stdout remains strictly single-line JSON.
+      // Contract stdout logs/writes (including delayed timers) must be isolated to stderr so CLI stdout remains strictly single-line JSON.
       const originalContract = readFileSync(join(dir, "kiku.contract.ts"), "utf8");
       writeFileSync(
         join(dir, "kiku.contract.ts"),
-        'console.log("contract loaded"); process.stdout.write("stdout noise\\n"); export default { layers: ["base", "modal"] };\n'
+        [
+          'console.log("contract loaded");',
+          'process.stdout.write("stdout noise\\n");',
+          'setTimeout(() => console.log("late"), 10);',
+          'setTimeout(() => process.stdout.write("late2\\n"), 20);',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
       );
       for (const targetFile of [appFile, okFile]) {
         const noisyRes = runCliProc(DIST_CLI, ["hook", "claude", "post-edit"], {
@@ -527,6 +642,8 @@ describe("kiku init --harness & kiku hook", () => {
         expect(parsed).toEqual(targetFile === appFile ? expect.objectContaining({ decision: "block" }) : {});
         expect(noisyRes.stderr).toContain("contract loaded");
         expect(noisyRes.stderr).toContain("stdout noise");
+        expect(noisyRes.stderr).toContain("late");
+        expect(noisyRes.stderr).toContain("late2");
       }
       writeFileSync(join(dir, "kiku.contract.ts"), originalContract);
 
@@ -798,14 +915,73 @@ describe("kiku init --harness & kiku hook", () => {
 
       let currentHtml = brokenHtml;
       let secretHits = 0;
+      let wrongRelUiHits = 0;
+      const appUiJs = [
+        'const openBtn = document.getElementById("open-btn");',
+        'const dlg = document.getElementById("dlg");',
+        'const closeBtn = document.getElementById("dlg-close");',
+        'openBtn.addEventListener("click", () => { dlg.hidden = false; closeBtn.focus(); });',
+        'closeBtn.addEventListener("click", () => { dlg.hidden = true; openBtn.focus(); });',
+        'document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.hidden) { dlg.hidden = true; openBtn.focus(); } });',
+      ].join("\n");
+      const relIndexHtml = `<!doctype html>
+<html lang="en"><body>
+  <main style="background:#ffffff;color:#111827;padding:24px;">
+    <button id="open-btn" type="button" aria-haspopup="dialog" aria-controls="dlg">Open Dialog</button>
+    <a id="behind-link" href="#other">Behind Link</a>
+  </main>
+  <div id="dlg" role="dialog" aria-modal="true" hidden style="position:fixed;inset:40px;background:#ffffff;color:#111827;border:1px solid #111827;padding:20px;">
+    <button id="dlg-close" type="button">Close</button>
+  </div>
+  <script src="ui.js"></script>
+</body></html>`;
       const server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
         fetch(req) {
           const reqUrl = new URL(req.url);
-          if (reqUrl.pathname === "/secret") {
+          const hostHeader = (req.headers.get("host") ?? "").split(":")[0];
+          if (hostHeader === "localhost." || reqUrl.pathname.startsWith("/secret")) {
             secretHits++;
             return new Response("<main>Leaked</main>", { headers: { "content-type": "text/html" } });
+          }
+          if (reqUrl.pathname === "/ui.js") {
+            wrongRelUiHits++;
+            return new Response("not found", { status: 404 });
+          }
+          if (reqUrl.pathname === "/rel") {
+            return new Response(null, { status: 302, headers: { Location: "/app/index.html" } });
+          }
+          if (reqUrl.pathname === "/app/index.html") {
+            return new Response(relIndexHtml, { headers: { "content-type": "text/html; charset=utf-8" } });
+          }
+          if (reqUrl.pathname === "/app/ui.js") {
+            return new Response(appUiJs, { headers: { "content-type": "text/javascript; charset=utf-8" } });
+          }
+          if (reqUrl.pathname === "/hop-popup") {
+            return new Response(
+              `<!doctype html><body><img alt="" src="http://localhost.:${reqUrl.port}/secret-popup-img"><script>try{fetch("http://localhost.:${reqUrl.port}/secret-popup-fetch").catch(()=>{})}catch{}</script></body>`,
+              { headers: { "content-type": "text/html; charset=utf-8" } }
+            );
+          }
+          if (reqUrl.pathname === "/opener") {
+            return new Response(
+              [
+                "<!doctype html><html lang='en'><body><main style='background:#ffffff;color:#111827;padding:24px;'>",
+                `  <button type="button">Ready</button>`,
+                `  <img alt="" src="http://localhost.:${reqUrl.port}/secret-img" style="display:none">`,
+                "  <script>",
+                `    try { window.open("http://localhost.:${reqUrl.port}/secret-popup"); } catch {}`,
+                `    try { window.open("http://localhost.:${reqUrl.port}/secret-popup-noopener", "_blank", "noopener"); } catch {}`,
+                `    try { window.open("http://127.0.0.1:${reqUrl.port}/hop-popup"); } catch {}`,
+                `    try { window.open("http://127.0.0.1:${reqUrl.port}/hop-evil"); } catch {}`,
+                `    try { fetch("http://localhost.:${reqUrl.port}/secret-fetch").catch(() => {}); } catch {}`,
+                `    try { new WebSocket("ws://localhost.:${reqUrl.port}/secret-ws"); } catch {}`,
+                "  </script>",
+                "</main></body></html>",
+              ].join("\n"),
+              { headers: { "content-type": "text/html; charset=utf-8" } }
+            );
           }
           if (reqUrl.pathname === "/hop-evil") {
             return new Response(null, {
@@ -843,6 +1019,28 @@ describe("kiku init --harness & kiku hook", () => {
           expect(blockedRedirect.stderr).toContain("live browser probe skipped");
           expect(secretHits).toBe(0);
         }
+
+        // Context-wide guard must also block window.open(), external images, and WebSockets targeting localhost.
+        const openerStop = await runCliProcAsync(
+          DIST_CLI,
+          ["hook", "claude", "stop", "--url", `${url}/opener`, "--browser", "chromium", "--budget", "8000"],
+          { cwd: dir, input: JSON.stringify({ stop_hook_active: false }) }
+        );
+        expect(openerStop.status).toBe(0);
+        expect(JSON.parse(openerStop.stdout.trim())).toEqual({});
+        expect(secretHits).toBe(0);
+
+        // Same-loopback 302 to /app/index.html must update document URL so relative ui.js loads /app/ui.js (never /ui.js).
+        const relRedirect = await runCliProcAsync(
+          DIST_CLI,
+          ["hook", "claude", "stop", "--url", `${url}/rel`, "--browser", "chromium", "--budget", "8000"],
+          { cwd: dir, input: JSON.stringify({ stop_hook_active: false }) }
+        );
+        expect(relRedirect.status).toBe(0);
+        const relJson = JSON.parse(relRedirect.stdout.trim());
+        expect(relJson.decision).toBe("block");
+        expect(relJson.reason).toContain("FOCUS_TRAP_ESCAPE");
+        expect(wrongRelUiHits).toBe(0);
 
         // Same-loopback 302 to /broken-modal still probes the dialog and catches FOCUS_TRAP_ESCAPE.
         const loopbackRedirect = await runCliProcAsync(

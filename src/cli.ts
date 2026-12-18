@@ -172,6 +172,17 @@ function suggestComponentIds(query: string): string[] {
     .map((entry) => entry.id);
 }
 
+const isDirectRun = (() => {
+  if ((import.meta as { main?: boolean }).main) return true;
+  const arg1 = process.argv[1];
+  if (!arg1) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg1));
+  } catch {
+    return fileURLToPath(import.meta.url) === resolve(arg1);
+  }
+})();
+
 type FlagSpec = "boolean" | "value" | readonly string[];
 type CommandFlags = Readonly<Record<string, FlagSpec>>;
 const bool = "boolean";
@@ -1703,17 +1714,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           browser: getBrowserFlag(rest),
         });
       } finally {
-        process.stdout.write = origStdoutWrite;
-        console.log = origConsole.log;
-        console.info = origConsole.info;
-        console.debug = origConsole.debug;
-        console.dir = origConsole.dir;
-        console.table = origConsole.table;
+        if (!isDirectRun) {
+          process.stdout.write = origStdoutWrite;
+          console.log = origConsole.log;
+          console.info = origConsole.info;
+          console.debug = origConsole.debug;
+          console.dir = origConsole.dir;
+          console.table = origConsole.table;
+        }
       }
       if (result.stderrNote) {
         console.error(result.stderrNote);
       }
-      console.log(JSON.stringify(result.output));
+      (origStdoutWrite as (chunk: string) => boolean).call(process.stdout, `${JSON.stringify(result.output)}\n`);
       return 0;
     }
 
@@ -1724,17 +1737,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 2;
   }
 }
-
-const isDirectRun = (() => {
-  if ((import.meta as { main?: boolean }).main) return true;
-  const arg1 = process.argv[1];
-  if (!arg1) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg1));
-  } catch {
-    return fileURLToPath(import.meta.url) === resolve(arg1);
-  }
-})();
 
 if (isDirectRun) {
   // Let Node drain piped stdout before exiting, including large JSON reports.

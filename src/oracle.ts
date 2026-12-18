@@ -1103,6 +1103,21 @@ function isStrictLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
+function isStrictLoopbackWsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return false;
+    if (parsed.username !== "" || parsed.password !== "") return false;
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 // Playwright never routes the subsequent request after continuing a redirect.
 // Follow same-origin hops individually, guarding the final script before it
 // starts. Leave other redirects (including native error handling) to the browser.
@@ -1785,11 +1800,176 @@ export class KikuOracleEngine {
     // macOS WebKit requires Alt+Tab to move keyboard focus across buttons and links.
     const tabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
     const shiftTabKey = activeBrowser === "webkit" && process.platform === "darwin" ? "Shift+Alt+Tab" : "Shift+Tab";
+    const loopbackOnly = Boolean(options.loopbackOnly);
+    if (loopbackOnly && !isStrictLoopbackUrl(options.url)) {
+      throw new Error(`Unsafe non-loopback target blocked in loopbackOnly mode: ${options.url}`);
+    }
+    const blockedMutationsLog: string[] = [];
+    const redirectStubMarker = loopbackOnly ? `kiku-loopback-redirect-${randomUUID()}` : undefined;
+    const frameRedirectHops = new WeakMap<object, number>();
+    let creatingOwnedPage = 0;
+
+    const handleLoopbackFetch = async (
+      route: Route,
+      req: ReturnType<Route["request"]>,
+      method: string,
+      reqUrl: string
+    ) => {
+      if (!isStrictLoopbackUrl(reqUrl)) {
+        blockedMutationsLog.push(`${method} ${reqUrl}`);
+        await route.abort("blockedbyclient");
+        return;
+      }
+
+      if (req.isNavigationRequest() && (method === "GET" || method === "HEAD")) {
+        const response = await route.fetch({ url: reqUrl, maxRedirects: 0 });
+        const status = response.status();
+        const location = response.headers()["location"];
+        if ((status === 301 || status === 302 || status === 303 || status === 307 || status === 308) && location) {
+          const setCookie = response.headers()["set-cookie"];
+          await response.dispose();
+          if (!URL.canParse(location, reqUrl)) {
+            await route.abort("blockedbyclient");
+            return;
+          }
+          const parsedReq = new URL(reqUrl);
+          const next = new URL(location, reqUrl);
+          if (!next.hash && parsedReq.hash) next.hash = parsedReq.hash;
+          if (!isStrictLoopbackUrl(next.href)) {
+            blockedMutationsLog.push(`${method} ${next.href}`);
+            await route.abort("blockedbyclient");
+            return;
+          }
+          let hops = 1;
+          try {
+            const frame = req.frame();
+            hops = (frameRedirectHops.get(frame) ?? 0) + 1;
+            frameRedirectHops.set(frame, hops);
+          } catch {
+            // ignore detached frame
+          }
+          if (hops > 10) {
+            blockedMutationsLog.push(`${method} ${next.href}`);
+            await route.abort("blockedbyclient");
+            return;
+          }
+          const headers: Record<string, string> = {
+            "cache-control": "no-store",
+            [redirectStubMarker!]: "1",
+          };
+          if (setCookie) headers["set-cookie"] = setCookie;
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html; charset=utf-8",
+            headers,
+            body: `<!doctype html><html><head><meta name="${redirectStubMarker!}" content="${escapeHtmlAttr(next.href)}"><script>location.replace(${JSON.stringify(next.href)})</script></head><body></body></html>`,
+          });
+          return;
+        }
+        try {
+          try {
+            frameRedirectHops.delete(req.frame());
+          } catch {
+            // ignore detached frame
+          }
+          await route.fulfill({ response });
+        } finally {
+          await response.dispose().catch(() => {});
+        }
+        return;
+      }
+
+      let currentUrl = reqUrl;
+      let currentMethod = method;
+      for (let hop = 0; hop <= 10; hop++) {
+        if (!isStrictLoopbackUrl(currentUrl)) {
+          blockedMutationsLog.push(`${currentMethod} ${currentUrl}`);
+          await route.abort("blockedbyclient");
+          return;
+        }
+        const response = await route.fetch({ url: currentUrl, method: currentMethod, maxRedirects: 0 });
+        const status = response.status();
+        const location = response.headers()["location"];
+        if ((status === 301 || status === 302 || status === 303 || status === 307 || status === 308) && location) {
+          await response.dispose();
+          if (!URL.canParse(location, currentUrl)) {
+            await route.abort("blockedbyclient");
+            return;
+          }
+          const next = new URL(location, currentUrl);
+          if (!isStrictLoopbackUrl(next.href) || hop === 10) {
+            blockedMutationsLog.push(`${currentMethod} ${next.href}`);
+            await route.abort("blockedbyclient");
+            return;
+          }
+          if (status === 303 || ((status === 301 || status === 302) && currentMethod === "POST")) {
+            currentMethod = "GET";
+          }
+          currentUrl = next.href;
+          continue;
+        }
+        try {
+          await route.fulfill({ response });
+        } finally {
+          await response.dispose().catch(() => {});
+        }
+        return;
+      }
+      await route.abort("blockedbyclient");
+    };
+
+    const installLoopbackContextGuards = async (viewContext: Awaited<ReturnType<typeof browser.newContext>>) => {
+      if (!loopbackOnly) return;
+      viewContext.on("page", extraPage => {
+        if (creatingOwnedPage === 0) {
+          void extraPage.close().catch(() => {});
+        }
+      });
+      await viewContext.routeWebSocket("**/*", async socket => {
+        if (blockMutations === "always" || !isStrictLoopbackWsUrl(socket.url())) {
+          blockedMutationsLog.push(`WS ${socket.url()}`);
+          await socket.close();
+          return;
+        }
+        socket.connectToServer();
+      });
+      await viewContext.route("**/*", async route => {
+        const req = route.request();
+        const reqUrl = req.url();
+        const method = req.method().toUpperCase();
+        if (req.isNavigationRequest() && !/^https?:/i.test(reqUrl)) {
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.abort("blockedbyclient");
+          return;
+        }
+        if (/^https?:/i.test(reqUrl) && !isStrictLoopbackUrl(reqUrl)) {
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.abort("blockedbyclient");
+          return;
+        }
+        if (blockMutations === "always" && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
+        try {
+          if (/^https?:/i.test(reqUrl)) {
+            await handleLoopbackFetch(route, req, method, reqUrl);
+            return;
+          }
+          await route.continue();
+        } catch {
+          await route.abort("failed").catch(() => {});
+        }
+      });
+    };
+
     let probeStart = performance.now();
     let httpStatus: number | undefined;
     let finalUrl: string | undefined;
     const contextOptions = { storageState: options.storageStatePath, bypassCSP: true, serviceWorkers: "block" } as const;
     const context = await browser.newContext(contextOptions);
+    await installLoopbackContextGuards(context);
 
     const rawViolations: OracleViolation[] = [];
     const observedChecks = new Map<string, boolean>();
@@ -1803,7 +1983,6 @@ export class KikuOracleEngine {
     let observedIgnoreCount = 0;
     let observedAllowOverflowCount = 0;
     const pageErrors = new Set<string>();
-    const blockedMutationsLog: string[] = [];
     const wantEvidence = Boolean(options.captureScreenshots || options.screenshotsDir);
     const capturedEvidenceByDedupKey = new Map<string, Buffer>();
     const capturingDedupKeys = new Set<string>();
@@ -1851,7 +2030,18 @@ export class KikuOracleEngine {
     });
 
     const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
-      const page: Page = await viewContext.newPage();
+      creatingOwnedPage++;
+      let page: Page;
+      try {
+        page = await viewContext.newPage();
+      } finally {
+        creatingOwnedPage--;
+      }
+      if (loopbackOnly) {
+        page.on("popup", popup => {
+          void popup.close().catch(() => {});
+        });
+      }
       let probeBlockingActive = observer || blockMutations === "always";
       let workerCount = 0;
       const workerGuards = new WeakMap<PageWorker, Promise<void>>();
@@ -1888,7 +2078,7 @@ export class KikuOracleEngine {
       });
       await page.routeWebSocket("**/*", async socket => {
         const blocked = () => blockedMutationsLog.push(`WS ${socket.url()}`);
-        if (probeBlockingActive) {
+        if (probeBlockingActive || (loopbackOnly && !isStrictLoopbackWsUrl(socket.url()))) {
           blocked();
           await socket.close();
           return;
@@ -1912,10 +2102,6 @@ export class KikuOracleEngine {
         queue.push(module);
         entries.set(url, queue);
       });
-      const loopbackOnly = Boolean(options.loopbackOnly);
-      if (loopbackOnly && !isStrictLoopbackUrl(options.url)) {
-        throw new Error(`Unsafe non-loopback target blocked in loopbackOnly mode: ${options.url}`);
-      }
       await page.route("**/*", async (route) => {
         const req = route.request();
         const reqUrl = req.url();
@@ -1984,39 +2170,7 @@ export class KikuOracleEngine {
             return;
           }
           if (loopbackOnly && /^https?:/i.test(reqUrl)) {
-            let currentUrl = reqUrl;
-            for (let hop = 0; hop <= 10; hop++) {
-              if (!isStrictLoopbackUrl(currentUrl)) {
-                blockedMutationsLog.push(`${method} ${currentUrl}`);
-                await route.abort("blockedbyclient");
-                return;
-              }
-              const response = await route.fetch({ url: currentUrl, maxRedirects: 0 });
-              const status = response.status();
-              if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
-                const location = response.headers()["location"];
-                await response.dispose();
-                if (!location || !URL.canParse(location, currentUrl)) {
-                  await route.abort("blockedbyclient");
-                  return;
-                }
-                const next = new URL(location, currentUrl);
-                if (!isStrictLoopbackUrl(next.href) || hop === 10) {
-                  blockedMutationsLog.push(`${method} ${next.href}`);
-                  await route.abort("blockedbyclient");
-                  return;
-                }
-                currentUrl = next.href;
-                continue;
-              }
-              try {
-                await route.fulfill({ response });
-              } finally {
-                await response.dispose().catch(() => {});
-              }
-              return;
-            }
-            await route.abort("blockedbyclient");
+            await handleLoopbackFetch(route, req, method, reqUrl);
             return;
           }
           await route.continue();
@@ -5532,6 +5686,7 @@ export class KikuOracleEngine {
       let prepared: Promise<Page> | undefined;
       const prepare = async (url: string) => {
         clean = await browser.newContext(contextOptions);
+        await installLoopbackContextGuards(clean);
         const observer = (await createPage(clean, vp, true)).page;
         const timeout = Math.max(1, Math.ceil(probeStart + budgetMs - performance.now()));
         await observer.goto(requireHttpUrl(url).href, { waitUntil: "domcontentloaded", timeout });
@@ -5542,7 +5697,13 @@ export class KikuOracleEngine {
         }, options.targetSelector);
         return observer;
       };
-      const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now());
+      const visit = new RouteVisit(
+        created.page,
+        options.url,
+        !!options.allowRedirects,
+        () => probeStart + budgetMs - performance.now(),
+        redirectStubMarker
+      );
       let opened = false;
       let documentLoadMs = 0;
       let sample = newSample();
@@ -5643,6 +5804,7 @@ export class KikuOracleEngine {
         const mapCache = new Map<string, CachedSourceMapEntry | null>();
         const resolvedCache = new Map<string, string | null>();
         const fetchModule = async (url: string): Promise<{ text: string; sourceMapHeader: string | null } | null> => {
+          if (loopbackOnly && !isStrictLoopbackUrl(url)) return null;
           const leftMs = probeStart + budgetMs - performance.now();
           if (leftMs <= 0) return null;
           const resp = await context.request.get(url, {

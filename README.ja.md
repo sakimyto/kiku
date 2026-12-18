@@ -87,7 +87,7 @@ npx @sakimyto/kiku init --harness
 npx @sakimyto/kiku init --harness claude --url http://localhost:3000
 ```
 
-`kiku hook <claude|cursor|codex> <post-edit|stop>` は作業ディレクトリ内の編集 UI ファイルへの読み取り専用静的検査（`post-edit`）と、任意で外部リダイレクトや外部通信を抑止したループバック専用の実ブラウザ検査（`stop --url`）を実行し、無限ループ防止（`stop_hook_active`・Cursor `status !== "completed"` / `loop_count` 上限）・単一行 JSON 出力・停止中サーバー時の 0% 誤検出スキップを備えています。再実行時も既存設定や独自・連結コマンドを保持し、作業外へのシンボリックリンク・ハードリンク先は書き換えません（Codex CLI では `/hooks` または設定の `[features]` `hooks` でフックを有効化してください）。
+`kiku hook <claude|cursor|codex> <post-edit|stop>` は作業ディレクトリ内の編集 UI ファイルへの読み取り専用静的検査（`post-edit`）と、任意でブラウザコンテキスト全体の HTTP(S)・WebSocket・popup 通信をループバックに限定する実ブラウザ検査（`stop --url`）を実行し、無限ループ防止（`stop_hook_active`・Cursor `status !== "completed"` / `loop_count` 上限）・読み込んだ契約の JS `console.*` / `process.stdout` を stderr へ逃がした単一行 JSON 出力・停止中サーバー時の 0% 誤検出スキップを備えています。再実行時も既存設定・独自/連結コマンド・既存ファイル権限を保持し、シンボリックリンク・ハードリンク先は書き換えません（Codex CLI では `/hooks` または設定の `[features]` `hooks` でフックを有効化してください）。
 
 ## なぜ UI 状態オラクルか（実測ベンチマーク）
 

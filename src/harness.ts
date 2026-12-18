@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseContractBoundary } from "./contract.ts";
@@ -180,6 +180,24 @@ export function isKikuHookCommand(command: unknown, client: HarnessClient, event
   return new RegExp(`^${prefix}\\s+hook\\s+${client}\\s+${event}${urlPart}(?:\\s+--strict-policy)?$`).test(trimmed);
 }
 
+function matcherCoversRequired(existingMatcher: unknown, requiredMatcher: string): boolean {
+  if (typeof existingMatcher !== "string") return false;
+  const trimmed = existingMatcher.trim();
+  if (!trimmed) return false;
+  if (trimmed === "*" || trimmed === ".*") return true;
+  const existingBranches = new Set(
+    trimmed
+      .split("|")
+      .map((part) => part.trim())
+      .filter(Boolean)
+  );
+  return requiredMatcher
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .every((tok) => existingBranches.has(tok));
+}
+
 function mergeRuleHookEventArray(
   existingRawList: unknown,
   relPath: string,
@@ -199,35 +217,68 @@ function mergeRuleHookEventArray(
     if (!isPlainObject(rule)) {
       throw new Error(`Invalid hook rule object in ${relPath} for ${client} ${event}`);
     }
+    const ruleMatcher = ownProp(rule, "matcher");
+    if (ruleMatcher !== undefined && typeof ruleMatcher !== "string") {
+      throw new Error(`Invalid hook matcher in ${relPath} for ${client} ${event}: expected string`);
+    }
     const ruleHooks = ownProp(rule, "hooks");
-    if (ruleHooks !== undefined && !Array.isArray(ruleHooks)) {
+    if (!Array.isArray(ruleHooks)) {
       throw new Error(`Invalid nested hooks array in ${relPath} for ${client} ${event}`);
     }
-    if (!ruleHooks) {
-      outRules.push({ ...rule });
-      continue;
+
+    for (const h of ruleHooks) {
+      if (!isPlainObject(h)) {
+        throw new Error(`Invalid hook entry in ${relPath} for ${client} ${event}: expected object`);
+      }
+      const hType = ownProp(h, "type");
+      if (hType !== undefined && (typeof hType !== "string" || hType.trim().length === 0)) {
+        throw new Error(`Invalid hook type in ${relPath} for ${client} ${event}`);
+      }
+      const hCommand = ownProp(h, "command");
+      if (hCommand !== undefined && (typeof hCommand !== "string" || hCommand.trim().length === 0)) {
+        throw new Error(`Invalid hook command in ${relPath} for ${client} ${event}`);
+      }
+      if ((hType === undefined || hType === "command") && (typeof hCommand !== "string" || hCommand.trim().length === 0)) {
+        throw new Error(`Missing hook command in ${relPath} for ${client} ${event}`);
+      }
+      const hTimeout = ownProp(h, "timeout");
+      if (hTimeout !== undefined && (typeof hTimeout !== "number" || !Number.isFinite(hTimeout) || hTimeout <= 0)) {
+        throw new Error(`Invalid hook timeout in ${relPath} for ${client} ${event}`);
+      }
     }
 
-    const nextHooks: unknown[] = [];
+    const ruleHasOther = ruleHooks.some(
+      (h) => !isKikuHookCommand(ownProp(h as Record<string, unknown>, "command"), client, event)
+    );
+    const ruleCompatible =
+      matcher !== undefined
+        ? !ruleHasOther || matcherCoversRequired(ruleMatcher, matcher)
+        : !ruleHasOther || ruleMatcher === undefined;
+
+    const nextHooks: Record<string, unknown>[] = [];
     let ruleHadKiku = false;
     let ruleKeptOther = false;
-    for (const h of ruleHooks) {
-      if (isPlainObject(h) && isKikuHookCommand(ownProp(h, "command"), client, event)) {
+    for (const h of ruleHooks as Record<string, unknown>[]) {
+      if (isKikuHookCommand(ownProp(h, "command"), client, event)) {
         ruleHadKiku = true;
-        if (!insertedOrUpdated) {
+        if (ruleCompatible && !insertedOrUpdated) {
           nextHooks.push({ ...h, ...desiredEntry });
           insertedOrUpdated = true;
         }
       } else {
         ruleKeptOther = true;
-        nextHooks.push(isPlainObject(h) ? { ...h } : h);
+        nextHooks.push({ ...h });
       }
     }
 
     if (!ruleHadKiku || ruleKeptOther || nextHooks.length > 0) {
       const nextRule: Record<string, unknown> = { ...rule, hooks: nextHooks };
-      if (matcher && ruleHadKiku && !ruleKeptOther) {
-        nextRule.matcher = matcher;
+      if (ruleHadKiku && !ruleKeptOther) {
+        if (matcher) {
+          nextRule.matcher = matcher;
+        } else {
+          delete nextRule.matcher;
+        }
       }
       outRules.push(nextRule);
     }
@@ -260,7 +311,15 @@ function mergeCursorHookArray(
     if (!isPlainObject(entry)) {
       throw new Error(`Invalid hook entry in ${relPath} for cursor ${event}`);
     }
-    if (isKikuHookCommand(ownProp(entry, "command"), "cursor", event)) {
+    const entryCommand = ownProp(entry, "command");
+    if (typeof entryCommand !== "string" || entryCommand.trim().length === 0) {
+      throw new Error(`Invalid hook command in ${relPath} for cursor ${event}`);
+    }
+    const entryTimeout = ownProp(entry, "timeout");
+    if (entryTimeout !== undefined && (typeof entryTimeout !== "number" || !Number.isFinite(entryTimeout) || entryTimeout <= 0)) {
+      throw new Error(`Invalid hook timeout in ${relPath} for cursor ${event}`);
+    }
+    if (isKikuHookCommand(entryCommand, "cursor", event)) {
       if (!insertedOrUpdated) {
         out.push({ ...entry, ...desiredEntry });
         insertedOrUpdated = true;
@@ -353,6 +412,7 @@ interface PlannedHarnessAction {
   readonly outPath: string;
   readonly status: "create" | "update" | "unchanged" | "refused";
   readonly content?: string;
+  readonly mode?: number;
 }
 
 interface HarnessPlan {
@@ -448,7 +508,7 @@ function buildHarnessPlan(
         skippedFiles.push(outPath);
         continue;
       }
-      actions.push({ client, outPath, status: "update", content: nextRaw });
+      actions.push({ client, outPath, status: "update", content: nextRaw, mode: stat.mode & 0o777 });
       updatedFiles.push(outPath);
       continue;
     }
@@ -510,7 +570,10 @@ export function writeHarnessFiles(
     }
     const tmpPath = join(dirname(action.outPath), `.kiku-hook-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
     try {
-      writeFileSync(tmpPath, action.content!, { flag: "wx" });
+      writeFileSync(tmpPath, action.content!, { flag: "wx", mode: action.mode ?? 0o600 });
+      if (process.platform !== "win32" && action.mode !== undefined) {
+        chmodSync(tmpPath, action.mode);
+      }
       renameSync(tmpPath, action.outPath);
     } catch (err) {
       try {
@@ -625,26 +688,27 @@ export function extractEditedPaths(client: HarnessClient, payload: Record<string
     pushPathCandidate(seen, out, ownProp(toolResponse, "file_path"));
   }
 
-  const toolName = ownProp(payload, "tool_name");
-  const patchText = ownProp(payload, "patch");
-  const toolInputRaw = typeof toolInput === "string" ? toolInput : undefined;
-  const toolInputPatch = isPlainObject(toolInput) ? ownProp(toolInput, "patch") : undefined;
-  const toolInputInput = isPlainObject(toolInput) ? ownProp(toolInput, "input") : undefined;
-  const toolInputRawInput = isPlainObject(toolInput) ? ownProp(toolInput, "raw_input") : undefined;
-  const toolInputCommand = isPlainObject(toolInput) ? ownProp(toolInput, "command") : undefined;
+  const rawToolName = ownProp(payload, "tool_name");
+  const toolName = typeof rawToolName === "string" && rawToolName.trim().length > 0 ? rawToolName.trim() : undefined;
+  const isApplyPatchTool = toolName === "apply_patch";
+  const hasExplicitNonPatchTool = toolName !== undefined && !isApplyPatchTool;
 
-  if (
-    client === "codex" ||
-    toolName === "apply_patch" ||
-    typeof patchText === "string" ||
-    typeof toolInputRaw === "string" ||
-    typeof toolInputPatch === "string" ||
-    typeof toolInputInput === "string" ||
-    typeof toolInputRawInput === "string"
-  ) {
-    const commandPatch = client === "codex" || toolName === "apply_patch" ? toolInputCommand : undefined;
-    for (const rawPatch of [patchText, toolInputRaw, toolInputPatch, toolInputInput, toolInputRawInput, commandPatch]) {
-      if (typeof rawPatch === "string") extractPatchPaths(rawPatch, seen, out);
+  const patchText = ownProp(payload, "patch");
+  const toolInputPatch = isPlainObject(toolInput) ? ownProp(toolInput, "patch") : undefined;
+  for (const explicitPatch of [patchText, toolInputPatch]) {
+    if (typeof explicitPatch === "string") extractPatchPaths(explicitPatch, seen, out);
+  }
+
+  if (!hasExplicitNonPatchTool) {
+    const toolInputRaw = typeof toolInput === "string" ? toolInput : undefined;
+    const toolInputInput = isPlainObject(toolInput) ? ownProp(toolInput, "input") : undefined;
+    const toolInputRawInput = isPlainObject(toolInput) ? ownProp(toolInput, "raw_input") : undefined;
+    const toolInputCommand = isPlainObject(toolInput) ? ownProp(toolInput, "command") : undefined;
+    for (const candidatePatch of [toolInputRaw, toolInputInput, toolInputRawInput, toolInputCommand]) {
+      if (typeof candidatePatch !== "string") continue;
+      if (isApplyPatchTool || candidatePatch.trimStart().startsWith("*** Begin Patch")) {
+        extractPatchPaths(candidatePatch, seen, out);
+      }
     }
   }
 
@@ -947,8 +1011,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
     }
   } else {
     const scanTarget = options.target ? canonicalPath(resolve(projectRoot, options.target)) : canonRoot;
-    const containmentRoot = isWithin(canonRoot, scanTarget) ? canonRoot : scanTarget;
-    if (existsSync(scanTarget)) {
+    if (isWithin(canonRoot, scanTarget) && existsSync(scanTarget)) {
       const rawFiles = collectSources([scanTarget], {
         allowAnyRootFile: true,
         excludeTests: !options.includeTests,
@@ -956,7 +1019,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
       const seenFiles = new Set<string>();
       for (const file of rawFiles) {
         const real = canonicalPath(file);
-        if (!isWithin(containmentRoot, real)) continue;
+        if (!isWithin(canonRoot, real)) continue;
         if (!seenFiles.has(real)) {
           seenFiles.add(real);
           files.push(real);
@@ -965,9 +1028,14 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
     }
   }
 
+  const safeTarget =
+    options.target && isWithin(canonRoot, canonicalPath(resolve(projectRoot, options.target)))
+      ? canonicalPath(resolve(projectRoot, options.target))
+      : ".";
+
   const sources = resolveProjectSources({
     cwd: canonRoot,
-    target: options.target ? resolve(projectRoot, options.target) : ".",
+    target: safeTarget,
     explicit: {
       designMdPath: options.designMdPath ? resolve(projectRoot, options.designMdPath) : undefined,
       themeCssPath: options.themeCssPath ? resolve(projectRoot, options.themeCssPath) : undefined,
@@ -1007,6 +1075,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
           contract,
           viewports: ["1280x800", "375x812"],
           blockMutations: "always",
+          allowRedirects: true,
           loopbackOnly: true,
           timeoutBudgetMs: options.budgetMs ?? 10000,
         });

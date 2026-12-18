@@ -87,7 +87,7 @@ npx @sakimyto/kiku init --harness
 npx @sakimyto/kiku init --harness claude --url http://localhost:3000
 ```
 
-`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, blocking external redirects/subresources), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), keeps stdout strictly single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and refuse symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
+`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, enforcing context-wide HTTP(S)/WebSocket/popup loopback boundaries), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), redirects JS `console.*`/`process.stdout` writes from loaded project contracts to stderr so CLI stdout emits single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and existing file permissions while refusing symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
 
 ## Why a UI State Oracle? (Measured Benchmark)
 
