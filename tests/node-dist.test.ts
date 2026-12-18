@@ -168,8 +168,10 @@ describe("Node.js dist build and zero-browser core boundary", () => {
         const commands = [...help.stdout.matchAll(/^  kiku (\S+)/gm)].map(match => match[1]);
         expect(commands).toEqual([
           "init", "add", "check", "feedback", "demo", "verify", "probe-size", "probe-menu", "audit",
-          "compile", "typegen", "context", "mcp", "doctor", "version",
+          "compile", "typegen", "context", "mcp", "hook", "doctor", "version",
         ]);
+        expect(help.stdout).toContain("--harness [claude|cursor|codex|all]");
+        expect(help.stdout).toContain("kiku hook <claude|cursor|codex> <post-edit|stop>");
         expect(help.stdout).toContain("kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]");
         expect(help.stdout).toContain("\n    kiku feedback gaps [--format json|pretty]  ");
         expect(help.stdout).toContain("kiku demo [--format pretty|json]");
@@ -389,7 +391,10 @@ describe("Node.js dist build and zero-browser core boundary", () => {
           `const specifiers = ${JSON.stringify(specifiers)};`,
           'const [root] = await Promise.all(specifiers.map((specifier) => import(specifier)));',
           'for (const removed of ["primitives", "elements", "theme", "esbuild", "postcss", "next"]) { await assert.rejects(import("@sakimyto/kiku/" + removed), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); }',
-          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "computeOfpReproHash", "createOfpCapsule", "createOfpPackageCapsule", "createStaticCheckSession", "defineContract", "emitContractCss", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "parseOfpCapsule", "runDoctor", "runStaticCheck", "scaffoldProject", "serializeOfpCapsule", "startMcpStdioServer", "transformSource", "validateOfpRecipe"]);',
+          'assert.deepEqual(Object.keys(root).sort(), ["CONTRACT_PRESETS", "INVARIANT_TO_VIOLATIONS", "KIKU_PACKAGE_NAME", "KIKU_PRESETS", "KIKU_VERSION", "VIOLATION_TO_INVARIANT", "auditContractMatrix", "compileSourceFiles", "computeOfpReproHash", "createOfpCapsule", "createOfpPackageCapsule", "createStaticCheckSession", "defineContract", "emitContractCss", "evaluateAgentHook", "formatCompactContract", "formatMultiRoutePretty", "formatMultiRouteSarif", "formatOraclePretty", "formatOracleSarif", "formatStaticPretty", "formatStaticSarif", "generateAuditReportHtml", "generateCompactContext", "generateContractDts", "generateContractJsonSchema", "generateContractTypes", "handleMcpRequest", "initProject", "parseContractBoundary", "parseOfpCapsule", "runDoctor", "runStaticCheck", "scaffoldProject", "serializeOfpCapsule", "startMcpStdioServer", "transformSource", "validateLoopbackHarnessUrl", "validateOfpRecipe", "writeHarnessFiles"]);',
+          'assert.equal(root.validateLoopbackHarnessUrl("http://localhost:3000"), "http://localhost:3000");',
+          'assert.throws(() => root.validateLoopbackHarnessUrl("https://example.com"));',
+          'assert.deepEqual((await root.evaluateAgentHook({ client: "claude", event: "stop", payload: { stop_hook_active: true } })).output, {});',
           'const capsule = root.createOfpCapsule("menu-tab");',
           'assert.deepEqual(root.parseOfpCapsule(root.serializeOfpCapsule(capsule)), capsule);',
           'assert.match(root.computeOfpReproHash(capsule), /^sha256:[0-9a-f]{64}$/);',

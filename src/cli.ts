@@ -37,6 +37,16 @@ import {
   exportTypeScriptTokens,
 } from "./exporters.ts";
 import { formatFiles } from "./format-classes.ts";
+import {
+  evaluateAgentHook,
+  HARNESS_CLIENTS,
+  readHookStdin,
+  validateLoopbackHarnessUrl,
+  writeHarnessFiles,
+  type HarnessClient,
+  type HarnessTarget,
+  type HookEvent,
+} from "./harness.ts";
 import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
 import { compareCssParity, generateParityReportHtml } from "./parity.ts";
 import { generateAccessiblePalette } from "./palette.ts";
@@ -177,7 +187,17 @@ const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } 
 const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
-  init: { preset: ["minimal", "editorial", "industrial"], brand: value, "high-contrast": bool, mcp: bool, ci: bool, force: bool, ai: [...aiTargets, "all"] },
+  init: {
+    preset: ["minimal", "editorial", "industrial"],
+    brand: value,
+    "high-contrast": bool,
+    mcp: bool,
+    ci: bool,
+    force: bool,
+    ai: [...aiTargets, "all"],
+    harness: [...HARNESS_CLIENTS, "all"],
+    url: value,
+  },
   add: { format: ["html", "react", "vue"], out: value, "no-assets": bool, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
   palette: { brand: value, name: value, "high-contrast": bool, out: value,
     format: ["summary", "contract-json", "contract-ts", "design-md", "dtcg", "css", "css-vars", "figma-variables", "tailwind-v4", "ts"] },
@@ -208,6 +228,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   "probe-size": { target: value, observe: value, "min-height": value, viewport: value, budget: value },
   audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value, routes: value },
   lsp: contractFlags, mcp: {},
+  hook: { ...staticFlags, target: value, url: value, budget: value, "max-loops": value, browser: liveFlags.browser },
 };
 
 function validateArguments(cmd: string, args: readonly string[]): string[] {
@@ -236,14 +257,14 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     }
     if (raw === undefined) {
       const next = args[i + 1];
-      if (name === "ai" && (!next || next.startsWith("-"))) continue;
+      if ((name === "ai" || name === "harness") && (!next || next.startsWith("-"))) continue;
       if (next !== undefined && !next.startsWith("-")) raw = args[++i];
     }
     if (!raw?.trim()) {
       if (name === "budget" || name === "timeout-budget-ms" || name === "server-timeout") {
         throw new Error(`${flag} requires a positive integer in milliseconds`);
       }
-      if (name === "max-routes") {
+      if (name === "max-routes" || name === "max-loops") {
         throw new Error(`${flag} requires a positive integer`);
       }
       throw new Error(`${flag} requires a value`);
@@ -255,7 +276,7 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   }
   const maxArgs = cmd === "add" ? Infinity
     : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
-      ? 0 : cmd === "diff" || cmd === "feedback" ? 2 : 1;
+      ? 0 : cmd === "diff" || cmd === "feedback" || cmd === "hook" ? 2 : 1;
   if (cmd === "feedback") {
     const gaps = positionals[0] === "gaps";
     if (gaps ? positionals.length !== 1 || seen.has("--replay") || seen.has("--browser")
@@ -265,6 +286,28 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   }
   if (cmd === "feedback" && seen.has("--browser") && !hasFlag(args, "--replay")) {
     throw new Error("feedback --browser requires --replay");
+  }
+  if (cmd === "hook") {
+    const client = positionals[0];
+    const event = positionals[1];
+    if (positionals.length !== 2 || !HARNESS_CLIENTS.includes(client as HarnessClient) || (event !== "post-edit" && event !== "stop")) {
+      throw new Error(
+        "Usage: kiku hook <claude|cursor|codex> <post-edit|stop> [--target dir] [--url <loopback-url>] [--strict-policy] [--include-tests] [--budget ms] [--max-loops n] [--browser chromium|firefox|webkit]"
+      );
+    }
+    if (seen.has("--url")) {
+      if (event !== "stop") throw new Error("hook --url is only supported with the stop event");
+      validateLoopbackHarnessUrl(getFlag(args, "--url")!);
+    }
+    if (seen.has("--target") && !existsSync(resolve(process.cwd(), getFlag(args, "--target")!))) {
+      throw new Error(`Target does not exist: ${getFlag(args, "--target")}`);
+    }
+    if (seen.has("--max-loops")) parsePositiveIntFlag(args, "--max-loops", "");
+    if (seen.has("--budget")) parsePositiveIntFlag(args, "--budget", " in milliseconds");
+  }
+  if (cmd === "init" && seen.has("--url")) {
+    if (!seen.has("--harness")) throw new Error("init --url requires --harness");
+    validateLoopbackHarnessUrl(getFlag(args, "--url")!);
   }
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
@@ -343,7 +386,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku - Zero-test live UI state oracle & design-contract checker",
         "",
         "Commands:",
-        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]]  Scaffold a project contract",
+        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--url <loopback-url>]  Scaffold a project contract and optional agent harness",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
@@ -359,6 +402,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
+        "  kiku hook <claude|cursor|codex> <post-edit|stop> [--url <loopback-url>] [--strict-policy]  Evaluate agent lifecycle hooks (JSON on stdout)",
         "  kiku doctor [target] [--strict]  Check the environment and contract",
         "  kiku version (also --version, -v)  Print the installed version",
       ].join("\n")
@@ -443,14 +487,27 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const preset = presetArg as KikuPresetName | undefined;
       const brand = getFlag(rest, "--brand");
       const highContrast = hasFlag(rest, "--high-contrast");
-      const includeMcp = hasFlag(rest, "--mcp");
+      const harnessValue = getFlag(rest, "--harness");
+      const harnessTarget = valueFlagMatches(rest, "--harness").length
+        ? (!harnessValue || harnessValue.startsWith("-") ? "all" : (harnessValue as HarnessTarget))
+        : undefined;
+      const harnessUrlRaw = getFlag(rest, "--url");
+      const harnessUrl = harnessUrlRaw ? validateLoopbackHarnessUrl(harnessUrlRaw) : undefined;
+      const includeMcp = hasFlag(rest, "--mcp") || Boolean(harnessTarget);
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
 
       const aiValue = getFlag(rest, "--ai");
-      const aiTarget = valueFlagMatches(rest, "--ai").length
+      const explicitAiTarget = valueFlagMatches(rest, "--ai").length
         ? (!aiValue || aiValue.startsWith("-") ? "default" : aiValue as AiRulesTarget | "all")
         : undefined;
+      const harnessAiMap: Record<HarnessTarget, AiRulesTarget | "all"> = {
+        claude: "claude",
+        cursor: "cursor",
+        codex: "agents",
+        all: "all",
+      };
+      const aiTarget = explicitAiTarget ?? (harnessTarget ? harnessAiMap[harnessTarget] : undefined);
 
       const scaffolded = scaffoldProject(dir, {
         preset,
@@ -491,6 +548,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         skippedFiles.push(...aiRes.skippedFiles);
       }
 
+      const harnessRes = harnessTarget
+        ? writeHarnessFiles(dir, harnessTarget, {
+            url: harnessUrl,
+            force,
+          })
+        : undefined;
+      if (harnessRes) {
+        createdFiles.push(...harnessRes.createdFiles);
+        skippedFiles.push(...harnessRes.skippedFiles);
+      }
+
       const detectedStack = detectStack(dir);
       const nextSteps = [
         "kiku add buttons modal (" + (detectedStack ? "detected format: " + detectedStack.format : "default format: react") + ")",
@@ -499,6 +567,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku verify " + (detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl",
       ];
       if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
+      if (harnessRes) {
+        nextSteps.push(`Hooks installed for ${harnessRes.clients.join(", ")}`);
+        if (harnessTarget === "codex" || harnessTarget === "all") {
+          nextSteps.push("In Codex CLI, enable hooks via /hooks or codex_hooks in config");
+        }
+        if (harnessUrl) {
+          nextSteps.push(`Live stop-gate configured for ${harnessUrl}`);
+        }
+      }
 
       console.log(
         JSON.stringify(
@@ -507,9 +584,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             contractPath: scaffolded.contractPath,
             createdFiles,
             skippedFiles,
+            ...(harnessRes ? { updatedFiles: harnessRes.updatedFiles } : {}),
             ...(preset ? { preset } : {}),
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
+            ...(harnessTarget ? { harness: harnessTarget } : {}),
+            ...(harnessUrl ? { harnessUrl } : {}),
             ...(includeMcp ? { mcpConfig } : {}),
             ...(includeMcp && process.platform === "win32" ? {
               mcpLaunchHint: "If your MCP client cannot launch npx on Windows, set command to cmd.exe and prepend /d, /c, npx to args.",
@@ -1554,6 +1634,35 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     if (cmd === "mcp") {
       const { startMcpStdioServer } = await import("./mcp.ts");
       await startMcpStdioServer();
+      return 0;
+    }
+
+    if (cmd === "hook") {
+      const client = positionals[0] as HarnessClient;
+      const event = positionals[1] as HookEvent;
+      const { raw, truncated } = await readHookStdin(process.stdin);
+      const result = await evaluateAgentHook({
+        client,
+        event,
+        cwd,
+        target: getFlag(rest, "--target"),
+        rawStdin: raw,
+        stdinTruncated: truncated,
+        contractPath: getFlag(rest, "--contract"),
+        designMdPath: getFlag(rest, "--design"),
+        themeCssPath: getFlag(rest, "--theme"),
+        tokensJsonPath: getFlag(rest, "--tokens"),
+        strictPolicy: hasFlag(rest, "--strict-policy"),
+        includeTests: hasFlag(rest, "--include-tests"),
+        url: getFlag(rest, "--url"),
+        budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
+        maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
+        browser: getBrowserFlag(rest),
+      });
+      if (result.stderrNote) {
+        console.error(result.stderrNote);
+      }
+      console.log(JSON.stringify(result.output));
       return 0;
     }
 

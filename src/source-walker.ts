@@ -1,7 +1,24 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-const SOURCE_FILE = /\.(tsx|jsx|html|htm|astro|svelte|vue)$/i;
+export const SOURCE_FILE = /\.(tsx|jsx|html|htm|astro|svelte|vue)$/i;
+
+export function isSupportedUiSourceFile(filePath: string): boolean {
+  return SOURCE_FILE.test(filePath);
+}
+
+export function isTestSourcePath(relPosixPath: string): boolean {
+  const segments = relPosixPath.split("/").filter((s) => s.length > 0 && s !== ".");
+  const file = segments.at(-1) ?? "";
+  return /\.(test|spec)\.[^.]+$/i.test(file) || segments.slice(0, -1).includes("__tests__");
+}
+
+export function hasIgnoredDirectorySegment(relPosixPath: string, includeDist = false): boolean {
+  const segments = relPosixPath.split("/").filter((s) => s.length > 0 && s !== ".");
+  return segments.some(
+    (seg) => seg.startsWith(".") || seg === "node_modules" || (!includeDist && seg === "dist")
+  );
+}
 
 function statSourcePath(path: string) {
   const entry = lstatSync(path);

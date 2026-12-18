@@ -77,6 +77,18 @@ codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 npm パッケージには [Agent Skill](skills/kiku/SKILL.md) が同梱されています。エージェントに「手元の検証用アプリで `kiku_verify` を実行し、指摘されたフォーカスの問題を直してから同じ検査を繰り返し、`delta` を確認して」と依頼できます。
 
+### AI エージェント用ゼロバイパス・ハーネス（`init --harness` / `hook`）
+
+デザイン契約・`.mcp.json`・クライアント別ルールに加え、Claude Code（`.claude/settings.json`）・Cursor（`.cursor/hooks.json`）・Codex CLI（`.codex/hooks.json`）の既存設定を壊さずにライフサイクルフックを一括設定できます。
+
+```sh
+npx @sakimyto/kiku init --harness
+# 任意: 完了時にローカル開発サーバーの実ブラウザ検査も強制する場合
+npx @sakimyto/kiku init --harness claude --url http://localhost:3000
+```
+
+`kiku hook <claude|cursor|codex> <post-edit|stop>` は編集された UI ファイルへの読み取り専用静的検査（`post-edit`）と、任意でループバック URL への実ブラウザ検査（`stop --url`）を実行し、無限ループ防止（`stop_hook_active`・Cursor `loop_count` 上限）と停止中サーバー時の 0% 誤検出スキップを備えています。再実行しても既存ユーザー設定や他フックは保持されます（Codex CLI では `/hooks` または `codex_hooks` 設定でフックを有効化してください）。
+
 ## なぜ UI 状態オラクルか（実測ベンチマーク）
 
 2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを使い、[`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) で `bun run bench:moat` を実行しました。
@@ -272,7 +284,7 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 
 | コマンド | 用途 |
 | --- | --- |
-| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--ai` 対応） |
+| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--ai`・`--harness [claude\|cursor\|codex\|all]`・`--url <loopback-url>` 対応） |
 | `add` | 100 種類のゼロ依存検証済みコンポーネントを出力する（`--format html\|react\|vue`・`--out`・`--list`・`--dry-run`・`--force`） |
 | `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
 | `verify` | 画面・`--routes`・または `--crawl`（`--max-routes N`）で動的 UI 状態を実ブラウザ検査する（`--cmd "npm run dev"` 自動起動・`--screenshots-dir` 失敗証跡 PNG 保存・`--report-html` 証跡埋め込み・`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
@@ -281,6 +293,7 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 | `context` | 人やコーディングエージェント向けに契約の要点を出す |
 | `mcp` | 8 つの MCP ツール（`kiku_check`・`kiku_verify`・`kiku_audit`・`kiku_propose_fix`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_find_component`・`kiku_generate_palette`、CLI 対等オプション `crawl`・`maxRoutes`・`routes`・`budgetMs`・`browser`・`allowRedirects`・単体プローブ `delta` 分離）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
+| `hook` | Claude Code・Cursor・Codex CLI の `post-edit` / `stop` フック入力（stdin JSON）を受け、読み取り専用静的検査・任意 `--url` 実ブラウザ検査・ループ抑止を適用して JSON で応答する |
 | `doctor` | 実行環境と契約を診断する |
 | `version` | インストール済みのバージョンを表示する |
 

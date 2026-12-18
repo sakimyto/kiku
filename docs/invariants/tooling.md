@@ -108,6 +108,10 @@ Every checker is also run once against a deliberately broken variant (a mutant),
 | MCP-SERVE | cli · `mcp` | `kiku mcp` answers a request on stdin. | tested (fixed in v2.0.0) | Previously exited 0 with empty stdout because `startMcpStdioServer` resolved on listener attach. Fixed in v2.0.0: waits for stdin EOF and flushes stdout before exiting. |
 | CLI-EXIT-PROTO | cli · `runCli` | Every `Object.prototype` name as a command returns 2. | exhaustive + deductive | 12 names. `runCli` dispatches with an if-chain of string compares (cli.ts:189-1031). |
 | CLI-EXIT-UNKNOWN | cli · `runCli` | Random unknown command names return 2. | tested | 50 names, seed `0xc11`. |
+| HARNESS-LOOP-GUARD | harness · `evaluateAgentHook` | Stop hooks with `stop_hook_active: true`, Cursor non-completed status, or `loop_count >= maxLoops` always return `{}` immediately. | tested | Verified across Claude, Cursor, and Codex even on broken workspaces (`tests/harness.test.ts`); loop-guard mutant rejected. |
+| HARNESS-LOOPBACK-URL | harness · `validateLoopbackHarnessUrl` | Only clean `http(s)` URLs on `localhost`, `127.0.0.1`, or `[::1]` without credentials, fragments, or shell metacharacters are accepted. | tested | Verified against SSRF hosts, credentials, fragments, `%`/shell metacharacters (`tests/harness.test.ts`); permissive URL mutant rejected. |
+| HARNESS-MERGE-IDEMP | harness · `writeHarnessFiles` | Installing hooks preserves existing user settings/hooks, avoids duplicate kiku entries on rerun, refuses symlinks outside the workspace, and fails closed on invalid JSON unless `--force`. | tested | Verified across `.claude/settings.json`, `.cursor/hooks.json`, and `.codex/hooks.json` (`tests/harness.test.ts`). |
+| HARNESS-CONTAINMENT | harness · `evaluateAgentHook` / `filterWorkspaceUiFiles` | `post-edit` hooks ignore non-UI/test/ignored-dir files, missing files, path traversal, and symlinks escaping the workspace, and never write `.kiku/manifest.json`. | tested | Verified across `apply_patch` headers, symlink escapes, malformed/oversize stdin, and static+live probes (`tests/harness.test.ts`). |
 
 ### File walkers
 
