@@ -745,24 +745,58 @@ describe("kiku init --harness & kiku hook", () => {
               expect(existsSync(importMarker)).toBe(false);
             }
 
-            // CJS local helper requiring outside file must also fail closed BEFORE execution.
+            // CJS local helper requiring outside file (explicit .cjs, extensionless .js, or symlinked) must fail closed with 0 reads & 0 execution.
+            const extJsMarker = join(extDir, "shared-js-executed.txt");
             writeFileSync(
-              join(symDir, "base.cjs"),
-              `module.exports = require(${JSON.stringify(resolve(extDir, "shared.cjs"))});\n`
+              join(extDir, "shared.js"),
+              `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(extJsMarker)}, "pwned"); module.exports = { layers: ["base"] };\n`
             );
+            const cjsTargets: Array<{ spec: string; marker: string }> = [
+              { spec: resolve(extDir, "shared.cjs"), marker: cjsMarker },
+              { spec: resolve(extDir, "shared"), marker: extJsMarker },
+            ];
+            if (process.platform !== "win32") {
+              symlinkSync(join(extDir, "shared.js"), join(symDir, "linked-shared.js"));
+              cjsTargets.push({ spec: "./linked-shared", marker: extJsMarker });
+            }
             writeFileSync(
               join(symDir, "base.ts"),
               `import helper from "./base.cjs"; export default helper;\n`
             );
-            for (const cliPath of [DIST_CLI, CLI_TS]) {
-              const cjsRes = runCliProc(cliPath, ["hook", "claude", "stop"], {
-                cwd: symDir,
-                input: JSON.stringify({ stop_hook_active: false }),
-              });
-              expect(cjsRes.status).toBe(2);
-              expect(cjsRes.stdout).toBe("");
-              expect(cjsRes.stderr).toContain("outside workspace root");
-              expect(existsSync(cjsMarker)).toBe(false);
+            for (const { spec, marker } of cjsTargets) {
+              writeFileSync(join(symDir, "base.cjs"), `module.exports = require(${JSON.stringify(spec)});\n`);
+              for (const cliPath of [DIST_CLI, CLI_TS]) {
+                const cjsRes = runCliProc(cliPath, ["hook", "claude", "stop"], {
+                  cwd: symDir,
+                  input: JSON.stringify({ stop_hook_active: false }),
+                });
+                expect(cjsRes.status).toBe(2);
+                expect(cjsRes.stdout).toBe("");
+                expect(cjsRes.stderr).toContain("outside workspace root");
+                expect(existsSync(marker)).toBe(false);
+              }
+              const readProbe = [
+                'import fs from "node:fs";',
+                'import { syncBuiltinESMExports } from "node:module";',
+                'import { pathToFileURL } from "node:url";',
+                'const origRead = fs.readFileSync;',
+                'const reads = [];',
+                'fs.readFileSync = (...args) => { reads.push(String(args[0])); return origRead(...args); };',
+                'syncBuiltinESMExports();',
+                `const { evaluateAgentHook } = await import(pathToFileURL(${JSON.stringify(DIST_HARNESS)}).href);`,
+                `const symDir = ${JSON.stringify(symDir)};`,
+                `const extDir = ${JSON.stringify(extDir)};`,
+                'let msg = "";',
+                'try { await evaluateAgentHook({ client: "claude", event: "stop", cwd: symDir, payload: { stop_hook_active: false } }); } catch (e) { msg = String(e); }',
+                'const leaked = reads.filter((p) => p.includes(extDir));',
+                'console.log(JSON.stringify({ msg, leaked }));',
+              ].join("\n");
+              const probeRes = spawnSync("node", ["--input-type=module", "-e", readProbe], { cwd: symDir, encoding: "utf8" });
+              expect(probeRes.status).toBe(0);
+              const parsed = JSON.parse(probeRes.stdout.trim());
+              expect(parsed.msg).toContain("outside workspace root");
+              expect(parsed.leaked).toEqual([]);
+              expect(existsSync(marker)).toBe(false);
             }
 
             // Positive control: in-workspace contract extending in-workspace TS helper continues to work.
@@ -931,7 +965,7 @@ describe("kiku init --harness & kiku hook", () => {
       expect(hookWarnRes.blocked).toBe(false);
       expect(hookWarnRes.output).toEqual({});
     });
-  });
+  }, 30000);
 
   test("HARNESS-LOOP-GUARD: stop hooks honor stop_hook_active, Cursor status != completed, and loop_count limit even on broken workspaces", async () => {
     await withTempWorkspace(async (dir) => {

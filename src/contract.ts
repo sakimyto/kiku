@@ -718,9 +718,18 @@ function localModulePath(spec: string, parent: string): string {
   return isAbsolute(spec) ? spec : fileURLToPath(new URL(spec, pathToFileURL(parent)));
 }
 
+class ContractContainmentError extends Error {}
+
 const cjsRequire = nodeModule.createRequire(import.meta.url);
-function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<string> {
-  const canonical = existsSync(entryPath) ? realpathSync(entryPath) : entryPath;
+function collectLocalCjsGraph(
+  entryPath: string,
+  seen = new Set<string>(),
+  canonBoundary?: string
+): Set<string> {
+  const canonical = existsSync(entryPath) ? realpathSync(entryPath) : canonicalPath(entryPath);
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+    throw new ContractContainmentError(`Contract import resolves outside workspace root: ${entryPath}`);
+  }
   if (seen.has(canonical)) return seen;
   seen.add(canonical);
   for (const key of [entryPath, canonical]) {
@@ -728,7 +737,7 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
     if (cached?.children) {
       for (const child of cached.children) {
         if (child?.filename && !child.filename.split(sep).includes("node_modules")) {
-          collectLocalCjsGraph(child.filename, seen);
+          collectLocalCjsGraph(child.filename, seen, canonBoundary);
         }
       }
     }
@@ -743,10 +752,26 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
         ) {
           const spec = node.arguments[0]!.text;
           if (isLocalSpecifier(spec)) {
+            const rawTarget = localModulePath(spec, canonical);
+            if (canonBoundary && !isWithin(canonBoundary, canonicalPath(rawTarget))) {
+              throw new ContractContainmentError(`Contract import resolves outside workspace root: ${spec}`);
+            }
             try {
-              const dep = resolveLocalModule(localModulePath(spec, canonical));
-              if (!dep.split(sep).includes("node_modules")) collectLocalCjsGraph(dep, seen);
-            } catch {
+              let dep: string;
+              try {
+                dep = nodeModule.createRequire(canonical).resolve(spec);
+              } catch {
+                dep = resolveLocalModule(rawTarget);
+              }
+              const depCanonical = existsSync(dep) ? realpathSync(dep) : canonicalPath(dep);
+              if (canonBoundary && !isWithin(canonBoundary, depCanonical)) {
+                throw new ContractContainmentError(`Contract import resolves outside workspace root: ${spec}`);
+              }
+              if (!depCanonical.split(sep).includes("node_modules")) {
+                collectLocalCjsGraph(depCanonical, seen, canonBoundary);
+              }
+            } catch (err) {
+              if (err instanceof ContractContainmentError) throw err;
               // Dynamic or missing optional require target; runtime decides.
             }
           }
@@ -754,7 +779,8 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
         ts.forEachChild(node, visit);
       };
       visit(sf);
-    } catch {
+    } catch (err) {
+      if (err instanceof ContractContainmentError) throw err;
       // Unreadable or non-JS CJS entry.
     }
   }
@@ -771,16 +797,9 @@ function freshCjsUrl(
   const canonical = existsSync(path) ? realpathSync(path) : path;
   const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
   if (canonBoundary && !isWithin(canonBoundary, canonical)) {
-    throw new Error(`Contract import resolves outside workspace root: ${path}`);
+    throw new ContractContainmentError(`Contract import resolves outside workspace root: ${path}`);
   }
-  const graph = collectLocalCjsGraph(canonical);
-  if (canonBoundary) {
-    for (const file of graph) {
-      if (!isWithin(canonBoundary, canonicalPath(file))) {
-        throw new Error(`Contract import resolves outside workspace root: ${file}`);
-      }
-    }
-  }
+  const graph = collectLocalCjsGraph(canonical, new Set(), canonBoundary);
   for (const file of graph) {
     delete cjsRequire.cache[file];
     dependencies?.add(file);
@@ -789,7 +808,7 @@ function freshCjsUrl(
   // Load via pure CommonJS (avoiding Node registerHooks' ESM-CJS re-export stub bug)
   // so transitive require("./b.cjs") executes fresh and populates require.cache.children.
   const loaded = cjsRequire(canonical);
-  for (const file of collectLocalCjsGraph(canonical)) {
+  for (const file of collectLocalCjsGraph(canonical, new Set(), canonBoundary)) {
     dependencies?.add(file);
   }
   cjsEntries?.add(canonical);
@@ -812,8 +831,9 @@ function resolveLocalModule(path: string): string {
   const candidates = [
     path, path + ".ts", path + ".mts",
     ...(path.endsWith(".js") ? [path.slice(0, -3) + ".ts", path.slice(0, -3) + ".mts"] : []),
-    path + ".mjs", path + ".cjs", path + ".json",
+    path + ".js", path + ".mjs", path + ".cjs", path + ".json",
     resolve(path, "index.ts"), resolve(path, "index.mts"), resolve(path, "index.mjs"), resolve(path, "index.js"),
+    resolve(path, "index.cjs"), resolve(path, "index.json"),
   ];
   const file = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
   if (!file) throw new Error(`Contract import does not exist: ${path}`);
