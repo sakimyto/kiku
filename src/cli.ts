@@ -1668,19 +1668,39 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const event = positionals[1] as HookEvent;
       const { raw, truncated } = await readHookStdin(process.stdin);
       const origStdoutWrite = process.stdout.write;
+      const origStdoutWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, "write");
       const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
       const consoleObj = console as unknown as Record<string, unknown>;
       const stderrConsoleObj = stderrConsole as unknown as Record<string, unknown>;
-      const consoleProto = Object.getPrototypeOf(console) as Record<string, unknown> | null;
-      const consoleMethodNames = [
-        ...new Set([
-          ...Object.getOwnPropertyNames(console),
-          ...(consoleProto ? Object.getOwnPropertyNames(consoleProto) : []),
-        ]),
-      ].filter((k) => k !== "constructor" && typeof consoleObj[k] === "function");
+      const skipConsoleKeys = new Set([
+        "constructor",
+        "Console",
+        "context",
+        "createTask",
+        "_stdoutErrorHandler",
+        "_stderrErrorHandler",
+      ]);
       const savedConsoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
-      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs via any console method (e.g. Bun console.count/group/dirxml).
-      process.stdout.write = ((
+      let stdoutPatched = false;
+      const definePatchedProperty = (
+        target: object,
+        key: string,
+        value: unknown,
+        prevDesc: PropertyDescriptor | undefined
+      ): void => {
+        if (prevDesc && !prevDesc.configurable) {
+          Object.defineProperty(target, key, { value });
+          return;
+        }
+        Object.defineProperty(target, key, {
+          value,
+          writable: true,
+          configurable: true,
+          enumerable: prevDesc?.enumerable ?? false,
+        });
+      };
+      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs via any console method (e.g. Bun console.count/group/dirxml/write or ESM node:console).
+      const redirectedStdoutWrite = ((
         chunk: Uint8Array | string,
         encoding?: BufferEncoding | ((err?: Error | null) => void),
         cb?: (err?: Error | null) => void
@@ -1693,16 +1713,34 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         return cb ? process.stderr.write(chunk, cb) : process.stderr.write(chunk);
       }) as typeof process.stdout.write;
-      for (const k of consoleMethodNames) {
-        savedConsoleDescriptors.set(k, Object.getOwnPropertyDescriptor(console, k));
-        const bound = stderrConsoleObj[k];
-        consoleObj[k] =
-          typeof bound === "function"
-            ? (bound as (...args: unknown[]) => unknown).bind(stderrConsole)
-            : (...args: unknown[]) => stderrConsole.error(...args);
-      }
+      const redirectedConsoleWrite = (chunk: Uint8Array | string): number => {
+        const bytes = typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+        process.stderr.write(chunk);
+        return bytes;
+      };
       let result;
       try {
+        definePatchedProperty(process.stdout, "write", redirectedStdoutWrite, origStdoutWriteDesc);
+        stdoutPatched = true;
+        const consoleProto = Object.getPrototypeOf(console) as Record<string, unknown> | null;
+        const consoleMethodNames = [
+          ...new Set([
+            ...Object.getOwnPropertyNames(console),
+            ...(consoleProto ? Object.getOwnPropertyNames(consoleProto) : []),
+          ]),
+        ].filter((k) => !skipConsoleKeys.has(k) && typeof consoleObj[k] === "function");
+        for (const k of consoleMethodNames) {
+          const prevDesc = Object.getOwnPropertyDescriptor(console, k);
+          const bound = stderrConsoleObj[k];
+          const replacement =
+            k === "write"
+              ? redirectedConsoleWrite
+              : typeof bound === "function"
+                ? (bound as (...args: unknown[]) => unknown).bind(stderrConsole)
+                : (...args: unknown[]) => stderrConsole.error(...args);
+          definePatchedProperty(console, k, replacement, prevDesc);
+          savedConsoleDescriptors.set(k, prevDesc);
+        }
         result = await evaluateAgentHook({
           client,
           event,
@@ -1720,10 +1758,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
           maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
           browser: getBrowserFlag(rest),
+          redirectConsoleToStderr: true,
         });
       } finally {
         if (!isDirectRun) {
-          process.stdout.write = origStdoutWrite;
+          if (stdoutPatched) {
+            if (origStdoutWriteDesc) {
+              Object.defineProperty(process.stdout, "write", origStdoutWriteDesc);
+            } else {
+              delete (process.stdout as unknown as Record<string, unknown>).write;
+            }
+          }
           for (const [k, desc] of savedConsoleDescriptors) {
             if (desc) {
               Object.defineProperty(console, k, desc);

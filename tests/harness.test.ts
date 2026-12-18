@@ -19,6 +19,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import packageJson from "../package.json";
 import { parseContractBoundary } from "../src/contract.ts";
 import {
@@ -935,6 +936,146 @@ describe("kiku init --harness & kiku hook", () => {
         expect(JSON.parse(bunLines[0]!)).toEqual(expect.objectContaining({ decision: "block" }));
         expect(bunRes.stderr).toContain("build: 1");
         expect(bunRes.stderr).toContain("late-count: 1");
+      }
+
+      // Codex v8 regressions: ESM node:console / console imports, console.Console constructor, and Bun console.write.
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'import * as nc from "node:console";',
+          'import { count as namedCount, Console as EsmConsole } from "node:console";',
+          'import defConsole from "node:console";',
+          'import * as bareConsole from "console";',
+          'nc.count("ns");',
+          'namedCount("named");',
+          'defConsole.count("def");',
+          'bareConsole.count("bare");',
+          'new console.Console(process.stderr, process.stderr).log("ctor-stderr");',
+          'new console.Console(process.stdout, process.stderr).log("ctor-stdout");',
+          'new EsmConsole(process.stderr, process.stderr).log("esm-ctor");',
+          'if (typeof console.write === "function") console.write("console-write-probe\\n");',
+          'setTimeout(() => { nc.count("late-ns"); defConsole.count("late-def"); }, 15);',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      for (const [exec, entry, expectBunWrite] of [
+        ["node", DIST_CLI, false],
+        [process.execPath, DIST_CLI, true],
+        [process.execPath, CLI_TS, true],
+      ] as const) {
+        const esmRes = spawnSync(exec, [entry, "hook", "claude", "post-edit"], {
+          cwd: dir,
+          input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(esmRes.status).toBe(0);
+        const esmLines = esmRes.stdout.trimEnd().split("\n");
+        expect(esmLines).toHaveLength(1);
+        expect(JSON.parse(esmLines[0]!)).toEqual({});
+        for (const marker of [
+          "ns: 1",
+          "named: 1",
+          "def: 1",
+          "bare: 1",
+          "ctor-stderr",
+          "ctor-stdout",
+          "esm-ctor",
+          "late-ns: 1",
+          "late-def: 1",
+        ]) {
+          expect(esmRes.stderr).toContain(marker);
+        }
+        if (expectBunWrite) {
+          expect(esmRes.stderr).toContain("console-write-probe");
+        }
+      }
+
+      // Codex v8 regression: non-direct runCli restores exact stdout.write & console descriptors even when console.table is non-writable (configurable or non-configurable).
+      // Use a synchronous contract here because non-direct runCli intentionally restores globals upon returning.
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'console.count("probe-count");',
+          'console.table([{ a: 1 }]);',
+          'new console.Console(process.stderr, process.stderr).log("probe-ctor");',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const restoreProbeScript = (cliUrl: string, configurable: boolean): string => [
+        `import { runCli } from ${JSON.stringify(cliUrl)};`,
+        "const origTableDesc = Object.getOwnPropertyDescriptor(console, 'table');",
+        "const origTable = console.table;",
+        `Object.defineProperty(console, 'table', { value: origTable, writable: false, configurable: ${configurable ? "true" : "false"}, enumerable: origTableDesc?.enumerable ?? false });`,
+        "const expectedTableDesc = Object.getOwnPropertyDescriptor(console, 'table');",
+        "const origWriteOwn = Object.hasOwn(process.stdout, 'write');",
+        "const origWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, 'write');",
+        "const origWriteRef = process.stdout.write;",
+        "const origLogDesc = Object.getOwnPropertyDescriptor(console, 'log');",
+        "const origCountDesc = Object.getOwnPropertyDescriptor(console, 'count');",
+        "const origDirDesc = Object.getOwnPropertyDescriptor(console, 'dir');",
+        "const code = await runCli(['hook', 'claude', 'post-edit']);",
+        "const afterWriteOwn = Object.hasOwn(process.stdout, 'write');",
+        "const afterWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, 'write');",
+        "const afterTableDesc = Object.getOwnPropertyDescriptor(console, 'table');",
+        "const descSame = (a, b) => {",
+        "  if (!a && !b) return true;",
+        "  if (!a || !b) return false;",
+        "  return a.value === b.value && a.writable === b.writable && a.enumerable === b.enumerable && a.configurable === b.configurable;",
+        "};",
+        "const report = {",
+        "  code,",
+        "  writeOwnMatch: afterWriteOwn === origWriteOwn,",
+        "  writeDescMatch: descSame(origWriteDesc, afterWriteDesc),",
+        "  writeRefMatch: process.stdout.write === origWriteRef,",
+        "  tableDescMatch: descSame(expectedTableDesc, afterTableDesc),",
+        "  logDescMatch: descSame(origLogDesc, Object.getOwnPropertyDescriptor(console, 'log')),",
+        "  countDescMatch: descSame(origCountDesc, Object.getOwnPropertyDescriptor(console, 'count')),",
+        "  dirDescMatch: descSame(origDirDesc, Object.getOwnPropertyDescriptor(console, 'dir')),",
+        "};",
+        "process.stderr.write('RESTORE_REPORT=' + JSON.stringify(report) + '\\n');",
+      ].join("\n");
+
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const cliUrl = pathToFileURL(entry).href;
+        for (const [configurable, expectedCode] of [
+          [true, 0],
+          [false, 2],
+        ] as const) {
+          const probeArgs = exec === "node" ? ["--input-type=module", "-e", restoreProbeScript(cliUrl, configurable)] : ["-e", restoreProbeScript(cliUrl, configurable)];
+          const probeRes = spawnSync(exec, probeArgs, {
+            cwd: dir,
+            input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
+            encoding: "utf8",
+            timeout: 25000,
+          });
+          expect(probeRes.status).toBe(0);
+          const match = probeRes.stderr.match(/RESTORE_REPORT=(\{.*\})/);
+          expect(match).not.toBeNull();
+          expect(JSON.parse(match![1]!)).toEqual({
+            code: expectedCode,
+            writeOwnMatch: true,
+            writeDescMatch: true,
+            writeRefMatch: true,
+            tableDescMatch: true,
+            logDescMatch: true,
+            countDescMatch: true,
+            dirDescMatch: true,
+          });
+          if (expectedCode === 0) {
+            const outLines = probeRes.stdout.trimEnd().split("\n");
+            expect(outLines).toHaveLength(1);
+            expect(JSON.parse(outLines[0]!)).toEqual({});
+          } else {
+            expect(probeRes.stdout).toBe("");
+          }
+        }
       }
       writeFileSync(join(dir, "kiku.contract.ts"), originalContract);
 
