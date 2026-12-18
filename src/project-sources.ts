@@ -40,7 +40,10 @@ export function resolveProjectSources({ cwd, target = ".", explicit = {}, contai
       const canonTarget = canonicalPath(path);
       const root = canonTarget === canonCwd ? join(path, "src") : isSourceDirectory(path) ? path : dirname(path);
       if (withinCwd(root)) {
-        const entries = collectSources([root], { cssOnly: true })
+        const entries = collectSources([root], {
+          cssOnly: true,
+          ...(containWithinCwd ? { containmentRoot: canonCwd } : {}),
+        })
           .filter(file => withinCwd(file))
           .filter(file =>
             /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(

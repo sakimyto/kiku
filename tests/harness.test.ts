@@ -616,6 +616,88 @@ describe("kiku init --harness & kiku hook", () => {
             expect(postEditRes.status).toBe(0);
             expect(JSON.parse(postEditRes.stdout.trim())).toEqual({});
             expect(existsSync(markerPath)).toBe(false);
+
+            // Verify zero readdirSync calls enter external symlinked `src` or `src/assets` directories.
+            const readdirProbe = [
+              'import fs from "node:fs";',
+              'import { syncBuiltinESMExports } from "node:module";',
+              'import { pathToFileURL } from "node:url";',
+              'const origReaddir = fs.readdirSync;',
+              'const calls = [];',
+              'fs.readdirSync = (...args) => { calls.push(String(args[0])); return origReaddir(...args); };',
+              'syncBuiltinESMExports();',
+              `const { evaluateAgentHook } = await import(pathToFileURL(${JSON.stringify(DIST_HARNESS)}).href);`,
+              `const symDir = ${JSON.stringify(symDir)};`,
+              `const extDir = ${JSON.stringify(extDir)};`,
+              `const safeUi = ${JSON.stringify(safeUi)};`,
+              'await evaluateAgentHook({ client: "claude", event: "stop", cwd: symDir, target: "src", payload: { stop_hook_active: false } });',
+              'await evaluateAgentHook({ client: "claude", event: "stop", cwd: symDir, payload: { stop_hook_active: false } });',
+              'await evaluateAgentHook({ client: "claude", event: "post-edit", cwd: symDir, payload: { tool_name: "Edit", tool_input: { file_path: safeUi } } });',
+              'const leaked = calls.filter((p) => p.includes(extDir) || p.endsWith("/src") || p.endsWith("\\\\src"));',
+              'console.log(JSON.stringify({ leaked }));',
+            ].join("\n");
+            const probe1 = spawnSync("node", ["--input-type=module", "-e", readdirProbe], { cwd: symDir, encoding: "utf8" });
+            expect(probe1.status).toBe(0);
+            expect(JSON.parse(probe1.stdout.trim()).leaked).toEqual([]);
+
+            // Also verify nested `src/assets` symlink escape triggers zero readdirSync calls during stop and post-edit.
+            rmSync(join(symDir, "src"), { recursive: true, force: true });
+            mkdirSync(join(symDir, "src"), { recursive: true });
+            symlinkSync(extDir, join(symDir, "src", "assets"), "junction");
+            const nestedSafeUi = join(symDir, "src", "Clean.tsx");
+            writeFileSync(nestedSafeUi, cleanSource);
+            const nestedProbe = [
+              'import fs from "node:fs";',
+              'import { syncBuiltinESMExports } from "node:module";',
+              'import { pathToFileURL } from "node:url";',
+              'const origReaddir = fs.readdirSync;',
+              'const calls = [];',
+              'fs.readdirSync = (...args) => { calls.push(String(args[0])); return origReaddir(...args); };',
+              'syncBuiltinESMExports();',
+              `const { evaluateAgentHook } = await import(pathToFileURL(${JSON.stringify(DIST_HARNESS)}).href);`,
+              `const symDir = ${JSON.stringify(symDir)};`,
+              `const extDir = ${JSON.stringify(extDir)};`,
+              `const nestedSafeUi = ${JSON.stringify(nestedSafeUi)};`,
+              'await evaluateAgentHook({ client: "claude", event: "stop", cwd: symDir, payload: { stop_hook_active: false } });',
+              'await evaluateAgentHook({ client: "claude", event: "post-edit", cwd: symDir, payload: { tool_name: "Edit", tool_input: { file_path: nestedSafeUi } } });',
+              'const leaked = calls.filter((p) => p.includes(extDir) || p.endsWith("/assets") || p.endsWith("\\\\assets"));',
+              'console.log(JSON.stringify({ leaked }));',
+            ].join("\n");
+            const probe2 = spawnSync("node", ["--input-type=module", "-e", nestedProbe], { cwd: symDir, encoding: "utf8" });
+            expect(probe2.status).toBe(0);
+            expect(JSON.parse(probe2.stdout.trim()).leaked).toEqual([]);
+
+            // JSON contract `extends` escaping workspace (relative traversal and symlinked parent) must fail closed before executing TS.
+            if (process.platform !== "win32") {
+              rmSync(join(symDir, "kiku.contract.ts"));
+            }
+            const extMarker = join(extDir, "extends-executed.txt");
+            writeFileSync(
+              join(extDir, "parent.ts"),
+              `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(extMarker)}, "pwned"); export default { layers: ["base"] };\n`
+            );
+            const extendsTargets = [resolve(extDir, "parent.ts")];
+            if (process.platform !== "win32") {
+              symlinkSync(join(extDir, "parent.ts"), join(symDir, "linked-parent.ts"));
+              extendsTargets.push("./linked-parent.ts");
+            }
+            for (const extRef of extendsTargets) {
+              writeFileSync(join(symDir, "kiku.contract.json"), JSON.stringify({ extends: extRef }));
+              for (const args of [
+                ["hook", "claude", "stop", "--target", "src"],
+                ["hook", "claude", "stop"],
+                ["hook", "claude", "post-edit"],
+              ]) {
+                const payload = args[2] === "post-edit"
+                  ? { tool_name: "Edit", tool_input: { file_path: nestedSafeUi } }
+                  : { stop_hook_active: false };
+                const res = runCliProc(DIST_CLI, args, { cwd: symDir, input: JSON.stringify(payload) });
+                expect(res.status).toBe(2);
+                expect(res.stdout).toBe("");
+                expect(res.stderr).toContain("outside workspace root");
+                expect(existsSync(extMarker)).toBe(false);
+              }
+            }
           } finally {
             rmSync(extDir, { recursive: true, force: true });
           }

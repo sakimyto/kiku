@@ -1025,6 +1025,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
       const rawFiles = collectSources([scanTarget], {
         allowAnyRootFile: true,
         excludeTests: !options.includeTests,
+        containmentRoot: canonRoot,
       });
       const seenFiles = new Set<string>();
       for (const file of rawFiles) {

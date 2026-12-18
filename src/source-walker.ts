@@ -68,21 +68,24 @@ export function sourceRoots(files: readonly string[]): readonly string[] | undef
 /** Follow directory links once per canonical directory, including across content roots. */
 export function collectSources(
   roots: readonly string[],
-  options: { includeDist?: boolean; allowAnyRootFile?: boolean; excludeTests?: boolean; cssOnly?: boolean } = {},
+  options: { includeDist?: boolean; allowAnyRootFile?: boolean; excludeTests?: boolean; cssOnly?: boolean; containmentRoot?: string } = {},
 ): string[] {
   const files: string[] = [];
   const visitedDirs = new Set<string>();
+  const canonContainment = options.containmentRoot ? canonicalPath(options.containmentRoot) : undefined;
 
   const walk = (path: string, root = false) => {
     try {
       const stat = statSourcePath(path);
       if (stat.isFile()) {
+        if (canonContainment && !isWithin(canonContainment, realpathSync.native(path))) return;
         if (!root && options.excludeTests && /\.(test|spec)\.[^.]+$/i.test(basename(path))) return;
         if ((options.cssOnly ? /\.css$/i : SOURCE_FILE).test(path) || (root && options.allowAnyRootFile)) files.push(path);
         return;
       }
       if (!stat.isDirectory() || (!root && options.excludeTests && basename(path) === "__tests__")) return;
-      const canonical = realpathSync(path);
+      const canonical = realpathSync.native(path);
+      if (canonContainment && !isWithin(canonContainment, canonical)) return;
       if (visitedDirs.has(canonical)) return;
       const entries = readdirSync(path);
       visitedDirs.add(canonical);

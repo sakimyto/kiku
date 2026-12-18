@@ -1233,7 +1233,8 @@ async function resolveContractExtends(
   baseDir: string,
   visited: Set<string>,
   presetAssets: PresetInheritedAssets,
-  deps: Set<string>
+  deps: Set<string>,
+  containmentRoot?: string
 ): Promise<ContractInput> {
   if (!input.extends) return input;
   const entries = Array.isArray(input.extends) ? input.extends : [input.extends];
@@ -1255,7 +1256,10 @@ async function resolveContractExtends(
       if (!existsSync(absPath)) {
         throw new Error(`Extended contract file not found: ${absPath}`);
       }
-      const parent = await loadExtendedContract(absPath, visited, presetAssets);
+      if (containmentRoot && !isWithin(canonicalPath(containmentRoot), canonicalPath(absPath))) {
+        throw new Error(`Extended contract resolves outside workspace root: ${entry}`);
+      }
+      const parent = await loadExtendedContract(absPath, visited, presetAssets, containmentRoot);
       for (const path of parent.deps) deps.add(path);
       acc = mergeContractInputs(acc, parent.input);
     } else if (entry && typeof entry === "object") {
@@ -1264,7 +1268,8 @@ async function resolveContractExtends(
         baseDir,
         visited,
         presetAssets,
-        deps
+        deps,
+        containmentRoot
       );
       acc = mergeContractInputs(acc, resolved);
     }
@@ -1274,14 +1279,22 @@ async function resolveContractExtends(
   return mergeContractInputs(acc, own);
 }
 
-async function loadExtendedContract(path: string, visited: Set<string>, assets: PresetInheritedAssets) {
+async function loadExtendedContract(
+  path: string,
+  visited: Set<string>,
+  assets: PresetInheritedAssets,
+  containmentRoot?: string
+) {
   const real = realpathSync(path);
+  if (containmentRoot && !isWithin(canonicalPath(containmentRoot), real)) {
+    throw new Error(`Contract resolves outside workspace root: ${path}`);
+  }
   if (visited.has(real)) throw new Error(`Cyclic contract extends detected: ${path}`);
   visited.add(real);
   try {
     const deps = new Set<string>();
     const raw = await loadSingleContractInput(path, deps);
-    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps);
+    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps, containmentRoot);
     contractDepsByPath.set(path, deps);
     contractDepsByPath.set(real, deps);
     return { input, deps };
@@ -1324,9 +1337,12 @@ export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> 
 export async function parseContractBoundary(
   sources: BoundarySources
 ): Promise<CompiledContract> {
+  const canonBoundary = sources.containmentRoot ? canonicalPath(sources.containmentRoot) : undefined;
+  const withinBoundary = (p: string): boolean => !canonBoundary || isWithin(canonBoundary, canonicalPath(p));
+
   const designMdText =
     sources.designMdContent ??
-    (sources.designMdPath && existsSync(sources.designMdPath)
+    (sources.designMdPath && existsSync(sources.designMdPath) && withinBoundary(sources.designMdPath)
       ? readTextFile(sources.designMdPath)
       : "");
 
@@ -1339,21 +1355,28 @@ export async function parseContractBoundary(
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };
   const visited = new Set<string>();
   const contractInput = !sources.contractInput && sources.contractPath && existsSync(sources.contractPath)
-    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets)).input
-    : await resolveContractExtends(sources.contractInput ?? {}, process.cwd(), visited, presetAssets, new Set());
+    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets, sources.containmentRoot)).input
+    : await resolveContractExtends(
+        sources.contractInput ?? {},
+        sources.containmentRoot ?? process.cwd(),
+        visited,
+        presetAssets,
+        new Set(),
+        sources.containmentRoot
+      );
 
   validateAntiSlopOptions(contractInput.aesthetics);
   const design = parseDesignMd(designMdText);
   const presetDesigns = presetAssets.designMds.map(parseDesignMd);
   const tokensJsonText =
     sources.tokensJsonContent ??
-    (sources.tokensJsonPath && existsSync(sources.tokensJsonPath)
+    (sources.tokensJsonPath && existsSync(sources.tokensJsonPath) && withinBoundary(sources.tokensJsonPath)
       ? readTextFile(sources.tokensJsonPath)
       : "");
   const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
   const figmaText =
     sources.figmaVariablesContent ??
-    (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath)
+    (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath) && withinBoundary(sources.figmaVariablesPath)
       ? readTextFile(sources.figmaVariablesPath)
       : "");
   const figma = figmaText ? parseFigmaVariablesJson(figmaText) : null;
