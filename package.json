@@ -1,6 +1,6 @@
 {
   "name": "@sakimyto/kiku",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "license": "MIT",
   "description": "CLI and MCP server for real-browser UI testing without test scripts. Catch keyboard focus, modal dialog and contrast bugs, and check Tailwind CSS design contracts.",
   "author": "sakimyto",

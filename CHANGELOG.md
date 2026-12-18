@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- Stop reporting `FOCUS_TRAP_ESCAPE` when a native or inert-backed modal cycles focus through browser chrome. Focus escapes into page content are still reported in both directions across Chromium, Firefox, and WebKit.
-- Validate `ofp/1` package capsules for public npm packages with pinned versions. Package capsules are untracked locally, and `--replay` fails closed without installing packages.
-- Detect keyboard-opened collapsed listboxes that mount options late without activating any option, using a witness arrow key to preserve the 0% false-positive bar. This verifies Headless UI #3721 and raises the OFP registry to 7 of 8 confirmed shapes; only `programmatic-dom-click` remains intentionally missed.
-- Run the OFP registry across all 3 engines on macOS and Windows CI as well as Linux.
-- See the upstream issue and the result kiku expects on your platform and engine for each OFP capsule under `known` in `kiku feedback pack`. After `--replay`, `registry` says whether the result agrees with what kiku already knows, so only a `disagrees` result is worth reporting. Where a capsule's own control does not work, `known.verdict` is `no_control`, and the replay error says whether there is anything new to report.
-- List the failure shapes this version is known to miss with `kiku feedback gaps`. No browser runs.
+## [0.1.14] - 2026-12-18
+
+- Align `ANCESTOR_CLIPPING` detection with real browser painting across fixed containing blocks, top-layer popovers/dialogs, `display: contents`, live `overflow-clip-margin` compositor behavior, and non-rectangular or concave `clip-path` boundaries using zero-DOM-mutation `adoptedStyleSheets` and WAAPI live probes, gated on all three engines in CI and release workflows ([#137](https://github.com/sakimyto/kiku/pull/137)).
+- Check ArrowUp/ArrowDown navigation in vertical `menuitemcheckbox` and `menuitemradio` menus across Chromium, Firefox, and WebKit while excluding horizontal, nested, disabled, and hidden items ([#135](https://github.com/sakimyto/kiku/pull/135)).
+- Detect keyboard-opened collapsed listboxes that mount options late without activating any option, using a witness arrow key to preserve the 0% false-positive bar (verifying Headless UI #3721 and raising the OFP registry to 7 of 8 confirmed shapes; only `programmatic-dom-click` remains intentionally missed), and run the OFP registry across all three engines on Linux, macOS, and Windows CI ([#131](https://github.com/sakimyto/kiku/pull/131), [#133](https://github.com/sakimyto/kiku/pull/133)).
+- Stop reporting `FOCUS_TRAP_ESCAPE` when a native or inert-backed modal cycles focus through browser chrome while continuing to report escapes into page content in both directions across all three engines ([#131](https://github.com/sakimyto/kiku/pull/131)).
+- Validate `ofp/1` package capsules for public npm packages with pinned versions (untracked locally, fail-closed `--replay` without installing packages), report `known` upstream expectations and `registry` agreement in `kiku feedback pack`, and list known missed shapes offline with `kiku feedback gaps` ([#126](https://github.com/sakimyto/kiku/pull/126), [#131](https://github.com/sakimyto/kiku/pull/131)).
 
 ## [0.1.13] - 2026-12-16
 
