@@ -8,6 +8,7 @@ import { parseCssColor } from "./color.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
 import { parseFigmaVariablesJson } from "./exporters.ts";
 import { KIKU_PRESETS, type KikuPresetName } from "./presets.ts";
+import { canonicalPath, isWithin } from "./source-walker.ts";
 import type {
   AestheticsContract,
   CanonicalState,
@@ -321,11 +322,18 @@ export interface ThemeCssTokens {
   readonly detectedDefaultTheme?: "light" | "dark";
 }
 
-export function readCssWithLocalImports(absPath: string, visited = new Set<string>(), dependencies?: Set<string>): string {
+export function readCssWithLocalImports(
+  absPath: string,
+  visited = new Set<string>(),
+  dependencies?: Set<string>,
+  containmentRoot?: string
+): string {
   const resolved = resolve(absPath);
   dependencies?.add(resolved);
   if (!existsSync(resolved)) return "";
   const canonical = realpathSync(resolved);
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) return "";
   if (visited.has(canonical)) return "";
   visited.add(canonical);
   const raw = readTextFile(resolved);
@@ -336,7 +344,8 @@ export function readCssWithLocalImports(absPath: string, visited = new Set<strin
       const targetPath = resolve(dir, relTarget);
       dependencies?.add(targetPath);
       if (!existsSync(targetPath)) return full;
-      return `\n${readCssWithLocalImports(targetPath, visited, dependencies)}\n`;
+      if (canonBoundary && !isWithin(canonBoundary, canonicalPath(targetPath))) return "";
+      return `\n${readCssWithLocalImports(targetPath, visited, dependencies, containmentRoot)}\n`;
     }
   );
 }
@@ -1292,6 +1301,7 @@ export interface BoundarySources {
   readonly tokensJsonContent?: string;
   readonly figmaVariablesContent?: string;
   readonly contractInput?: ContractInput;
+  readonly containmentRoot?: string;
 }
 
 export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> | undefined): void {
@@ -1323,7 +1333,7 @@ export async function parseContractBoundary(
   const themeCssText =
     sources.themeCssContent ??
     (sources.themeCssPath && existsSync(sources.themeCssPath)
-      ? readCssWithLocalImports(sources.themeCssPath)
+      ? readCssWithLocalImports(sources.themeCssPath, new Set(), undefined, sources.containmentRoot)
       : "");
 
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };

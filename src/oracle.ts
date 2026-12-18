@@ -1807,6 +1807,7 @@ export class KikuOracleEngine {
     const blockedMutationsLog: string[] = [];
     const redirectStubMarker = loopbackOnly ? `kiku-loopback-redirect-${randomUUID()}` : undefined;
     const frameRedirectHops = new WeakMap<object, number>();
+    const ownedPages = new WeakSet<Page>();
     let creatingOwnedPage = 0;
 
     const handleLoopbackFetch = async (
@@ -1920,6 +1921,85 @@ export class KikuOracleEngine {
 
     const installLoopbackContextGuards = async (viewContext: Awaited<ReturnType<typeof browser.newContext>>) => {
       if (!loopbackOnly) return;
+      await viewContext.addInitScript(() => {
+        const isLoopbackTarget = (raw: unknown): boolean => {
+          try {
+            const str =
+              typeof raw === "string"
+                ? raw
+                : raw && typeof raw === "object" && "url" in raw && typeof (raw as { url?: unknown }).url === "string"
+                  ? (raw as { url: string }).url
+                  : String(raw);
+            const u = new URL(str, location.href);
+            if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
+            if (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "ws:" && u.protocol !== "wss:") {
+              return false;
+            }
+            if (u.username !== "" || u.password !== "") return false;
+            return u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+          } catch {
+            return false;
+          }
+        };
+        const noopOpen = () => null;
+        try {
+          Object.defineProperty(window, "open", { configurable: false, writable: false, value: noopOpen });
+        } catch {}
+        try {
+          if (typeof Window !== "undefined" && Window.prototype) {
+            Object.defineProperty(Window.prototype, "open", { configurable: false, writable: false, value: noopOpen });
+          }
+        } catch {}
+        if (typeof window.fetch === "function") {
+          const origFetch = window.fetch;
+          window.fetch = new Proxy(origFetch, {
+            apply(target, thisArg, args) {
+              if (!isLoopbackTarget(args[0])) {
+                return Promise.reject(new TypeError("Blocked non-loopback request"));
+              }
+              return Reflect.apply(target, thisArg, args);
+            },
+          });
+        }
+        if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype?.open) {
+          const origXhrOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = new Proxy(origXhrOpen, {
+            apply(target, thisArg, args) {
+              if (!isLoopbackTarget(args[1])) {
+                throw new TypeError("Blocked non-loopback request");
+              }
+              return Reflect.apply(target, thisArg, args);
+            },
+          });
+        }
+        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+          const origBeacon = navigator.sendBeacon.bind(navigator);
+          navigator.sendBeacon = function (url: string | URL, data?: BodyInit | null) {
+            if (!isLoopbackTarget(url)) return false;
+            return origBeacon(url, data);
+          };
+        }
+        if (typeof window.WebSocket === "function") {
+          window.WebSocket = new Proxy(window.WebSocket, {
+            construct(target, args, newTarget) {
+              if (!isLoopbackTarget(args[0])) {
+                throw new TypeError("Blocked non-loopback request");
+              }
+              return Reflect.construct(target, args, newTarget);
+            },
+          });
+        }
+        if (typeof window.EventSource === "function") {
+          window.EventSource = new Proxy(window.EventSource, {
+            construct(target, args, newTarget) {
+              if (!isLoopbackTarget(args[0])) {
+                throw new TypeError("Blocked non-loopback request");
+              }
+              return Reflect.construct(target, args, newTarget);
+            },
+          });
+        }
+      });
       viewContext.on("page", extraPage => {
         if (creatingOwnedPage === 0) {
           void extraPage.close().catch(() => {});
@@ -1937,6 +2017,20 @@ export class KikuOracleEngine {
         const req = route.request();
         const reqUrl = req.url();
         const method = req.method().toUpperCase();
+        let ownedPage = false;
+        let knownFrame = false;
+        try {
+          const reqPage = req.frame().page();
+          knownFrame = true;
+          ownedPage = ownedPages.has(reqPage);
+        } catch {
+          knownFrame = false;
+        }
+        if (req.isNavigationRequest() ? !ownedPage : (knownFrame && !ownedPage)) {
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.abort("blockedbyclient");
+          return;
+        }
         if (req.isNavigationRequest() && !/^https?:/i.test(reqUrl)) {
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.abort("blockedbyclient");
@@ -2034,6 +2128,7 @@ export class KikuOracleEngine {
       let page: Page;
       try {
         page = await viewContext.newPage();
+        ownedPages.add(page);
       } finally {
         creatingOwnedPage--;
       }

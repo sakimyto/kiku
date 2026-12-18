@@ -174,10 +174,20 @@ export function buildHarnessHookCommand(
 export function isKikuHookCommand(command: unknown, client: HarnessClient, event: HookEvent): boolean {
   if (typeof command !== "string") return false;
   const trimmed = command.trim();
-  if (/[;&|`$<>()\r\n\\]/.test(trimmed)) return false;
+  if (/[;|`$<>()\r\n\\]/.test(trimmed)) return false;
   const prefix = "(?:npx\\s+(?:-y\\s+)?(?:-p\\s+@sakimyto\\/kiku\\s+-p\\s+playwright-core\\s+kiku|@sakimyto\\/kiku|kiku)|kiku)";
-  const urlPart = event === "stop" ? '(?:\\s+--url\\s+(?:"[^"\\s\']+"|[^\\s"\']+))?' : "";
-  return new RegExp(`^${prefix}\\s+hook\\s+${client}\\s+${event}${urlPart}(?:\\s+--strict-policy)?$`).test(trimmed);
+  const urlPart = event === "stop" ? '(?:\\s+--url\\s+(?:"([^"\\s\']+)"|([^\\s"\'&]+)))?' : "";
+  const match = new RegExp(`^${prefix}\\s+hook\\s+${client}\\s+${event}${urlPart}(?:\\s+--strict-policy)?$`).exec(trimmed);
+  if (!match) return false;
+  const rawUrl = match[1] ?? match[2];
+  if (rawUrl !== undefined) {
+    try {
+      validateLoopbackHarnessUrl(rawUrl);
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function matcherCoversRequired(existingMatcher: unknown, requiredMatcher: string): boolean {
@@ -1036,6 +1046,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
   const sources = resolveProjectSources({
     cwd: canonRoot,
     target: safeTarget,
+    containWithinCwd: true,
     explicit: {
       designMdPath: options.designMdPath ? resolve(projectRoot, options.designMdPath) : undefined,
       themeCssPath: options.themeCssPath ? resolve(projectRoot, options.themeCssPath) : undefined,
@@ -1043,7 +1054,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
       tokensJsonPath: options.tokensJsonPath ? resolve(projectRoot, options.tokensJsonPath) : undefined,
     },
   });
-  const contract = await parseContractBoundary(sources);
+  const contract = await parseContractBoundary({ ...sources, containmentRoot: canonRoot });
   const enforcePolicy = sources.contractPath !== undefined || Boolean(options.strictPolicy);
 
   let staticErrors: StaticDiagnostic[] = [];

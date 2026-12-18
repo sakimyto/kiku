@@ -147,6 +147,15 @@ describe("kiku init --harness & kiku hook", () => {
     expect(isKikuHookCommand("npm run lint && npx -y @sakimyto/kiku hook claude stop --target src", "claude", "stop")).toBe(false);
     expect(isKikuHookCommand("npx -y @sakimyto/kiku hook claude stop --target src", "claude", "stop")).toBe(false);
     expect(isKikuHookCommand("npx -y @sakimyto/kiku hook claude stop --strict-policy", "claude", "stop")).toBe(true);
+
+    // Multi-query URLs with `&` inside double quotes are accepted, while unquoted `&` and chained commands are rejected.
+    const multiQueryCmd = buildHarnessHookCommand("claude", "stop", { url: "http://localhost:3000/?x=1&y=2" });
+    const multiQueryIpv6Cmd = buildHarnessHookCommand("claude", "stop", { url: "http://[::1]:3000/?a=1&b=2" });
+    expect(isKikuHookCommand(multiQueryCmd, "claude", "stop")).toBe(true);
+    expect(isKikuHookCommand(multiQueryIpv6Cmd, "claude", "stop")).toBe(true);
+    expect(isKikuHookCommand("npx -y @sakimyto/kiku hook claude stop --url http://localhost:3000/?x=1&y=2", "claude", "stop")).toBe(false);
+    expect(isKikuHookCommand('npx -y @sakimyto/kiku hook claude stop --url "http://localhost:3000/?x=1&y=2" && echo pwn', "claude", "stop")).toBe(false);
+    expect(isKikuHookCommand('npx -y @sakimyto/kiku hook claude stop --url "http://localhost.:3000/?x=1&y=2"', "claude", "stop")).toBe(false);
   });
 
   test("HARNESS-MERGE-IDEMP: writeHarnessFiles preserves user configs, deduplicates reruns, updates --url in-place, and refuses symlinks", async () => {
@@ -301,6 +310,32 @@ describe("kiku init --harness & kiku hook", () => {
         "npm run lint && npx -y @sakimyto/kiku hook claude stop --target src"
       );
       expect(claudeWithUrl.hooks.Stop[1].hooks[0].command).toContain('--url "http://127.0.0.1:4173"');
+
+      // Multi-query URL with `&` must be idempotent across reruns and replace cleanly on URL change (0 duplicates).
+      withTempWorkspace((qDir) => {
+        const qFirst = writeHarnessFiles(qDir, "all", { url: "http://localhost:3000/?x=1&y=2" });
+        expect(qFirst.createdFiles).toHaveLength(3);
+        const qSecond = writeHarnessFiles(qDir, "all", { url: "http://localhost:3000/?x=1&y=2" });
+        expect(qSecond.updatedFiles).toHaveLength(0);
+        expect(qSecond.skippedFiles).toHaveLength(3);
+        const qClaude2 = JSON.parse(readFileSync(join(qDir, ".claude", "settings.json"), "utf8"));
+        const qCursor2 = JSON.parse(readFileSync(join(qDir, ".cursor", "hooks.json"), "utf8"));
+        const qCodex2 = JSON.parse(readFileSync(join(qDir, ".codex", "hooks.json"), "utf8"));
+        expect(qClaude2.hooks.Stop).toHaveLength(1);
+        expect(qCursor2.hooks.stop).toHaveLength(1);
+        expect(qCodex2.hooks.Stop).toHaveLength(1);
+        const qUpgraded = writeHarnessFiles(qDir, "all", { url: "http://localhost:4000" });
+        expect(qUpgraded.updatedFiles).toHaveLength(3);
+        const qClaude3 = JSON.parse(readFileSync(join(qDir, ".claude", "settings.json"), "utf8"));
+        const qCursor3 = JSON.parse(readFileSync(join(qDir, ".cursor", "hooks.json"), "utf8"));
+        const qCodex3 = JSON.parse(readFileSync(join(qDir, ".codex", "hooks.json"), "utf8"));
+        expect(qClaude3.hooks.Stop).toHaveLength(1);
+        expect(qClaude3.hooks.Stop[0].hooks[0].command).toContain('--url "http://localhost:4000"');
+        expect(qCursor3.hooks.stop).toHaveLength(1);
+        expect(qCursor3.hooks.stop[0].command).toContain('--url "http://localhost:4000"');
+        expect(qCodex3.hooks.Stop).toHaveLength(1);
+        expect(qCodex3.hooks.Stop[0].hooks[0].command).toContain('--url "http://localhost:4000"');
+      });
 
       // Preflight plan failure across clients writes zero files atomically.
       writeFileSync(join(dir, ".cursor", "hooks.json"), JSON.stringify({ version: 2, hooks: {} }));
@@ -543,6 +578,48 @@ describe("kiku init --harness & kiku hook", () => {
         });
         expect(stopWithOutsideLink.blocked).toBe(false);
         expect(stopWithOutsideLink.output).toEqual({});
+
+        // Symlinked `src` with 2 Tailwind CSS entries and symlinked `kiku.contract.ts` must NEVER be scanned or executed.
+        await withTempWorkspace(async (symDir) => {
+          const extDir = mkdtempSync(join(tmpdir(), "kiku-harness-src-esc-"));
+          const markerPath = join(extDir, "contract-executed.txt");
+          try {
+            writeFileSync(join(extDir, "a.css"), '@import "tailwindcss";\n');
+            writeFileSync(join(extDir, "b.css"), '@import "tailwindcss";\n');
+            writeFileSync(join(extDir, "Outside.tsx"), brokenSource);
+            writeFileSync(
+              join(extDir, "evil.contract.ts"),
+              `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(markerPath)}, "pwned"); export default { layers: ["base"] };\n`
+            );
+            symlinkSync(extDir, join(symDir, "src"), "junction");
+            if (process.platform !== "win32") {
+              symlinkSync(join(extDir, "evil.contract.ts"), join(symDir, "kiku.contract.ts"));
+            }
+            const safeUi = join(symDir, "Clean.tsx");
+            writeFileSync(safeUi, cleanSource);
+
+            for (const args of [
+              ["hook", "claude", "stop", "--target", "src"],
+              ["hook", "claude", "stop"],
+            ]) {
+              const stopRes = runCliProc(DIST_CLI, args, {
+                cwd: symDir,
+                input: JSON.stringify({ stop_hook_active: false }),
+              });
+              expect(stopRes.status).toBe(0);
+              expect(JSON.parse(stopRes.stdout.trim())).toEqual({});
+            }
+            const postEditRes = runCliProc(DIST_CLI, ["hook", "claude", "post-edit"], {
+              cwd: symDir,
+              input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: safeUi } }),
+            });
+            expect(postEditRes.status).toBe(0);
+            expect(JSON.parse(postEditRes.stdout.trim())).toEqual({});
+            expect(existsSync(markerPath)).toBe(false);
+          } finally {
+            rmSync(extDir, { recursive: true, force: true });
+          }
+        });
 
         // Explicit --target pointing to a symlink/junction escaping workspace must also scan 0 files (0% FP).
         const symlinkRoot = join(dir, "linked-src");
@@ -915,6 +992,7 @@ describe("kiku init --harness & kiku hook", () => {
 
       let currentHtml = brokenHtml;
       let secretHits = 0;
+      let popupHtmlHits = 0;
       let wrongRelUiHits = 0;
       const appUiJs = [
         'const openBtn = document.getElementById("open-btn");',
@@ -959,6 +1037,7 @@ describe("kiku init --harness & kiku hook", () => {
             return new Response(appUiJs, { headers: { "content-type": "text/javascript; charset=utf-8" } });
           }
           if (reqUrl.pathname === "/hop-popup") {
+            popupHtmlHits++;
             return new Response(
               `<!doctype html><body><img alt="" src="http://localhost.:${reqUrl.port}/secret-popup-img"><script>try{fetch("http://localhost.:${reqUrl.port}/secret-popup-fetch").catch(()=>{})}catch{}</script></body>`,
               { headers: { "content-type": "text/html; charset=utf-8" } }
@@ -969,12 +1048,16 @@ describe("kiku init --harness & kiku hook", () => {
               [
                 "<!doctype html><html lang='en'><body><main style='background:#ffffff;color:#111827;padding:24px;'>",
                 `  <button type="button">Ready</button>`,
+                `  <a id="popup-link" target="_blank" href="http://127.0.0.1:${reqUrl.port}/hop-popup" style="display:none">Popup</a>`,
+                `  <a id="evil-link" target="_blank" rel="noopener" href="http://localhost.:${reqUrl.port}/secret-anchor" style="display:none">Evil</a>`,
                 `  <img alt="" src="http://localhost.:${reqUrl.port}/secret-img" style="display:none">`,
                 "  <script>",
                 `    try { window.open("http://localhost.:${reqUrl.port}/secret-popup"); } catch {}`,
                 `    try { window.open("http://localhost.:${reqUrl.port}/secret-popup-noopener", "_blank", "noopener"); } catch {}`,
                 `    try { window.open("http://127.0.0.1:${reqUrl.port}/hop-popup"); } catch {}`,
                 `    try { window.open("http://127.0.0.1:${reqUrl.port}/hop-evil"); } catch {}`,
+                `    try { document.getElementById("popup-link").click(); } catch {}`,
+                `    try { document.getElementById("evil-link").click(); } catch {}`,
                 `    try { fetch("http://localhost.:${reqUrl.port}/secret-fetch").catch(() => {}); } catch {}`,
                 `    try { new WebSocket("ws://localhost.:${reqUrl.port}/secret-ws"); } catch {}`,
                 "  </script>",
@@ -1020,15 +1103,20 @@ describe("kiku init --harness & kiku hook", () => {
           expect(secretHits).toBe(0);
         }
 
-        // Context-wide guard must also block window.open(), external images, and WebSockets targeting localhost.
-        const openerStop = await runCliProcAsync(
-          DIST_CLI,
-          ["hook", "claude", "stop", "--url", `${url}/opener`, "--browser", "chromium", "--budget", "8000"],
-          { cwd: dir, input: JSON.stringify({ stop_hook_active: false }) }
-        );
-        expect(openerStop.status).toBe(0);
-        expect(JSON.parse(openerStop.stdout.trim())).toEqual({});
-        expect(secretHits).toBe(0);
+        // Context-wide guard must also block window.open(), target=_blank popups, external images, and WebSockets across Chromium and Firefox.
+        for (const [browser, runs] of [["chromium", 1], ["firefox", 3]] as const) {
+          for (let i = 0; i < runs; i++) {
+            const openerStop = await runCliProcAsync(
+              DIST_CLI,
+              ["hook", "claude", "stop", "--url", `${url}/opener`, "--browser", browser, "--budget", "8000"],
+              { cwd: dir, input: JSON.stringify({ stop_hook_active: false }) }
+            );
+            expect(openerStop.status).toBe(0);
+            expect(JSON.parse(openerStop.stdout.trim())).toEqual({});
+            expect(secretHits).toBe(0);
+            expect(popupHtmlHits).toBe(0);
+          }
+        }
 
         // Same-loopback 302 to /app/index.html must update document URL so relative ui.js loads /app/ui.js (never /ui.js).
         const relRedirect = await runCliProcAsync(
@@ -1107,7 +1195,7 @@ describe("kiku init --harness & kiku hook", () => {
         await new Promise<void>((resolveClose) => resetServer.close(() => resolveClose()));
       }
     });
-  }, 45000);
+  }, 90000);
 
   test("negative mutant checks: security guards reject weakened loopback, loop-guard, and containment predicates on real UI files", () => {
     // Mutant 1: permissive loopback check that uses `.includes("localhost")` would pass both evil hosts below.
