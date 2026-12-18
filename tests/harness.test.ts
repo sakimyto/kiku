@@ -938,7 +938,21 @@ describe("kiku init --harness & kiku hook", () => {
         expect(bunRes.stderr).toContain("late-count: 1");
       }
 
-      // Codex v8 regressions: ESM node:console / console imports, console.Console constructor, and Bun console.write.
+      // Codex v8 & v9 regressions: dynamic import(id), node_modules ESM node:console, variadic console.write, Symbol.asyncIterator/_stdout/_stderr, and console.Console constructor.
+      mkdirSync(join(dir, "node_modules", "logging"), { recursive: true });
+      writeFileSync(
+        join(dir, "node_modules", "logging", "package.json"),
+        JSON.stringify({ name: "logging", type: "module", main: "index.js" })
+      );
+      writeFileSync(
+        join(dir, "node_modules", "logging", "index.js"),
+        [
+          'import { count } from "node:console";',
+          'export const logSync = () => count("pkg-sync");',
+          'export const logLate = () => setTimeout(() => count("pkg-late"), 15);',
+          "",
+        ].join("\n")
+      );
       writeFileSync(
         join(dir, "kiku.contract.ts"),
         [
@@ -946,20 +960,37 @@ describe("kiku init --harness & kiku hook", () => {
           'import { count as namedCount, Console as EsmConsole } from "node:console";',
           'import defConsole from "node:console";',
           'import * as bareConsole from "console";',
+          'import { logSync, logLate } from "logging";',
           'nc.count("ns");',
           'namedCount("named");',
           'defConsole.count("def");',
           'bareConsole.count("bare");',
+          "logSync();",
+          "logLate();",
+          'const dynSpec = "node:console";',
+          "const dynMod = await import(dynSpec);",
+          'dynMod.count("dyn");',
           'new console.Console(process.stderr, process.stderr).log("ctor-stderr");',
           'new console.Console(process.stdout, process.stderr).log("ctor-stdout");',
           'new EsmConsole(process.stderr, process.stderr).log("esm-ctor");',
-          'if (typeof console.write === "function") console.write("console-write-probe\\n");',
-          'setTimeout(() => { nc.count("late-ns"); defConsole.count("late-def"); }, 15);',
+          'if (typeof console.write === "function") {',
+          '  const len1 = await console.write("a", "b", "\\n");',
+          '  const len2 = await console.write("あ", "い");',
+          '  const len3 = await console.write(new Uint8Array([65, 66]));',
+          '  console.error("write-len=" + len1 + " utf8-len=" + len2 + " u8-len=" + len3);',
+          "}",
+          "if (process.versions.bun) {",
+          '  const hasStreams = "_stdout" in defConsole && "_stderr" in defConsole;',
+          "  const it = defConsole[Symbol.asyncIterator]();",
+          "  await it.return?.();",
+          '  console.error("async-iter-ok=" + hasStreams);',
+          "}",
+          'setTimeout(() => { nc.count("late-ns"); defConsole.count("late-def"); dynMod.count("late-dyn"); }, 15);',
           'export default { layers: ["base", "modal"] };',
           "",
         ].join("\n")
       );
-      for (const [exec, entry, expectBunWrite] of [
+      for (const [exec, entry, expectBunFeatures] of [
         ["node", DIST_CLI, false],
         [process.execPath, DIST_CLI, true],
         [process.execPath, CLI_TS, true],
@@ -979,20 +1010,77 @@ describe("kiku init --harness & kiku hook", () => {
           "named: 1",
           "def: 1",
           "bare: 1",
+          "pkg-sync: 1",
+          "pkg-late: 1",
+          "dyn: 1",
           "ctor-stderr",
           "ctor-stdout",
           "esm-ctor",
           "late-ns: 1",
           "late-def: 1",
+          "late-dyn: 1",
         ]) {
           expect(esmRes.stderr).toContain(marker);
         }
-        if (expectBunWrite) {
-          expect(esmRes.stderr).toContain("console-write-probe");
+        if (expectBunFeatures) {
+          expect(esmRes.stderr).toContain("ab\n");
+          expect(esmRes.stderr).toContain("write-len=3 utf8-len=6 u8-len=2");
+          expect(esmRes.stderr).toContain("async-iter-ok=true");
         }
       }
 
-      // Codex v8 regression: non-direct runCli restores exact stdout.write & console descriptors even when console.table is non-writable (configurable or non-configurable).
+      // Codex v9 regression: Bun IPC worker security checks (forged IPC message, manual --internal-hook-worker, KIKU_HOOK_WORKER=1 env, process.exit(0) fail-closed).
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'process.send?.({ token: "wrong", ok: true, output: { decision: "block", reason: "forged" } });',
+          'console.count("forged-env-ok");',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      for (const entry of [DIST_CLI, CLI_TS] as const) {
+        const forgedRes = spawnSync(process.execPath, [entry, "hook", "claude", "post-edit"], {
+          cwd: dir,
+          env: { ...process.env, KIKU_HOOK_WORKER: "1" },
+          input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(forgedRes.status).toBe(0);
+        const forgedLines = forgedRes.stdout.trimEnd().split("\n");
+        expect(forgedLines).toHaveLength(1);
+        expect(JSON.parse(forgedLines[0]!)).toEqual({});
+        expect(forgedRes.stderr).toContain("forged-env-ok: 1");
+
+        const manualWorkerRes = spawnSync(process.execPath, [entry, "--internal-hook-worker"], {
+          cwd: dir,
+          env: { ...process.env, KIKU_HOOK_WORKER: "1" },
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(manualWorkerRes.status).toBe(2);
+        expect(manualWorkerRes.stdout).toBe("");
+        expect(manualWorkerRes.stderr).toContain("Unknown command");
+      }
+
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        ['process.exit(0);', 'export default { layers: ["base", "modal"] };', ""].join("\n")
+      );
+      for (const entry of [DIST_CLI, CLI_TS] as const) {
+        const earlyExitRes = spawnSync(process.execPath, [entry, "hook", "claude", "post-edit"], {
+          cwd: dir,
+          input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(earlyExitRes.status).toBe(2);
+        expect(earlyExitRes.stdout).toBe("");
+        expect(earlyExitRes.stderr).toContain("exited unexpectedly");
+      }
+
+      // Codex v8 & v9 regression: non-direct runCli restores exact descriptors on Node and never mutates globals on Bun.
       // Use a synchronous contract here because non-direct runCli intentionally restores globals upon returning.
       writeFileSync(
         join(dir, "kiku.contract.ts"),
@@ -1038,15 +1126,15 @@ describe("kiku init --harness & kiku hook", () => {
         "process.stderr.write('RESTORE_REPORT=' + JSON.stringify(report) + '\\n');",
       ].join("\n");
 
-      for (const [exec, entry] of [
-        ["node", DIST_CLI],
-        [process.execPath, DIST_CLI],
-        [process.execPath, CLI_TS],
+      for (const [exec, entry, isBun] of [
+        ["node", DIST_CLI, false],
+        [process.execPath, DIST_CLI, true],
+        [process.execPath, CLI_TS, true],
       ] as const) {
         const cliUrl = pathToFileURL(entry).href;
         for (const [configurable, expectedCode] of [
           [true, 0],
-          [false, 2],
+          [false, isBun ? 0 : 2],
         ] as const) {
           const probeArgs = exec === "node" ? ["--input-type=module", "-e", restoreProbeScript(cliUrl, configurable)] : ["-e", restoreProbeScript(cliUrl, configurable)];
           const probeRes = spawnSync(exec, probeArgs, {
@@ -1077,6 +1165,7 @@ describe("kiku init --harness & kiku hook", () => {
           }
         }
       }
+      rmSync(join(dir, "node_modules"), { recursive: true, force: true });
       writeFileSync(join(dir, "kiku.contract.ts"), originalContract);
 
       // Stop event across Claude / Cursor / Codex.

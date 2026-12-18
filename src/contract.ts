@@ -1085,35 +1085,12 @@ async function parseContractTsText(
   text: string,
   path = resolve("preset.ts"),
   dependencies = new Set<string>(),
-  containmentRoot?: string,
-  redirectConsoleToStderr?: boolean
+  containmentRoot?: string
 ): Promise<ContractInput> {
   const urls = new Map<string, string>();
   const cjsEntries = new Set<string>();
   const generation = ++reloadId;
   const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
-  let consoleShimUrl: string | undefined;
-  if (redirectConsoleToStderr) {
-    const nativeConsoleMod = await import("node:console");
-    const keepNative = new Set(["Console", "context", "createTask"]);
-    const keys = Object.keys(nativeConsoleMod).filter((k) => k !== "default");
-    const shimLines = [
-      'import * as __kikuNative from "node:console";',
-      "const __kikuGlobal = globalThis.console;",
-      ...keys.map((k, i) => {
-        const keyJson = JSON.stringify(k);
-        const expr = keepNative.has(k)
-          ? `__kikuNative[${keyJson}]`
-          : `(typeof __kikuGlobal[${keyJson}] === "function" ? __kikuGlobal[${keyJson}] : __kikuNative[${keyJson}])`;
-        return `const __kikuE${i} = ${expr}; export { __kikuE${i} as ${keyJson} };`;
-      }),
-      "const __kikuDefault = Object.create(Object.getPrototypeOf(__kikuGlobal));",
-      ...keys.map((k, i) => `__kikuDefault[${JSON.stringify(k)}] = __kikuE${i};`),
-      "export default __kikuDefault;",
-      `// ${generation} kiku-console-shim`,
-    ];
-    consoleShimUrl = "data:text/javascript;base64," + Buffer.from(shimLines.join("\n")).toString("base64");
-  }
 
   function moduleUrl(source: string, file: string, real: string, stack: readonly string[]): string {
     const emittedText = transpileAndCheckContract(source, file);
@@ -1149,8 +1126,6 @@ async function parseContractTsText(
         const isDefineContractOnly = isDefineContractOnlyImport(node);
         if (isDefineContractOnly && (spec === "@sakimyto/kiku" || spec === "kiku")) {
           url = "data:text/javascript,export const defineContract = x => x";
-        } else if (consoleShimUrl && (spec === "node:console" || spec === "console")) {
-          url = consoleShimUrl;
         } else if (isLocalSpecifier(spec)) {
           let dep: string;
           try {
@@ -1231,8 +1206,7 @@ async function parseContractTsText(
 async function loadSingleContractInput(
   path: string,
   deps: Set<string>,
-  containmentRoot?: string,
-  redirectConsoleToStderr?: boolean
+  containmentRoot?: string
 ): Promise<ContractInput> {
   deps.add(path);
   deps.add(realpathSync(path));
@@ -1244,7 +1218,7 @@ async function loadSingleContractInput(
     return loadContractWithNodeHooks(path, deps, containmentRoot);
   }
   const source = readFileSync(path, "utf8");
-  return parseContractTsText(source, path, deps, containmentRoot, redirectConsoleToStderr);
+  return parseContractTsText(source, path, deps, containmentRoot);
 }
 
 function mergeColorRoleInputs(
@@ -1323,8 +1297,7 @@ async function resolveContractExtends(
   visited: Set<string>,
   presetAssets: PresetInheritedAssets,
   deps: Set<string>,
-  containmentRoot?: string,
-  redirectConsoleToStderr?: boolean
+  containmentRoot?: string
 ): Promise<ContractInput> {
   if (!input.extends) return input;
   const entries = Array.isArray(input.extends) ? input.extends : [input.extends];
@@ -1349,7 +1322,7 @@ async function resolveContractExtends(
       if (containmentRoot && !isWithin(canonicalPath(containmentRoot), canonicalPath(absPath))) {
         throw new Error(`Extended contract resolves outside workspace root: ${entry}`);
       }
-      const parent = await loadExtendedContract(absPath, visited, presetAssets, containmentRoot, redirectConsoleToStderr);
+      const parent = await loadExtendedContract(absPath, visited, presetAssets, containmentRoot);
       for (const path of parent.deps) deps.add(path);
       acc = mergeContractInputs(acc, parent.input);
     } else if (entry && typeof entry === "object") {
@@ -1359,8 +1332,7 @@ async function resolveContractExtends(
         visited,
         presetAssets,
         deps,
-        containmentRoot,
-        redirectConsoleToStderr
+        containmentRoot
       );
       acc = mergeContractInputs(acc, resolved);
     }
@@ -1374,8 +1346,7 @@ async function loadExtendedContract(
   path: string,
   visited: Set<string>,
   assets: PresetInheritedAssets,
-  containmentRoot?: string,
-  redirectConsoleToStderr?: boolean
+  containmentRoot?: string
 ) {
   const real = realpathSync(path);
   if (containmentRoot && !isWithin(canonicalPath(containmentRoot), real)) {
@@ -1385,8 +1356,8 @@ async function loadExtendedContract(
   visited.add(real);
   try {
     const deps = new Set<string>();
-    const raw = await loadSingleContractInput(path, deps, containmentRoot, redirectConsoleToStderr);
-    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps, containmentRoot, redirectConsoleToStderr);
+    const raw = await loadSingleContractInput(path, deps, containmentRoot);
+    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps, containmentRoot);
     contractDepsByPath.set(path, deps);
     contractDepsByPath.set(real, deps);
     return { input, deps };
@@ -1407,7 +1378,6 @@ export interface BoundarySources {
   readonly figmaVariablesContent?: string;
   readonly contractInput?: ContractInput;
   readonly containmentRoot?: string;
-  readonly redirectConsoleToStderr?: boolean;
 }
 
 export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> | undefined): void {
@@ -1448,15 +1418,14 @@ export async function parseContractBoundary(
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };
   const visited = new Set<string>();
   const contractInput = !sources.contractInput && sources.contractPath && existsSync(sources.contractPath)
-    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets, sources.containmentRoot, sources.redirectConsoleToStderr)).input
+    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets, sources.containmentRoot)).input
     : await resolveContractExtends(
         sources.contractInput ?? {},
         sources.containmentRoot ?? process.cwd(),
         visited,
         presetAssets,
         new Set(),
-        sources.containmentRoot,
-        sources.redirectConsoleToStderr
+        sources.containmentRoot
       );
 
   validateAntiSlopOptions(contractInput.aesthetics);

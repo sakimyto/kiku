@@ -65,7 +65,6 @@ export interface EvaluateAgentHookOptions {
   readonly budgetMs?: number;
   readonly maxLoops?: number;
   readonly browser?: BrowserEngine;
-  readonly redirectConsoleToStderr?: boolean;
 }
 
 export interface HookEvaluationResult {
@@ -1056,11 +1055,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
       tokensJsonPath: options.tokensJsonPath ? resolve(projectRoot, options.tokensJsonPath) : undefined,
     },
   });
-  const contract = await parseContractBoundary({
-    ...sources,
-    containmentRoot: canonRoot,
-    redirectConsoleToStderr: options.redirectConsoleToStderr,
-  });
+  const contract = await parseContractBoundary({ ...sources, containmentRoot: canonRoot });
   const enforcePolicy = sources.contractPath !== undefined || Boolean(options.strictPolicy);
 
   let staticErrors: StaticDiagnostic[] = [];
