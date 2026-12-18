@@ -40,20 +40,18 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
   const wf = Bun.YAML.parse(raw) as {
     on: Record<string, unknown>;
     permissions: Record<string, string>;
-    jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Array<{ name?: string; if?: unknown; "continue-on-error"?: unknown; uses?: string; run?: string; env?: Record<string, string> }> }>;
+    jobs: Record<string, { if?: string; "continue-on-error"?: unknown; needs?: string[]; permissions?: Record<string, string>; steps: Array<{ name?: string; if?: unknown; shell?: unknown; "continue-on-error"?: unknown; uses?: string; run?: string; env?: Record<string, string> }> }>;
   };
   const activeLines = (text: string) =>
     text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith("#"));
-  const assertStrictLines = (step: { if?: unknown; "continue-on-error"?: unknown; run?: string }, expected: string[]) => {
+  const assertExactLines = (
+    step: { if?: unknown; shell?: unknown; "continue-on-error"?: unknown; run?: string },
+    expected: string[],
+  ) => {
     expect(step.if).toBeUndefined();
-    expect(step["continue-on-error"]).not.toBe(true);
-    const lines = activeLines(step.run ?? "");
-    let cursor = -1;
-    for (const line of expected) {
-      const next = lines.indexOf(line, cursor + 1);
-      expect(next).toBeGreaterThan(cursor);
-      cursor = next;
-    }
+    expect(step.shell).toBeUndefined();
+    expect(step["continue-on-error"] === undefined || step["continue-on-error"] === false).toBe(true);
+    expect(activeLines(step.run ?? "")).toEqual(expected);
   };
   const downloadLine =
     'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"';
@@ -66,16 +64,18 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
   const publish = wf.jobs["publish-mcp-registry"]!;
   expect(validate.if).toBeUndefined();
   expect(validate.permissions).toBeUndefined();
+  expect(validate["continue-on-error"] === undefined || validate["continue-on-error"] === false).toBe(true);
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
   expect(publish.needs).toEqual(["validate"]);
   expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+  expect(publish["continue-on-error"] === undefined || publish["continue-on-error"] === false).toBe(true);
   for (const job of Object.values(wf.jobs)) {
     for (const step of job.steps) {
       if (step.uses) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
     }
   }
   const refGuardStep = validate.steps.find(step => step.name === "Verify exact refs/heads/main ref")!;
-  assertStrictLines(refGuardStep, [
+  assertExactLines(refGuardStep, [
     'test "$GITHUB_REF" = "refs/heads/main"',
     'test "$GITHUB_REF_NAME" = "main"',
   ]);
@@ -86,18 +86,22 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
   expect(validatePublisher.env?.MCP_PUBLISHER_SHA256).toMatch(/^[a-f0-9]{64}$/);
   expect(publishPublisher.env).toEqual(validatePublisher.env);
 
-  assertStrictLines(validatePublisher, [
+  assertExactLines(validatePublisher, [
     "set -euo pipefail",
+    'tmp="$(mktemp -d)"',
+    'trap \'rm -rf "$tmp"\' EXIT',
     downloadLine,
     checksumLine,
     extractLine,
     'test -x "$tmp/mcp-publisher"',
     '"$tmp/mcp-publisher" validate',
   ]);
-  assertStrictLines(publishPublisher, [
+  assertExactLines(publishPublisher, [
     "set -euo pipefail",
     'test "$GITHUB_REF" = "refs/heads/main"',
     'test "$GITHUB_REF_NAME" = "main"',
+    'tmp="$(mktemp -d)"',
+    'trap \'rm -rf "$tmp"\' EXIT',
     downloadLine,
     checksumLine,
     extractLine,
@@ -107,7 +111,7 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
   ]);
   const readback = publish.steps.find(step => step.run?.includes("registry.modelcontextprotocol.io/v0/servers"))!;
   expect(readback.if).toBeUndefined();
-  expect(readback["continue-on-error"]).not.toBe(true);
+  expect(readback["continue-on-error"] === undefined || readback["continue-on-error"] === false).toBe(true);
   expect(readback.run).toContain("entry?.server?.name === server.name && entry?.server?.version === server.version");
 });
 

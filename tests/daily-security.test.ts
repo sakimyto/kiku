@@ -82,10 +82,14 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"';
   const checksumLine = 'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
   const extractLine = 'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher';
-  const baseValidate = [
-    "set -euo pipefail",
+  const baseRefGuard = [
     'test "$GITHUB_REF" = "refs/heads/main"',
     'test "$GITHUB_REF_NAME" = "main"',
+  ].join("\n");
+  const baseValidate = [
+    "set -euo pipefail",
+    'tmp="$(mktemp -d)"',
+    'trap \'rm -rf "$tmp"\' EXIT',
     downloadLine,
     checksumLine,
     extractLine,
@@ -96,6 +100,8 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     "set -euo pipefail",
     'test "$GITHUB_REF" = "refs/heads/main"',
     'test "$GITHUB_REF_NAME" = "main"',
+    'tmp="$(mktemp -d)"',
+    'trap \'rm -rf "$tmp"\' EXIT',
     downloadLine,
     checksumLine,
     extractLine,
@@ -108,6 +114,8 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     grants?: string;
     events?: string;
     needs?: string;
+    validateJobExtra?: string;
+    refGuardRun?: string;
     validateStepExtra?: string;
     publishStepExtra?: string;
     validateRun?: string;
@@ -117,6 +125,7 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     const grants = opts?.grants ?? "contents: read, id-token: write";
     const events = opts?.events ?? "workflow_dispatch";
     const needs = opts?.needs ?? "[validate]";
+    const refGuardRun = opts?.refGuardRun ?? baseRefGuard;
     const validateRun = opts?.validateRun ?? baseValidate;
     const publishRun = opts?.publishRun ?? basePublish;
     const pinnedEnv = `        env:
@@ -127,8 +136,10 @@ on: ${events}
 permissions: { contents: read }
 jobs:
   validate:
-    steps:
+${opts?.validateJobExtra ? `    ${opts.validateJobExtra}\n` : ""}    steps:
       - uses: actions/checkout@${sha}
+      - run: |
+${refGuardRun.split("\n").map(line => `          ${line}`).join("\n")}
       - ${opts?.validateStepExtra ? `${opts.validateStepExtra}\n        ` : ""}run: |
 ${validateRun.split("\n").map(line => `          ${line}`).join("\n")}
 ${pinnedEnv}
@@ -150,11 +161,22 @@ ${pinnedEnv}
   expect(workflowFindings(mcpPath, mcpJob({ needs: "[]" }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "if: false" }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: true" }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateStepExtra: "shell: sh" }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateJobExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "if: false" }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "continue-on-error: '${{ true }}'" }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "shell: sh" }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `# ${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `# ${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `if false; then\n${checksumLine}\nfi`) }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `exit 0\n${checksumLine}`) }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', 'exit 0\n"$tmp/mcp-publisher" validate') }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', 'exit 0\n"$tmp/mcp-publisher" publish') }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace(checksumLine, `${checksumLine} || true`) }))).toContain("job-permissions:publish-mcp-registry");
-  expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('test "$GITHUB_REF" = "refs/heads/main"', '# test "$GITHUB_REF" = "refs/heads/main"') }))).toContain("job-permissions:publish-mcp-registry");
+  expect(workflowFindings(mcpPath, mcpJob({ refGuardRun: baseRefGuard.replace('test "$GITHUB_REF" = "refs/heads/main"', '# test "$GITHUB_REF" = "refs/heads/main"') }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', '# "$tmp/mcp-publisher" validate') }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', '# "$tmp/mcp-publisher" publish') }))).toContain("job-permissions:publish-mcp-registry");
   expect(workflowFindings(path, mcpJob())).toContain("job-permissions:publish-mcp-registry");

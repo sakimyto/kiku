@@ -70,25 +70,21 @@ export function workflowFindings(path: string, contents: string): string[] {
       isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
     const activeLines = (run: string) =>
       run.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith("#"));
+    const noContinueOnError = (obj: Record<string, unknown>) =>
+      !Object.hasOwn(obj, "continue-on-error") || obj["continue-on-error"] === false;
     const hasPinnedPublisherEnv = (step: Record<string, unknown>) =>
       isRecord(step.env) &&
       typeof step.env.MCP_PUBLISHER_VERSION === "string" &&
       /^v\d+\.\d+\.\d+$/.test(step.env.MCP_PUBLISHER_VERSION) &&
       typeof step.env.MCP_PUBLISHER_SHA256 === "string" &&
       /^[a-f0-9]{64}$/.test(step.env.MCP_PUBLISHER_SHA256);
-    const hasStrictLines = (steps: unknown, expected: string[], requirePinnedEnv = false) =>
+    const hasExactLines = (steps: unknown, expected: string[], requirePinnedEnv = false) =>
       Array.isArray(steps) && steps.some(step => {
         if (!isRecord(step) || typeof step.run !== "string") return false;
-        if (Object.hasOwn(step, "if") || step["continue-on-error"] === true) return false;
+        if (Object.hasOwn(step, "if") || Object.hasOwn(step, "shell") || !noContinueOnError(step)) return false;
         if (requirePinnedEnv && !hasPinnedPublisherEnv(step)) return false;
         const lines = activeLines(step.run);
-        let cursor = -1;
-        for (const line of expected) {
-          const next = lines.indexOf(line, cursor + 1);
-          if (next === -1) return false;
-          cursor = next;
-        }
-        return true;
+        return lines.length === expected.length && lines.every((line, index) => line === expected[index]);
       });
     const validateJob = isRecord(config.jobs.validate) ? config.jobs.validate : null;
     const downloadLine =
@@ -97,22 +93,27 @@ export function workflowFindings(path: string, contents: string): string[] {
     const extractLine = 'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher';
     const mcpRegistryValidated = !!validateJob &&
       !Object.hasOwn(validateJob, "if") &&
-      hasStrictLines(validateJob.steps, [
+      noContinueOnError(validateJob) &&
+      hasExactLines(validateJob.steps, [
         'test "$GITHUB_REF" = "refs/heads/main"',
         'test "$GITHUB_REF_NAME" = "main"',
       ]) &&
-      hasStrictLines(validateJob.steps, [
+      hasExactLines(validateJob.steps, [
         "set -euo pipefail",
+        'tmp="$(mktemp -d)"',
+        'trap \'rm -rf "$tmp"\' EXIT',
         downloadLine,
         checksumLine,
         extractLine,
         'test -x "$tmp/mcp-publisher"',
         '"$tmp/mcp-publisher" validate',
       ], true);
-    const mcpRegistryPublished = hasStrictLines(job.steps, [
+    const mcpRegistryPublished = noContinueOnError(job) && hasExactLines(job.steps, [
       "set -euo pipefail",
       'test "$GITHUB_REF" = "refs/heads/main"',
       'test "$GITHUB_REF_NAME" = "main"',
+      'tmp="$(mktemp -d)"',
+      'trap \'rm -rf "$tmp"\' EXIT',
       downloadLine,
       checksumLine,
       extractLine,
