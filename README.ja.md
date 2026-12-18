@@ -77,9 +77,9 @@ codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 npm パッケージには [Agent Skill](skills/kiku/SKILL.md) が同梱されています。エージェントに「手元の検証用アプリで `kiku_verify` を実行し、指摘されたフォーカスの問題を直してから同じ検査を繰り返し、`delta` を確認して」と依頼できます。
 
-### AI エージェント用ゼロバイパス・ハーネス（`init --harness` / `hook`）
+### AI エージェント用検証ハーネス（`init --harness` / `hook`）
 
-デザイン契約・`.mcp.json`・クライアント別ルールに加え、Claude Code（`.claude/settings.json`）・Cursor（`.cursor/hooks.json`）・Codex CLI（`.codex/hooks.json`）の既存設定を壊さずにライフサイクルフックを一括設定できます。
+デザイン契約・`.mcp.json`・クライアント別ルールに加え、Claude Code（`.claude/settings.json`）・Cursor（`.cursor/hooks.json`）・Codex CLI（`.codex/hooks.json`）向けのライフサイクルフックを一括設定できます。
 
 ```sh
 npx @sakimyto/kiku init --harness
@@ -87,7 +87,7 @@ npx @sakimyto/kiku init --harness
 npx @sakimyto/kiku init --harness claude --url http://localhost:3000
 ```
 
-`kiku hook <claude|cursor|codex> <post-edit|stop>` は編集された UI ファイルへの読み取り専用静的検査（`post-edit`）と、任意でループバック URL への実ブラウザ検査（`stop --url`）を実行し、無限ループ防止（`stop_hook_active`・Cursor `loop_count` 上限）と停止中サーバー時の 0% 誤検出スキップを備えています。再実行しても既存ユーザー設定や他フックは保持されます（Codex CLI では `/hooks` または `codex_hooks` 設定でフックを有効化してください）。
+`kiku hook <claude|cursor|codex> <post-edit|stop>` は作業ディレクトリ内の編集 UI ファイルへの読み取り専用静的検査（`post-edit`）と、任意で外部リダイレクトや外部通信を抑止したループバック専用の実ブラウザ検査（`stop --url`）を実行し、無限ループ防止（`stop_hook_active`・Cursor `status !== "completed"` / `loop_count` 上限）・単一行 JSON 出力・停止中サーバー時の 0% 誤検出スキップを備えています。再実行時も既存設定や独自・連結コマンドを保持し、作業外へのシンボリックリンク・ハードリンク先は書き換えません（Codex CLI では `/hooks` または設定の `[features]` `hooks` でフックを有効化してください）。
 
 ## なぜ UI 状態オラクルか（実測ベンチマーク）
 

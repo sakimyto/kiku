@@ -77,9 +77,9 @@ codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 The npm package includes an [Agent Skill](skills/kiku/SKILL.md). Ask your agent to run `kiku_verify` on your local test app, fix the reported focus issue and rerun the same check to inspect `delta`.
 
-### Zero-bypass agent harness (`init --harness` & `hook`)
+### Agent verification harness (`init --harness` & `hook`)
 
-Install a project contract, `.mcp.json`, client rules, and non-destructive lifecycle hooks for Claude Code (`.claude/settings.json`), Cursor (`.cursor/hooks.json`), and Codex CLI (`.codex/hooks.json`) in one command:
+Install a project contract, `.mcp.json`, client rules, and lifecycle hooks for Claude Code (`.claude/settings.json`), Cursor (`.cursor/hooks.json`), and Codex CLI (`.codex/hooks.json`) in one command:
 
 ```sh
 npx @sakimyto/kiku init --harness
@@ -87,7 +87,7 @@ npx @sakimyto/kiku init --harness
 npx @sakimyto/kiku init --harness claude --url http://localhost:3000
 ```
 
-`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks on edited UI files (`post-edit`) and optional loopback browser checks (`stop --url`), enforces loop guards (`stop_hook_active`, Cursor `loop_count` limit), and skips with 0% false positives when no loopback server is listening. Existing settings and user hooks are preserved on merge. For Codex CLI, enable hooks via `/hooks` or `codex_hooks` in config.
+`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, blocking external redirects/subresources), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), keeps stdout strictly single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and refuse symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
 
 ## Why a UI State Oracle? (Measured Benchmark)
 

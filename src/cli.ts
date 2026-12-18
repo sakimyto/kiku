@@ -40,6 +40,7 @@ import { formatFiles } from "./format-classes.ts";
 import {
   evaluateAgentHook,
   HARNESS_CLIENTS,
+  planHarnessFiles,
   readHookStdin,
   validateLoopbackHarnessUrl,
   writeHarnessFiles,
@@ -509,6 +510,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       };
       const aiTarget = explicitAiTarget ?? (harnessTarget ? harnessAiMap[harnessTarget] : undefined);
 
+      // Preflight harness config validation before writing any contract/MCP/AI files.
+      if (harnessTarget) {
+        planHarnessFiles(dir, harnessTarget, {
+          url: harnessUrl,
+          force,
+        });
+      }
+
       const scaffolded = scaffoldProject(dir, {
         preset,
         brand,
@@ -568,11 +577,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       ];
       if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
       if (harnessRes) {
-        nextSteps.push(`Hooks installed for ${harnessRes.clients.join(", ")}`);
-        if (harnessTarget === "codex" || harnessTarget === "all") {
-          nextSteps.push("In Codex CLI, enable hooks via /hooks or codex_hooks in config");
+        if (harnessRes.installedClients.length > 0) {
+          nextSteps.push(`Hooks installed for ${harnessRes.installedClients.join(", ")}`);
         }
-        if (harnessUrl) {
+        if (harnessRes.refusedClients.length > 0) {
+          nextSteps.push(`Skipped unsafe hook target(s) (symlink/hardlink): ${harnessRes.refusedClients.join(", ")}`);
+        }
+        if (harnessRes.installedClients.includes("codex")) {
+          nextSteps.push("In Codex CLI, enable hooks via /hooks or [features] hooks in config");
+        }
+        if (harnessUrl && harnessRes.installedClients.length > 0) {
           nextSteps.push(`Live stop-gate configured for ${harnessUrl}`);
         }
       }
@@ -1641,24 +1655,61 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const client = positionals[0] as HarnessClient;
       const event = positionals[1] as HookEvent;
       const { raw, truncated } = await readHookStdin(process.stdin);
-      const result = await evaluateAgentHook({
-        client,
-        event,
-        cwd,
-        target: getFlag(rest, "--target"),
-        rawStdin: raw,
-        stdinTruncated: truncated,
-        contractPath: getFlag(rest, "--contract"),
-        designMdPath: getFlag(rest, "--design"),
-        themeCssPath: getFlag(rest, "--theme"),
-        tokensJsonPath: getFlag(rest, "--tokens"),
-        strictPolicy: hasFlag(rest, "--strict-policy"),
-        includeTests: hasFlag(rest, "--include-tests"),
-        url: getFlag(rest, "--url"),
-        budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
-        maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
-        browser: getBrowserFlag(rest),
-      });
+      const origStdoutWrite = process.stdout.write;
+      const origConsole = {
+        log: console.log,
+        info: console.info,
+        debug: console.debug,
+        dir: console.dir,
+        table: console.table,
+      };
+      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs to stdout.
+      process.stdout.write = ((
+        chunk: Uint8Array | string,
+        encoding?: BufferEncoding | ((err?: Error | null) => void),
+        cb?: (err?: Error | null) => void
+      ) => {
+        if (typeof encoding === "function") {
+          return process.stderr.write(chunk, encoding);
+        }
+        if (encoding !== undefined) {
+          return cb ? process.stderr.write(chunk, encoding, cb) : process.stderr.write(chunk, encoding);
+        }
+        return cb ? process.stderr.write(chunk, cb) : process.stderr.write(chunk);
+      }) as typeof process.stdout.write;
+      console.log = console.error;
+      console.info = console.error;
+      console.debug = console.error;
+      console.dir = ((item?: unknown, options?: unknown) => console.error(item, options)) as typeof console.dir;
+      console.table = console.error;
+      let result;
+      try {
+        result = await evaluateAgentHook({
+          client,
+          event,
+          cwd,
+          target: getFlag(rest, "--target"),
+          rawStdin: raw,
+          stdinTruncated: truncated,
+          contractPath: getFlag(rest, "--contract"),
+          designMdPath: getFlag(rest, "--design"),
+          themeCssPath: getFlag(rest, "--theme"),
+          tokensJsonPath: getFlag(rest, "--tokens"),
+          strictPolicy: hasFlag(rest, "--strict-policy"),
+          includeTests: hasFlag(rest, "--include-tests"),
+          url: getFlag(rest, "--url"),
+          budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
+          maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
+          browser: getBrowserFlag(rest),
+        });
+      } finally {
+        process.stdout.write = origStdoutWrite;
+        console.log = origConsole.log;
+        console.info = origConsole.info;
+        console.debug = origConsole.debug;
+        console.dir = origConsole.dir;
+        console.table = origConsole.table;
+      }
       if (result.stderrNote) {
         console.error(result.stderrNote);
       }

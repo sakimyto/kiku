@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseContractBoundary } from "./contract.ts";
@@ -38,6 +39,8 @@ export interface WriteHarnessOptions {
 
 export interface WriteHarnessResult {
   readonly clients: readonly HarnessClient[];
+  readonly installedClients: readonly HarnessClient[];
+  readonly refusedClients: readonly HarnessClient[];
   readonly createdFiles: readonly string[];
   readonly updatedFiles: readonly string[];
   readonly skippedFiles: readonly string[];
@@ -167,11 +170,14 @@ export function buildHarnessHookCommand(
   return parts.join(" ");
 }
 
-/** Identify whether a configured hook command belongs to kiku for the given client and event. */
+/** Identify whether a configured hook command is an unmodified kiku-managed hook command. */
 export function isKikuHookCommand(command: unknown, client: HarnessClient, event: HookEvent): boolean {
   if (typeof command !== "string") return false;
-  if (!command.includes(KIKU_PACKAGE_NAME) && !/(?:^|\s)kiku(?:\s|$)/.test(command)) return false;
-  return new RegExp(`(?:^|\\s)hook\\s+${client}\\s+${event}(?:\\s|$)`).test(command);
+  const trimmed = command.trim();
+  if (/[;&|`$<>()\r\n\\]/.test(trimmed)) return false;
+  const prefix = "(?:npx\\s+(?:-y\\s+)?(?:-p\\s+@sakimyto\\/kiku\\s+-p\\s+playwright-core\\s+kiku|@sakimyto\\/kiku|kiku)|kiku)";
+  const urlPart = event === "stop" ? '(?:\\s+--url\\s+(?:"[^"\\s\']+"|[^\\s"\']+))?' : "";
+  return new RegExp(`^${prefix}\\s+hook\\s+${client}\\s+${event}${urlPart}(?:\\s+--strict-policy)?$`).test(trimmed);
 }
 
 function mergeRuleHookEventArray(
@@ -342,19 +348,27 @@ function mergeHarnessConfig(
   };
 }
 
-/**
- * Write or idempotently merge kiku lifecycle hook configurations for Claude Code,
- * Cursor, and Codex CLI without clobbering existing settings or following symlinks.
- */
-export function writeHarnessFiles(
+interface PlannedHarnessAction {
+  readonly client: HarnessClient;
+  readonly outPath: string;
+  readonly status: "create" | "update" | "unchanged" | "refused";
+  readonly content?: string;
+}
+
+interface HarnessPlan {
+  readonly absDir: string;
+  readonly actions: readonly PlannedHarnessAction[];
+  readonly summary: WriteHarnessResult;
+}
+
+function buildHarnessPlan(
   dir: string,
   target: HarnessTarget,
   options: WriteHarnessOptions = {}
-): WriteHarnessResult {
+): HarnessPlan {
   const normalizedUrl = options.url !== undefined ? validateLoopbackHarnessUrl(options.url) : undefined;
   const clients: readonly HarnessClient[] = target === "all" ? [...HARNESS_CLIENTS] : [target];
   const absDir = resolve(dir);
-  mkdirSync(absDir, { recursive: true });
   const canonDir = canonicalPath(absDir);
 
   const relPathByClient: Record<HarnessClient, string> = {
@@ -363,6 +377,9 @@ export function writeHarnessFiles(
     codex: join(".codex", "hooks.json"),
   };
 
+  const actions: PlannedHarnessAction[] = [];
+  const installedClients: HarnessClient[] = [];
+  const refusedClients: HarnessClient[] = [];
   const createdFiles: string[] = [];
   const updatedFiles: string[] = [];
   const skippedFiles: string[] = [];
@@ -372,14 +389,31 @@ export function writeHarnessFiles(
     const outPath = join(absDir, relPath);
 
     if (hasInternalSymlinkOrEscape(absDir, canonDir, outPath)) {
+      actions.push({ client, outPath, status: "refused" });
+      refusedClients.push(client);
       skippedFiles.push(outPath);
       continue;
+    }
+
+    for (let parentDir = dirname(outPath); parentDir !== absDir; parentDir = dirname(parentDir)) {
+      const parentStat = lstatSync(parentDir, { throwIfNoEntry: false });
+      if (parentStat && !parentStat.isDirectory()) {
+        throw new Error(`Expected directory for hook config at ${relative(absDir, parentDir) || parentDir}`);
+      }
+      const nextParent = dirname(parentDir);
+      if (nextParent === parentDir) break;
     }
 
     const stat = lstatSync(outPath, { throwIfNoEntry: false });
     if (stat) {
       if (!stat.isFile()) {
         throw new Error(`Refusing to overwrite non-regular hook config at ${relPath}`);
+      }
+      if (stat.nlink > 1) {
+        actions.push({ client, outPath, status: "refused" });
+        refusedClients.push(client);
+        skippedFiles.push(outPath);
+        continue;
       }
       if (stat.size > MAX_HOOK_CONFIG_BYTES) {
         throw new Error(`Existing hook config ${relPath} exceeds ${MAX_HOOK_CONFIG_BYTES} bytes`);
@@ -408,11 +442,13 @@ export function writeHarnessFiles(
       }
 
       const nextRaw = JSON.stringify(merged, null, 2) + "\n";
+      installedClients.push(client);
       if (nextRaw === existingRaw) {
+        actions.push({ client, outPath, status: "unchanged" });
         skippedFiles.push(outPath);
         continue;
       }
-      writeFileSync(outPath, nextRaw, "utf8");
+      actions.push({ client, outPath, status: "update", content: nextRaw });
       updatedFiles.push(outPath);
       continue;
     }
@@ -421,18 +457,72 @@ export function writeHarnessFiles(
       url: normalizedUrl,
       strictPolicy: options.strictPolicy,
     });
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, JSON.stringify(merged, null, 2) + "\n", { flag: "wx" });
+    const nextRaw = JSON.stringify(merged, null, 2) + "\n";
+    actions.push({ client, outPath, status: "create", content: nextRaw });
+    installedClients.push(client);
     createdFiles.push(outPath);
   }
 
   return {
-    clients,
-    createdFiles,
-    updatedFiles,
-    skippedFiles,
-    ...(normalizedUrl ? { url: normalizedUrl } : {}),
+    absDir,
+    actions,
+    summary: {
+      clients,
+      installedClients,
+      refusedClients,
+      createdFiles,
+      updatedFiles,
+      skippedFiles,
+      ...(normalizedUrl ? { url: normalizedUrl } : {}),
+    },
   };
+}
+
+/** Validate existing hook files and compute planned writes without mutating the workspace. */
+export function planHarnessFiles(
+  dir: string,
+  target: HarnessTarget,
+  options: WriteHarnessOptions = {}
+): WriteHarnessResult {
+  return buildHarnessPlan(dir, target, options).summary;
+}
+
+/**
+ * Write or idempotently merge kiku lifecycle hook configurations for Claude Code,
+ * Cursor, and Codex CLI without clobbering existing settings or following symlinks/hardlinks.
+ */
+export function writeHarnessFiles(
+  dir: string,
+  target: HarnessTarget,
+  options: WriteHarnessOptions = {}
+): WriteHarnessResult {
+  const plan = buildHarnessPlan(dir, target, options);
+  const writes = plan.actions.filter((a) => a.status === "create" || a.status === "update");
+  if (writes.length > 0) {
+    mkdirSync(plan.absDir, { recursive: true });
+  }
+
+  for (const action of writes) {
+    if (action.status === "create") {
+      mkdirSync(dirname(action.outPath), { recursive: true });
+      writeFileSync(action.outPath, action.content!, { flag: "wx" });
+      continue;
+    }
+    const tmpPath = join(dirname(action.outPath), `.kiku-hook-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
+    try {
+      writeFileSync(tmpPath, action.content!, { flag: "wx" });
+      renameSync(tmpPath, action.outPath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
+  }
+
+  return plan.summary;
 }
 
 /** Bound stdin reads for lifecycle hooks to prevent unbounded memory consumption. */
@@ -541,6 +631,7 @@ export function extractEditedPaths(client: HarnessClient, payload: Record<string
   const toolInputPatch = isPlainObject(toolInput) ? ownProp(toolInput, "patch") : undefined;
   const toolInputInput = isPlainObject(toolInput) ? ownProp(toolInput, "input") : undefined;
   const toolInputRawInput = isPlainObject(toolInput) ? ownProp(toolInput, "raw_input") : undefined;
+  const toolInputCommand = isPlainObject(toolInput) ? ownProp(toolInput, "command") : undefined;
 
   if (
     client === "codex" ||
@@ -551,7 +642,8 @@ export function extractEditedPaths(client: HarnessClient, payload: Record<string
     typeof toolInputInput === "string" ||
     typeof toolInputRawInput === "string"
   ) {
-    for (const rawPatch of [patchText, toolInputRaw, toolInputPatch, toolInputInput, toolInputRawInput]) {
+    const commandPatch = client === "codex" || toolName === "apply_patch" ? toolInputCommand : undefined;
+    for (const rawPatch of [patchText, toolInputRaw, toolInputPatch, toolInputInput, toolInputRawInput, commandPatch]) {
       if (typeof rawPatch === "string") extractPatchPaths(rawPatch, seen, out);
     }
   }
@@ -652,6 +744,7 @@ function isUnreachableOrMissingBrowserError(err: unknown): boolean {
     msg.includes("ECONNREFUSED") ||
     msg.includes("ERR_CONNECTION_REFUSED") ||
     msg.includes("ERR_CONNECTION_RESET") ||
+    msg.includes("ERR_BLOCKED_BY_CLIENT") ||
     msg.includes("ECONNRESET") ||
     err.name === "RouteNavigationError" ||
     err.constructor?.name === "RouteNavigationError" ||
@@ -743,11 +836,11 @@ function checkStopLoopGuard(
   }
   if (client === "cursor") {
     const status = ownProp(payload, "status");
-    if (typeof status === "string" && status !== "completed") {
-      return `cursor-status-${status}`;
+    if (status !== "completed") {
+      return `cursor-status-${typeof status === "string" ? status : "missing"}`;
     }
     const loopCount = ownProp(payload, "loop_count");
-    if (typeof loopCount === "number" && Number.isFinite(loopCount) && loopCount >= maxLoops) {
+    if (typeof loopCount === "number" && (!Number.isFinite(loopCount) || loopCount >= maxLoops)) {
       return "cursor-loop-limit";
     }
   }
@@ -854,11 +947,21 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
     }
   } else {
     const scanTarget = options.target ? canonicalPath(resolve(projectRoot, options.target)) : canonRoot;
+    const containmentRoot = isWithin(canonRoot, scanTarget) ? canonRoot : scanTarget;
     if (existsSync(scanTarget)) {
-      files = collectSources([scanTarget], {
+      const rawFiles = collectSources([scanTarget], {
         allowAnyRootFile: true,
         excludeTests: !options.includeTests,
       });
+      const seenFiles = new Set<string>();
+      for (const file of rawFiles) {
+        const real = canonicalPath(file);
+        if (!isWithin(containmentRoot, real)) continue;
+        if (!seenFiles.has(real)) {
+          seenFiles.add(real);
+          files.push(real);
+        }
+      }
     }
   }
 
@@ -904,6 +1007,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
           contract,
           viewports: ["1280x800", "375x812"],
           blockMutations: "always",
+          loopbackOnly: true,
           timeoutBudgetMs: options.budgetMs ?? 10000,
         });
         liveErrors = report.violations.filter((v) => v.severity === "error");
