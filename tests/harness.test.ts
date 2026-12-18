@@ -886,14 +886,18 @@ describe("kiku init --harness & kiku hook", () => {
       expect(codexCliCommandRes.stderr).toBe("");
       expect(JSON.parse(codexCliCommandRes.stdout.trim()).decision).toBe("block");
 
-      // Contract stdout logs/writes (including delayed timers) must be isolated to stderr so CLI stdout remains strictly single-line JSON.
+      // Contract stdout logs/writes (including console.count/group/dirxml & delayed timers) must be isolated to stderr across Node and Bun (TS & dist).
       const originalContract = readFileSync(join(dir, "kiku.contract.ts"), "utf8");
       writeFileSync(
         join(dir, "kiku.contract.ts"),
         [
           'console.log("contract loaded");',
+          'console.count("build");',
+          'console.group("grp");',
+          'console.dirxml({ k: 1 });',
+          'console.groupEnd();',
           'process.stdout.write("stdout noise\\n");',
-          'setTimeout(() => console.log("late"), 10);',
+          'setTimeout(() => { console.log("late"); console.count("late-count"); }, 10);',
           'setTimeout(() => process.stdout.write("late2\\n"), 20);',
           'export default { layers: ["base", "modal"] };',
           "",
@@ -910,9 +914,27 @@ describe("kiku init --harness & kiku hook", () => {
         const parsed = JSON.parse(stdoutLines[0]!);
         expect(parsed).toEqual(targetFile === appFile ? expect.objectContaining({ decision: "block" }) : {});
         expect(noisyRes.stderr).toContain("contract loaded");
+        expect(noisyRes.stderr).toContain("build: 1");
         expect(noisyRes.stderr).toContain("stdout noise");
         expect(noisyRes.stderr).toContain("late");
+        expect(noisyRes.stderr).toContain("late-count: 1");
         expect(noisyRes.stderr).toContain("late2");
+      }
+      for (const [exec, entry] of [
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const bunRes = spawnSync(exec, [entry, "hook", "claude", "stop"], {
+          cwd: dir,
+          input: JSON.stringify({ stop_hook_active: false }),
+          encoding: "utf8",
+        });
+        expect(bunRes.status).toBe(0);
+        const bunLines = bunRes.stdout.trimEnd().split("\n");
+        expect(bunLines).toHaveLength(1);
+        expect(JSON.parse(bunLines[0]!)).toEqual(expect.objectContaining({ decision: "block" }));
+        expect(bunRes.stderr).toContain("build: 1");
+        expect(bunRes.stderr).toContain("late-count: 1");
       }
       writeFileSync(join(dir, "kiku.contract.ts"), originalContract);
 

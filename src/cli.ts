@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Console } from "node:console";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
   closeSync,
@@ -1667,14 +1668,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const event = positionals[1] as HookEvent;
       const { raw, truncated } = await readHookStdin(process.stdin);
       const origStdoutWrite = process.stdout.write;
-      const origConsole = {
-        log: console.log,
-        info: console.info,
-        debug: console.debug,
-        dir: console.dir,
-        table: console.table,
-      };
-      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs to stdout.
+      const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
+      const consoleObj = console as unknown as Record<string, unknown>;
+      const stderrConsoleObj = stderrConsole as unknown as Record<string, unknown>;
+      const consoleProto = Object.getPrototypeOf(console) as Record<string, unknown> | null;
+      const consoleMethodNames = [
+        ...new Set([
+          ...Object.getOwnPropertyNames(console),
+          ...(consoleProto ? Object.getOwnPropertyNames(consoleProto) : []),
+        ]),
+      ].filter((k) => k !== "constructor" && typeof consoleObj[k] === "function");
+      const savedConsoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
+      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs via any console method (e.g. Bun console.count/group/dirxml).
       process.stdout.write = ((
         chunk: Uint8Array | string,
         encoding?: BufferEncoding | ((err?: Error | null) => void),
@@ -1688,11 +1693,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         }
         return cb ? process.stderr.write(chunk, cb) : process.stderr.write(chunk);
       }) as typeof process.stdout.write;
-      console.log = console.error;
-      console.info = console.error;
-      console.debug = console.error;
-      console.dir = ((item?: unknown, options?: unknown) => console.error(item, options)) as typeof console.dir;
-      console.table = console.error;
+      for (const k of consoleMethodNames) {
+        savedConsoleDescriptors.set(k, Object.getOwnPropertyDescriptor(console, k));
+        const bound = stderrConsoleObj[k];
+        consoleObj[k] =
+          typeof bound === "function"
+            ? (bound as (...args: unknown[]) => unknown).bind(stderrConsole)
+            : (...args: unknown[]) => stderrConsole.error(...args);
+      }
       let result;
       try {
         result = await evaluateAgentHook({
@@ -1716,15 +1724,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       } finally {
         if (!isDirectRun) {
           process.stdout.write = origStdoutWrite;
-          console.log = origConsole.log;
-          console.info = origConsole.info;
-          console.debug = origConsole.debug;
-          console.dir = origConsole.dir;
-          console.table = origConsole.table;
+          for (const [k, desc] of savedConsoleDescriptors) {
+            if (desc) {
+              Object.defineProperty(console, k, desc);
+            } else {
+              delete consoleObj[k];
+            }
+          }
         }
       }
       if (result.stderrNote) {
-        console.error(result.stderrNote);
+        stderrConsole.error(result.stderrNote);
       }
       (origStdoutWrite as (chunk: string) => boolean).call(process.stdout, `${JSON.stringify(result.output)}\n`);
       return 0;
