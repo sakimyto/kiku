@@ -7,15 +7,27 @@
 
 # kiku — Zero-test UI State Oracle
 
+[![npm version](https://img.shields.io/npm/v/@sakimyto/kiku)](https://www.npmjs.com/package/@sakimyto/kiku) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-green)](package.json) [![CI](https://github.com/sakimyto/kiku/actions/workflows/ci.yml/badge.svg)](https://github.com/sakimyto/kiku/actions/workflows/ci.yml)
+
 **Press Tab. The checkout button disappears behind a toolbar.** kiku presses the key in a real browser and shows what covered the button. Fix the CSS and run again. `delta` shows what changed.
+
+In the [two-route benchmark](#why-a-ui-state-oracle-measured-benchmark), one MCP call caught all 10 seeded defects. The clean control had 0% false positives. One repair turn took the `delta` from 11 findings to 0.
 
 Use the `@sakimyto/kiku` CLI or MCP server with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
-The public documentation site uses Google Analytics on canonical pages without query strings or fragments. The tag is absent from the CLI, MCP server and downloadable starter. Local previews, Global Privacy Control and Do Not Track skip it.
+## Quickstart (30 seconds)
 
-## Check a running app
+With Node.js 20+, run the local demo without an app. The first Chromium download can take longer.
+
+```sh
+npx -y -p @sakimyto/kiku -p playwright-core -c "playwright-core install chromium && kiku demo"
+```
+
+[See how Tab escapes a modal dialog](https://kiku.sakimyto.com/lab/#bug=focus-escape) or run `npx kiku demo` after installing kiku and Chromium. The local demo needs no app. Renaming the button leaves `FOCUS_TRAP_ESCAPE` in place. Keeping Tab and Shift+Tab inside clears it. Expect 1 → 1 → 0 findings.
+
+### Check a running app
 
 Use Node.js 20+ in a project you trust. Start a disposable development build and replace the URL with your own.
 
@@ -27,7 +39,62 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 
 `verify` clicks controls and exercises forms. Even with mutation blocking, a GET can change data. Use a [test account and disposable data](SECURITY.md). Exit 1 means findings or a failed route, 2 a command error and 3 incomplete coverage without a confirmed error.
 
-[See how Tab escapes a modal dialog](https://kiku.sakimyto.com/lab/#bug=focus-escape) or run `npx kiku demo` after installing kiku and Chromium. The local demo needs no app. Renaming the button leaves `FOCUS_TRAP_ESCAPE` in place. Keeping Tab and Shift+Tab inside clears it. Expect 1 → 1 → 0 findings.
+## Connect to your AI coding agent (MCP & Skill)
+
+Choose one client. For browser checks, run `npx -y playwright-core install chromium` once. Merge the `kiku` entry into any existing configuration.
+
+**Claude Code**
+
+```sh
+claude mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
+```
+
+**Codex CLI**
+
+```sh
+codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
+```
+
+**Cursor** (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "kiku": { "command": "npx", "args": ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] }
+  }
+}
+```
+
+**VS Code** (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "kiku": { "type": "stdio", "command": "npx", "args": ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] }
+  }
+}
+```
+
+The npm package includes an [Agent Skill](skills/kiku/SKILL.md). Ask your agent to run `kiku_verify` on your local test app, fix the reported focus issue and rerun the same check to inspect `delta`.
+
+## Why a UI State Oracle? (Measured Benchmark)
+
+Measured locally at [`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
+
+| Approach | Tool Calls | Defects Caught (of 10) | Clean Twin FP | Context Payload |
+| --- | --- | --- | --- | --- |
+| **Initial-DOM Static Linter** | `2` | **`1 / 10` (`10%`)** — misses 9 dynamic / pixel / multi-route defects | `0` | Static CSS geometry only |
+| **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
+| **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,095` tokens** (`2.3×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
+
+Token counts are estimates. This run used 765 tokens per screenshot and one token per four UTF-16 code units. The ARIA snapshots weighed `19,664` bytes and the serialized kiku response weighed `8,378` bytes. Report size varies with timing fields.
+
+## Free Web Studio & 20 AI UI Bugs Lab
+
+Try both in your browser without signing in. Your input stays in the browser.
+
+- [Free Web Studio](https://kiku.sakimyto.com/studio/) checks pasted HTML, JSX and Tailwind. Copy a fix prompt or use the bookmarklet on a local page.
+- [20 AI UI Bugs Lab](https://kiku.sakimyto.com/lab/) lets you compare broken and fixed interactions and generate setup files for your stack.
 
 ## Try the CSS example without an app
 
@@ -44,57 +111,6 @@ node css-focus.mjs
 3. Reserving the toolbar height plus a 12px gap on `main` moves the ID into `fixed` and leaves `newlyIntroduced` empty.
 
 [Evidence and limits](docs/css-focus.md) · [Getting started](docs/getting-started.md) · [Release checks](docs/launch-checks.md)
-
-## Beta and feedback
-
-Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
-
-### Try the npm beta on a known failure
-
-Run these two commands in an empty directory with Node.js 20+. The first installs Chromium. The second opens the public kiku demo and checks a deliberately broken dialog.
-
-```sh
-npx -y playwright-core@1.65.2 install chromium
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
-```
-
-Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
-
-Run a local repair demo with kiku 0.1.11-beta.0 or later. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
-
-```sh
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
-```
-
-### Replay a missed bug locally
-
-Press ↑ before the options appear. Does the last option become active? With this build of `@sakimyto/kiku`, `playwright-core` and Chromium installed locally, try a fixed OFP example.
-
-```sh
-node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
-npx kiku feedback pack capsule.json --replay
-```
-
-`missed` means the replay caught a failure that kiku missed. Each result names the upstream issue behind the capsule under `known`, with the result kiku expects on your platform and engine. After a replay, `registry` is `agrees` when kiku already knows this result, so there is nothing new to report. It is `disagrees` when the result is worth reporting. Where the capsule's own control does not work, `known.verdict` is `no_control`. A replay there exits 2, and its message says whether there is anything new to report. Run `npx kiku feedback gaps` to list the known failure shapes this version misses. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
-
-An `ofp/1` capsule can also use `kind: "package"` to name a public npm package, a pinned version, and an optional pinned repaired version. kiku validates the capsule locally and reports its `known.verdict` as `untracked`. Local replay supports only the built-in presets. It never installs the package, and `--replay` on a package capsule exits 2 after validation.
-
-[Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
-
-Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
-
-From a source checkout, run `bun run bench:components` to see the interactions and display checks for each reference component. [Try a past regression and triage opt-in reports](docs/component-evidence.md).
-
-[Report a bug or error](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [Suggest an improvement](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [Report a vulnerability privately](https://github.com/sakimyto/kiku/security/advisories/new)
-
-Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.
-
-## Try it free in your browser (zero install)
-
-Everything runs locally in your browser with zero login and zero server requests:
-
-- **[Free Web Studio (`kiku.sakimyto.com/studio/`)](https://kiku.sakimyto.com/studio/)** — Paste HTML/JSX/Tailwind to check & 1-click autofix (with shareable URL hash & AI fix prompt), generate mathematically WCAG AA-verified Light/Dark palettes from a single brand color, convert CSS/DTCG/Figma tokens to `kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose, or grab the **Live Page Auditor Bookmarklet** to highlight real DOM bugs on any page (including `localhost` and logged-in dashboards).
-- **[20 AI UI Bugs Lab & 60-Second Setup (`kiku.sakimyto.com/lab/`)](https://kiku.sakimyto.com/lab/)** — Toggle Broken ↔ Fixed across 20 real UI bugs AI models repeatedly ship, and generate tailored configs for Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions.
 
 ## Check source files and crawl routes
 
@@ -145,19 +161,9 @@ Escape uses a bounded initial observation even when browser paint frames stall. 
 
 `bun run bench` detected 13/13 seeded runtime bug classes (0% false positives, `skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
 
-### Why a UI State Oracle? (Measured Benchmark)
-
-Measured locally at [`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
-
-| Approach | Tool Calls | Defects Caught (of 10) | Clean Twin FP | Context Payload |
-| --- | --- | --- | --- | --- |
-| **Initial-DOM Static Linter** | `2` | **`1 / 10` (`10%`)** — misses 9 dynamic / pixel / multi-route defects | `0` | Static CSS geometry only |
-| **Generic Browser MCP Loop** (ARIA + PNG screenshots) | `40` | Visual / manual LLM inference only (no contrast/clipping/occlusion math) | — | **`12,566` tokens** (`4,916` ARIA text + `7,650` vision tokens across 10 PNGs) |
-| **`kiku_verify` MCP** (`crawl: true`, zero test code) | **`1`** (**40× fewer**) | **`10 / 10` (`100%`)** across 2 crawled routes | **`0` (`0.0%`)** | **`2,095` tokens** (`2.3×` smaller than ARIA text alone, **`6.0×` smaller** with PNGs) + 1-turn `delta` (`11 -> 0`) |
+### Compare complete runs
 
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For dialog focus, menu navigation and Escape failures, kiku requires the same action on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` or `overlay-recheck-incomplete` and preserves the previous baseline. Across the same set of requested viewports, a finding keeps its ID until it clears at every width. Its `viewport` field lists the widths still affected. Each browser, viewport set and URL fragment has its own baseline. The first complete run in a new scope or after upgrading a snapshot without a scope establishes that baseline. Returning to a previous scope resumes comparison with its last complete run. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
-
-Token counts are estimates. This run used 765 tokens per screenshot and one token per four UTF-16 code units. The ARIA snapshots weighed `19,664` bytes and the serialized kiku response weighed `8,378` bytes. Report size varies with timing fields.
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
 
@@ -210,6 +216,50 @@ Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step S
   with:
     mode: check
 ```
+
+## Beta and feedback
+
+Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
+
+### Try the npm beta on a known failure
+
+Run these two commands in an empty directory with Node.js 20+. The first installs Chromium. The second opens the public kiku demo and checks a deliberately broken dialog.
+
+```sh
+npx -y playwright-core@1.65.2 install chromium
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+```
+
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+
+Run a local repair demo with kiku 0.1.11-beta.0 or later. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
+
+```sh
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+```
+
+### Replay a missed bug locally
+
+Press ↑ before the options appear. Does the last option become active? With this build of `@sakimyto/kiku`, `playwright-core` and Chromium installed locally, try a fixed OFP example.
+
+```sh
+node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
+npx kiku feedback pack capsule.json --replay
+```
+
+`missed` means the replay caught a failure that kiku missed. Each result names the upstream issue behind the capsule under `known`, with the result kiku expects on your platform and engine. After a replay, `registry` is `agrees` when kiku already knows this result, so there is nothing new to report. It is `disagrees` when the result is worth reporting. Where the capsule's own control does not work, `known.verdict` is `no_control`. A replay there exits 2, and its message says whether there is anything new to report. Run `npx kiku feedback gaps` to list the known failure shapes this version misses. The capsule accepts no URLs, logs or free text. Nothing is uploaded.
+
+An `ofp/1` capsule can also use `kind: "package"` to name a public npm package, a pinned version, and an optional pinned repaired version. kiku validates the capsule locally and reports its `known.verdict` as `untracked`. Local replay supports only the built-in presets. It never installs the package, and `--replay` on a package capsule exits 2 after validation.
+
+[Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+
+Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
+
+From a source checkout, run `bun run bench:components` to see the interactions and display checks for each reference component. [Try a past regression and triage opt-in reports](docs/component-evidence.md).
+
+[Report a bug or error](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [Suggest an improvement](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [Report a vulnerability privately](https://github.com/sakimyto/kiku/security/advisories/new)
+
+Please use issues for feedback. Maintainers implement fixes and features. We do not accept external pull requests.
 
 ## Examples
 
@@ -305,3 +355,7 @@ Corporate sponsors keep `kiku` 100% MIT open-source and fund real-browser dynami
 | **Gold** | $1,000 / mo | Logo on `kiku.sakimyto.com` & `README`, 24h false-positive priority SLA, quarterly design-contract & EAA/WCAG review |
 | **Silver** | $300 / mo | Logo in `README` & release notes, priority issue triage for framework/component adapters |
 | **Supporter** | $25 / mo | GitHub Sponsors badge & release recognition |
+
+## Privacy on the documentation site
+
+The public documentation site uses Google Analytics on canonical pages without query strings or fragments. The tag is absent from the CLI, MCP server and downloadable starter. Local previews, Global Privacy Control and Do Not Track skip it.

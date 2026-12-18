@@ -1,5 +1,8 @@
 name: Kiku design contract check
 description: Run static checks, live verification, or a combined audit and save SARIF results.
+branding:
+  icon: check-circle
+  color: green
 inputs:
   mode:
     description: Operation (check, verify, or audit).

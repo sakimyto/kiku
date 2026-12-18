@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sakimyto/kiku",
+  "title": "kiku",
+  "description": "Check UI states in a real browser and verify design contracts without writing tests.",
+  "websiteUrl": "https://kiku.sakimyto.com",
+  "repository": {
+    "url": "https://github.com/sakimyto/kiku",
+    "source": "github"
+  },
+  "version": "0.1.14",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@sakimyto/kiku",
+      "version": "0.1.14",
+      "runtimeHint": "npx",
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
