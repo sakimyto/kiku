@@ -1,6 +1,6 @@
 import type { KikuOracleReport, MultiRouteVerifyReport } from "../src/index.ts";
 import { readFileSync } from "node:fs";
-import { defaultRunner, installCommand, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
+import { defaultRunner, installCommand, KIKU_PACKAGE_NAME, KIKU_VERSION, kikuCommand, kikuLiveCommand, pendingNote, runnerPending, runners, runnerLabel } from "./install.ts";
 import { auditContrast } from "../design-system/contrast-pairs.ts";
 import { tokens } from "../design-system/tokens.ts";
 import { accordion, badge, button, catalog, code, componentIndex, copyButton, copyStatusSlot, dialog, disclosure, popover, showcase, table, tabs, textCopyMessages } from "../design-system/patterns.ts";
@@ -65,6 +65,7 @@ const grid = (title: string, heads: string[], rows: readonly (readonly (string |
 export type Evidence = { demo?: KikuOracleReport; report?: MultiRouteVerifyReport; contrast: ReturnType<typeof auditContrast>; invariants: ReturnType<typeof invariantData> };
 const quietTabs = (...args: Parameters<typeof tabs>) => `<div class="tabs-quiet">${tabs(...args)}</div>`;
 const copyName = (lang: Locale) => lang === "ja" ? "コピー" : "Copy";
+const mcpConfig = { mcpServers: { kiku: { command: "npx", args: ["-y", "-p", KIKU_PACKAGE_NAME, "-p", "playwright-core", "kiku", "mcp"] } } };
 function codePanel(id: string, label: string, text: string, locale: Locale, language = "sh"): Block {
   return custom(`<figure class="code-panel"><figcaption class="code-panel-head"><span class="mono-meta">${esc(label)}</span>
   <button type="button" class="${button("ghost", "sm")}" data-copy-text="${noHexEsc(text)}" data-copy-status="${id}">${copyName(locale)}</button>
@@ -250,7 +251,14 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
 
       const setup = lab + "#setup";
       const setupLabel = t("60-second setup generator", "60 秒導入ジェネレーター");
-      const setupNote = t("Generate ready-to-paste config for your stack—works alongside Tailwind v4, Vite, Next.js, or plain HTML.", "開発環境を選ぶだけで設定ファイルを即生成。Tailwind v4・Vite・Next.js・素の HTML とそのまま併用できます。");
+      const setupNote = t("Choose your agent. For live checks, install Chromium with the terminal command.", "エージェントを選んでください。実ブラウザ検査にはターミナルの手順で Chromium を導入します。");
+      const launch = kikuLiveCommand("npm", "mcp");
+      const terminal = t("Terminal", "ターミナル");
+      const agents = [
+        ["Claude Code", codePanel("copy-claude", terminal, `claude mcp add kiku -- ${launch}`, lang)],
+        ["Codex", codePanel("copy-codex", terminal, `codex mcp add kiku -- ${launch}`, lang)],
+        ["Cursor", codePanel("copy-cursor", ".cursor/mcp.json", JSON.stringify(mcpConfig), lang, "json")],
+      ] as const;
       const setupItems = [
         ["Agent Skill", t("Zero-config skill for Claude Code & Codex", "Claude Code・Codex 向けスキル同梱")],
         [".mcp.json", t("8 live verification & patch tools over stdio", "MCP 経由で自動検査・修正パッチ提案")],
@@ -272,6 +280,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         <article class="feature-card finale-copy">
           <div class="card-head"><h3>${t("Connect AI agents &amp; CI", "AI エージェント・CI 連携")}</h3><span class="mono-meta">MCP · Skills · CI</span></div>
           <p class="prose">${setupNote}</p>
+          ${quietTabs("home-mcp", t("MCP setup", "MCP 設定"), agents.map(([name, panel]) => [name, panel.html]))}
           <ul class="setup-checklist" role="list">${setupItems.map(([file, desc]) =>
             `<li><code>${file}</code><span class="muted">${desc}</span></li>`).join("")}</ul>
           <div class="hero-actions card-foot">
@@ -293,7 +302,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         title, description, eyebrow, heroHtml, lead: custom(compareHtml, compareMarkdown),
         sections: [
           s(t("Add to your project in 1 minute", "自分のアプリに 1 分で導入"),
-            custom(finale, `${pre(command).md}\n\n${setupNote}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${limits}`),
+            custom(finale, `${pre(command).md}\n\n${setupNote}\n\n${agents.map(([name, panel]) => `${name}\n\n${panel.md}`).join("\n\n")}\n\n${setupItems.map(([f, d]) => `- \`${f}\` — ${d}`).join("\n")}\n\n[${setupLabel}](${ORIGIN}${setup})\n\n${limits}`),
             custom(`<div class="card-grid-3">${beta.html}</div>`, beta.md)),
         ],
       };
@@ -424,7 +433,7 @@ export function content(page: PageId, lang: Locale, data: Evidence): Content {
         ["3", "PARTIAL", t("Timed out / incomplete, with no confirmed error", "確定エラーはないが検査が未完了")],
       ] as const;
       const viteSnippet = "import { kikuVitePlugin } from '@sakimyto/kiku/vite';\n// In vite.config.ts plugins:\nkikuVitePlugin({ backend: 'tailwind-v4', scope: '.kiku-pilot' })\n\n// Audit CLI-extracted native candidate coverage without writing files:\nkiku compile src --backend kiku-native --theme src/styles/app.css --audit\n\n// Diff computed styles (including ::before/::after) and write an HTML migration report:\nkiku compile src --backend kiku-native --theme src/styles/app.css \\\n  --compare-css dist/tailwind.css --compare-url http://localhost:5173/ \\\n  --browser chromium --compare-report-html parity-report.html";
-      const mcpSnippet = JSON.stringify({ mcpServers: { kiku: { command: "npx", args: ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] } } }, null, 2);
+      const mcpSnippet = JSON.stringify(mcpConfig, null, 2);
       const ghaSnippet = `- uses: sakimyto/kiku@v${KIKU_VERSION}\n  with:\n    mode: check`;
       const viteDesc = t("Keep Tailwind v4 via @sakimyto/kiku/vite with a scoped root, run kiku compile --backend kiku-native --audit to inspect CLI-extracted candidate coverage (including local class variables, maps, and helper returns), or pass --compare-css with --compare-url / --compare-html (plus optional --browser and --compare-report-html) to diff computed styles including ::before/::after.", "既存 Tailwind v4 は Vite プラグインの scope 指定で共存できます。--backend kiku-native --audit でファイルを書かずに CLI 抽出候補（ローカル変数・マップ・ヘルパー戻り値を含む）の出力可否を監査し、--compare-css と --compare-url / --compare-html（さらに --browser・--compare-report-html）で ::before/::after を含む計算済みスタイル差分も検証できます。");
       const mcpDesc = t(`Run kiku init --mcp to write .mcp.json, or point your MCP client at kiku mcp over stdio (stdout is reserved for JSON-RPC). Eight first-class tools cover the closed AI UI loop: kiku_generate_palette (WCAG AA/AAA OKLCH tokens), kiku_find_component (all ${componentIndex.length} verified components in HTML, React TSX, or Vue), kiku_check (static contract), kiku_verify (30-invariant live oracle), kiku_audit (unified static + live), kiku_propose_fix (deterministic unified diff patches from runtime violations), kiku_probe_widget (<500ms self-repair), and kiku_inspect_violation, alongside contract and kiku://components resources.`, `kiku init --mcp で .mcp.json を生成するか、MCP クライアントから kiku mcp を stdio 起動できます。設計〜生成〜検証〜自動パッチ提案〜再確認を閉じる 8 つのツール（kiku_generate_palette・kiku_find_component［全 ${componentIndex.length} 部品を HTML/React TSX/Vue で取得］・kiku_check・kiku_verify［実ブラウザ不変条件］・kiku_audit［静的＋実画面一括］・kiku_propose_fix［実画面違反からの決定論 diff 提案］・kiku_probe_widget・kiku_inspect_violation）と契約・kiku://components リソースを利用できます。`);

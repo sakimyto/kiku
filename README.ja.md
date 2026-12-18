@@ -7,15 +7,27 @@
 
 # kiku — Zero-test UI State Oracle
 
+[![npm version](https://img.shields.io/npm/v/@sakimyto/kiku)](https://www.npmjs.com/package/@sakimyto/kiku) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-green)](package.json) [![CI](https://github.com/sakimyto/kiku/actions/workflows/ci.yml/badge.svg)](https://github.com/sakimyto/kiku/actions/workflows/ci.yml)
+
 **Tab を押すと、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザでキーを押し、ボタンを覆う要素を示します。CSS を直して再実行すると、`delta` で修正結果が分かります。
+
+[2 ルートの実測ベンチマーク](#なぜ-ui-状態オラクルか実測ベンチマーク)では、MCP の呼び出し 1 回で仕込んだ不具合 10 件をすべて検出しました。正常対照の誤検出率は 0% で、1 回の修正後に `delta` で指摘が 11 件から 0 件に減ったことを確認しました。
 
 `@sakimyto/kiku` は CLI と MCP サーバーから使えます。手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
-公開サイトはクエリやフラグメントのない正規URLでGoogle Analyticsを利用します。CLI、MCPサーバー、配布用スターターにはタグを含みません。ローカルプレビューや、Global Privacy Control・Do Not Trackが有効な環境でも読み込みません。
+## クイックスタート（30 秒）
 
-## 手元のアプリを検査する
+Node.js 20 以降で、アプリを用意せずにデモを実行できます。Chromium の初回ダウンロードには時間がかかる場合があります。
+
+```sh
+npx -y -p @sakimyto/kiku -p playwright-core -c "playwright-core install chromium && kiku demo"
+```
+
+[Tab でモーダルの外にフォーカスが抜ける例](https://kiku.sakimyto.com/ja/lab/#bug=focus-escape)をブラウザで試せます。kiku と Chromium の導入後は `npx kiku demo` で手元でも再現できます。ボタン名を変えても `FOCUS_TRAP_ESCAPE` は残ります。Tab と Shift+Tab の移動をモーダル内に収めると、指摘は 1 → 1 → 0 件と変わります。
+
+### 手元のアプリを検査する
 
 Node.js 20 以降で、操作しても安全な開発用アプリを起動します。次の URL は手元のものに置き換えてください。
 
@@ -27,7 +39,62 @@ npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 
 `verify` はボタンを押し、フォームも操作します。書き込みを抑えるオプションを使っても、データを変更する GET などは防げません。[検証用アカウントと使い捨てのデータ](SECURITY.md)を使ってください。終了コード 1 は指摘または検査失敗、2 は実行エラー、3 は検査未完了を表します。
 
-[Tab でモーダルの外にフォーカスが抜ける例](https://kiku.sakimyto.com/ja/lab/#bug=focus-escape)をブラウザで試せます。kiku と Chromium の導入後は `npx kiku demo` で手元でも再現できます。ボタン名を変えても `FOCUS_TRAP_ESCAPE` は残ります。Tab と Shift+Tab の移動をモーダル内に収めると、指摘は 1 → 1 → 0 件と変わります。
+## AI コーディングエージェントに接続する（MCP・Skill）
+
+使っているクライアントを 1 つ選びます。ブラウザ検査の前に `npx -y playwright-core install chromium` を一度実行してください。設定ファイルがある場合は `kiku` の項目を追記します。
+
+**Claude Code**
+
+```sh
+claude mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
+```
+
+**Codex CLI**
+
+```sh
+codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
+```
+
+**Cursor** (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "kiku": { "command": "npx", "args": ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] }
+  }
+}
+```
+
+**VS Code** (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "kiku": { "type": "stdio", "command": "npx", "args": ["-y", "-p", "@sakimyto/kiku", "-p", "playwright-core", "kiku", "mcp"] }
+  }
+}
+```
+
+npm パッケージには [Agent Skill](skills/kiku/SKILL.md) が同梱されています。エージェントに「手元の検証用アプリで `kiku_verify` を実行し、指摘されたフォーカスの問題を直してから同じ検査を繰り返し、`delta` を確認して」と依頼できます。
+
+## なぜ UI 状態オラクルか（実測ベンチマーク）
+
+2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを使い、[`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) で `bun run bench:moat` を実行しました。
+
+| 方式 | ツール呼出回数 | 検出数（10件中） | 正常対照の誤検出 | LLM 消費トークン |
+| --- | --- | --- | --- | --- |
+| **初期 DOM 静的リンター** | `2` 回 | **`1 / 10`（`10%`）** — 操作後・別ルート 9 件を見逃し | `0` 件 | 静的解析のみ |
+| **汎用ブラウザ MCP 反復**（ARIA + PNG 画像） | `40` 回 | 目視 / LLM 推測依存（コントラスト・見切れ数値判定なし） | — | **`12,566` トークン**（ARIA 文字 `4,916` ＋ PNG 10 枚推定 `7,650`） |
+| **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,095` トークン**（ARIA 文字単体比 `2.3 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
+
+トークン数は画像 1 枚を 765 トークン、文字列の UTF-16 コード単位 4 つを 1 トークンとした概算です。今回の ARIA スナップショットは `19,664` バイト、kiku の JSON-RPC 応答は `8,378` バイトでした。計測時間の桁数などで応答サイズは変動します。
+
+## 無料 Web スタジオと 20 種の AI 生成 UI バグ図鑑
+
+インストールもログインも不要です。入力内容はブラウザ内で処理します。
+
+- [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/)に HTML、JSX、Tailwind を貼り付けて検査できます。修正指示をコピーしたり、ブックマークレットで手元の画面を調べたりできます。
+- [20 種の UI バグ図鑑](https://kiku.sakimyto.com/ja/lab/)で修正前後の操作を比較し、開発環境に合わせた設定ファイルを生成できます。
 
 ## アプリがなくても試せる CSS の例
 
@@ -44,57 +111,6 @@ node css-focus.mjs
 3. `main` の上にバーの高さと 12px の余白を確保すると、その ID は `fixed` に移り、`newlyIntroduced` は空になります。
 
 [判定条件と検証範囲](docs/css-focus.md) · [利用手順](docs/getting-started.md) · [公開前の確認項目](docs/launch-checks.md)
-
-## ベータ版とフィードバック
-
-ベータ版は `npx @sakimyto/kiku@beta --version` で確認できます。以下の検査コマンドの `@sakimyto/kiku` を `@sakimyto/kiku@beta` に置き換えると試せます。通常のインストールでは安定版を使います。
-
-### 公開デモでベータ版を試す
-
-Node.js 20 以上を使い、空のディレクトリから実行してください。1行目で Chromium を導入し、2行目で kiku の公開デモに用意したダイアログの不具合を検査します。
-
-```sh
-npx -y playwright-core@1.65.2 install chromium
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
-```
-
-Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版10組を比較](docs/upstream-replay.md)できます。
-
-kiku 0.1.11-beta.0 以降で、修正前後を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
-
-```sh
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
-```
-
-### 見逃した不具合を手元で再現する
-
-選択肢が表示される前に ↑ を押すと、最後の項目に移れるでしょうか。この版の `@sakimyto/kiku` と `playwright-core`、Chromium を導入した環境で、OFP のサンプルを試せます。
-
-```sh
-node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
-npx kiku feedback pack capsule.json --replay
-```
-
-`missed` は、再現できた不具合を kiku が見逃したという意味です。結果の `known` には、カプセルの元になった upstream の issue と、お使いの OS とブラウザエンジンで kiku が想定する結果が入ります。再現後の `registry` が `agrees` なら、kiku が把握済みの結果なので報告は不要です。`disagrees` なら報告する価値があります。カプセル自身の対照ページが期待どおりに動かない組み合わせでは、`known.verdict` が `no_control` になります。そこでの再現は終了コード 2 で終わり、報告すべき新しい情報があるかどうかをメッセージで伝えます。この版が見逃すと分かっている不具合の型は `npx kiku feedback gaps` で一覧できます。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
-
-`ofp/1` カプセルでは、`kind: "package"` を指定して公開 npm パッケージ、固定バージョン、必要な場合は修正済みの固定バージョンを示せます。kiku はこのカプセルを手元で検査し、`known.verdict` を `untracked` とします。手元の replay が対応するのは組み込みプリセットだけです。パッケージはインストールせず、package カプセルへの `--replay` は検査後に終了コード 2 で終わります。
-
-[ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
-
-AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。
-
-リポジトリで `bun run bench:components` を実行すると、部品ごとに試した操作と表示確認の範囲が分かります。[過去の不具合を使った導入評価と同意済み報告の集計手順](docs/component-evidence.md)も用意しています。
-
-[不具合・エラーを報告](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [改善・追加を提案](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [脆弱性を非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
-
-誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
-
-## インストール不要でブラウザから無料で試す
-
-ログイン不要・サーバー送信ゼロの 100% ブラウザ完結ツールを公開しています。
-
-- **[無料 Web スタジオ（`kiku.sakimyto.com/ja/studio/`）](https://kiku.sakimyto.com/ja/studio/)** — HTML/JSX/Tailwind を貼って即診断＆1クリック修正（URL共有・AI修正プロンプトコピー対応）、ブランドカラー1色からの Light/Dark WCAG AA 保証パレット生成、CSS/DTCG/Figma トークン→`kiku.contract.ts`/Tailwind v4/DTCG/SwiftUI/Compose 変換、`localhost` やログイン後画面でも使える**実測ブックマークレット監査 HUD**。
-- **[20種の AI 製 UI バグ体験 & 60秒導入ジェネレーター（`kiku.sakimyto.com/ja/lab/`）](https://kiku.sakimyto.com/ja/lab/)** — AI がよく踏む 20 種の UI バグを壊れた状態 ↔ 修正後で触って比較し、Next.js / Vite / Astro / Vue / Svelte × Claude Code / Codex / Cursor / GitHub Actions 向け設定を 1 クリック生成。
 
 ## ソースの検査と複数ルートの巡回
 
@@ -141,23 +157,13 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 `bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャは誤検出率0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）すべてで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
 
-### なぜ UI 状態オラクルか（実測ベンチマーク）
-
-2 ルート構成・計 10 件のバグ（クリック後・ダークモード・スクロール・空送信・グラデーションのピクセルコントラスト等 9 件＋初期 DOM 1 件）と誤検出ゼロ確認用の正常対照ページを使い、[`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) で `bun run bench:moat` を実行しました。
-
-| 方式 | ツール呼出回数 | 検出数（10件中） | 正常対照の誤検出 | LLM 消費トークン |
-| --- | --- | --- | --- | --- |
-| **初期 DOM 静的リンター** | `2` 回 | **`1 / 10`（`10%`）** — 操作後・別ルート 9 件を見逃し | `0` 件 | 静的解析のみ |
-| **汎用ブラウザ MCP 反復**（ARIA + PNG 画像） | `40` 回 | 目視 / LLM 推測依存（コントラスト・見切れ数値判定なし） | — | **`12,566` トークン**（ARIA 文字 `4,916` ＋ PNG 10 枚推定 `7,650`） |
-| **`kiku_verify` MCP**（`crawl: true`・テスト記述ゼロ） | **`1` 回**（**40 分の 1**） | **`10 / 10`（`100%`）** 2 ルート自動巡回検出 | **`0` 件（`0.0%`）** | **`2,095` トークン**（ARIA 文字単体比 `2.3 分の 1`、画像込み比 **`6.0 分の 1`**）＋ 1 ターン `delta`（`11 -> 0`） |
+### 完走した検査の比較
 
 途中終了した検査は `delta` を返さず、前回の完走結果を上書きしません。巡回全体の `delta` は、全ルートを過去の完走結果と比較できた場合にだけ返します。ダイアログのフォーカス、メニューの矢印移動、Escape 操作で失敗した場合は、同じブラウザ・画面幅・ボタン・パネルで再確認します。再確認できないときは `modal-recheck-incomplete` または `overlay-recheck-incomplete` を返し、前の結果を維持します。同じ画面幅の組み合わせで検査すると、一部の幅だけ直っても指摘の ID は変わりません。`viewport` には問題が残る幅を表示します。ブラウザ、画面幅の組み合わせ、URL のフラグメントなどの検査条件ごとに比較基準を保存します。初めての条件や、検査条件の記録がない旧版からの更新時は、最初の完走結果が基準になります。元の条件に戻ると、その条件で最後に完走した結果と比較します。出力上限で未解決の指摘が隠れた場合も `delta-truncated` を返し、修正済みとは判定しません。
 
 開発者向けの日次点検と改善の進め方は [運用手順](.loop/kiku-daily.md) を参照してください。
 
 `bun --no-env-file run scripts/audit/daily-loop.ts inspect` で、日次処理を起動せずに記録時点の CI 状態と引き継ぎを確認できます。日次処理は対象コミットと、機密検査・ファイル別テスト件数・ベンチマークの実測結果を照合します。`bun test tests/daily-loop.test.ts` で [重複起動や中断時の判定](tests/daily-loop.test.ts)を検証できます。
-
-トークン数は画像 1 枚を 765 トークン、文字列の UTF-16 コード単位 4 つを 1 トークンとした概算です。今回の ARIA スナップショットは `19,664` バイト、kiku の JSON-RPC 応答は `8,378` バイトでした。計測時間の桁数などで応答サイズは変動します。
 
 メニューの Escape 復帰を直す実験は `bun run bench:menu-repair` で再現できます。`--live` を付けると、現行・短縮の各返答でソースを 1 回編集できます。[測定条件と結果](docs/concept-and-design.md#menu-repair-experiment)
 
@@ -210,6 +216,50 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
   with:
     mode: check
 ```
+
+## ベータ版とフィードバック
+
+ベータ版は `npx @sakimyto/kiku@beta --version` で確認できます。以下の検査コマンドの `@sakimyto/kiku` を `@sakimyto/kiku@beta` に置き換えると試せます。通常のインストールでは安定版を使います。
+
+### 公開デモでベータ版を試す
+
+Node.js 20 以上を使い、空のディレクトリから実行してください。1行目で Chromium を導入し、2行目で kiku の公開デモに用意したダイアログの不具合を検査します。
+
+```sh
+npx -y playwright-core@1.65.2 install chromium
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+```
+
+Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版10組を比較](docs/upstream-replay.md)できます。
+
+kiku 0.1.11-beta.0 以降で、修正前後を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
+
+```sh
+npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+```
+
+### 見逃した不具合を手元で再現する
+
+選択肢が表示される前に ↑ を押すと、最後の項目に移れるでしょうか。この版の `@sakimyto/kiku` と `playwright-core`、Chromium を導入した環境で、OFP のサンプルを試せます。
+
+```sh
+node --input-type=module -e 'import { createOfpCapsule } from "@sakimyto/kiku"; console.log(JSON.stringify(createOfpCapsule("deferred-listbox-options")))' > capsule.json
+npx kiku feedback pack capsule.json --replay
+```
+
+`missed` は、再現できた不具合を kiku が見逃したという意味です。結果の `known` には、カプセルの元になった upstream の issue と、お使いの OS とブラウザエンジンで kiku が想定する結果が入ります。再現後の `registry` が `agrees` なら、kiku が把握済みの結果なので報告は不要です。`disagrees` なら報告する価値があります。カプセル自身の対照ページが期待どおりに動かない組み合わせでは、`known.verdict` が `no_control` になります。そこでの再現は終了コード 2 で終わり、報告すべき新しい情報があるかどうかをメッセージで伝えます。この版が見逃すと分かっている不具合の型は `npx kiku feedback gaps` で一覧できます。カプセルに URL、ログ、自由記述は含められません。外部送信はありません。
+
+`ofp/1` カプセルでは、`kind: "package"` を指定して公開 npm パッケージ、固定バージョン、必要な場合は修正済みの固定バージョンを示せます。kiku はこのカプセルを手元で検査し、`known.verdict` を `untracked` とします。手元の replay が対応するのは組み込みプリセットだけです。パッケージはインストールせず、package カプセルへの `--replay` は検査後に終了コード 2 で終わります。
+
+[ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+
+AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。
+
+リポジトリで `bun run bench:components` を実行すると、部品ごとに試した操作と表示確認の範囲が分かります。[過去の不具合を使った導入評価と同意済み報告の集計手順](docs/component-evidence.md)も用意しています。
+
+[不具合・エラーを報告](https://github.com/sakimyto/kiku/issues/new?template=bug.yml) · [改善・追加を提案](https://github.com/sakimyto/kiku/issues/new?template=idea.yml) · [脆弱性を非公開で報告](https://github.com/sakimyto/kiku/security/advisories/new)
+
+誤検出や見逃しも Issue でお知らせください。実装は管理者が行い、外部からの PR は受け付けていません。
 
 ## サンプル
 
@@ -294,3 +344,7 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 | **Gold** | $1,000 / 月 | `kiku.sakimyto.com` と `README` へのロゴ掲載、誤検出 24 時間優先対応 SLA、四半期ごとのデザイン契約・EAA/WCAG レビュー |
 | **Silver** | $300 / 月 | `README` とリリースノートへのロゴ掲載、フレームワーク/コンポーネントアダプターの優先トリアージ |
 | **Supporter** | $25 / 月 | GitHub Sponsors バッジ・リリース謝辞掲載 |
+
+## 公式ドキュメントサイトのプライバシー
+
+公開サイトはクエリやフラグメントのない正規URLでGoogle Analyticsを利用します。CLI、MCPサーバー、配布用スターターにはタグを含みません。ローカルプレビューや、Global Privacy Control・Do Not Trackが有効な環境でも読み込みません。
