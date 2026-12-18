@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { auditStatus, mcpRegistryExpectedSteps, workflowFindings } from "../scripts/audit/daily-security.ts";
+import { auditStatus, mcpRegistryExpected, workflowFindings } from "../scripts/audit/daily-security.ts";
 
 const workflow = (uses: string, permissions = "contents: read", event = "pull_request") => `
 on: ${event}
@@ -80,11 +80,13 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
   const mcpPath = ".github/workflows/publish-mcp-registry.yml";
   const checksumLine =
     'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
-  const baseRefGuard = mcpRegistryExpectedSteps.refGuard.join("\n");
-  const baseNpmVerify = mcpRegistryExpectedSteps.npmVerify.join("\n");
-  const baseValidate = mcpRegistryExpectedSteps.validatePublisher.join("\n");
-  const basePublish = mcpRegistryExpectedSteps.publishPublisher.join("\n");
-  const baseReadback = mcpRegistryExpectedSteps.readback.join("\n");
+  const baseRefGuard = mcpRegistryExpected.runs.refGuard;
+  const baseNpmVerify = mcpRegistryExpected.runs.npmVerify;
+  const baseValidate = mcpRegistryExpected.runs.validatePublisher;
+  const basePublish = mcpRegistryExpected.runs.publishPublisher;
+  const baseReadback = mcpRegistryExpected.runs.readback;
+  const setupNode = mcpRegistryExpected.actions.setupNode;
+  const checkout = mcpRegistryExpected.actions.checkout;
   const defaultSha = "3d76bc8282264915d92b5a6ca4b9936f30ab4198224934252e1ca7938b10cde4";
   const indentRun = (text: string) => text.split("\n").map(line => `          ${line}`).join("\n");
   const mcpJob = (opts?: {
@@ -95,6 +97,10 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     workflowExtra?: string;
     validateJobExtra?: string;
     publishJobExtra?: string;
+    validateCheckoutExtra?: string;
+    publishCheckoutExtra?: string;
+    setupNodeWith?: string;
+    swapPublishUses?: boolean;
     refGuardRun?: string;
     npmVerifyRun?: string;
     validateStepExtra?: string;
@@ -104,27 +110,38 @@ test("MCP Registry OIDC publish is manual, main-only, validated, and strictly id
     readbackRun?: string;
     validateEnvExtra?: string;
     publishSha256?: string;
+    extraJob?: string;
     extraPublishStep?: string;
   }) => {
     const guard = opts?.guard ?? "github.ref == 'refs/heads/main'";
     const grants = opts?.grants ?? "contents: read, id-token: write";
     const events = opts?.events ?? "workflow_dispatch";
     const needs = opts?.needs ?? "[validate]";
+    const nodeWith = opts?.setupNodeWith ?? 'node-version: "24"';
     const validateEnv = `        env:
           MCP_PUBLISHER_VERSION: v1.8.36
           MCP_PUBLISHER_SHA256: ${defaultSha}${opts?.validateEnvExtra ? `\n          ${opts.validateEnvExtra}` : ""}`;
     const publishEnv = `        env:
           MCP_PUBLISHER_VERSION: v1.8.36
           MCP_PUBLISHER_SHA256: ${opts?.publishSha256 ?? defaultSha}`;
+    const publishCheckout = `      - uses: ${checkout}${opts?.publishCheckoutExtra ? `\n        ${opts.publishCheckoutExtra}` : ""}`;
+    const publishSetup = `      - uses: ${setupNode}\n        with:\n          ${nodeWith}`;
+    const publishFirstSteps = opts?.swapPublishUses
+      ? `${publishSetup}\n${publishCheckout}`
+      : `${publishCheckout}\n${publishSetup}`;
     return `
 on: ${events}
 permissions: { contents: read }
 ${opts?.workflowExtra ? `${opts.workflowExtra}\n` : ""}jobs:
   validate:
+    runs-on: ubuntu-latest
 ${opts?.validateJobExtra ? `    ${opts.validateJobExtra}\n` : ""}    steps:
-      - uses: actions/checkout@${sha}
       - run: |
 ${indentRun(opts?.refGuardRun ?? baseRefGuard)}
+      - uses: ${checkout}${opts?.validateCheckoutExtra ? `\n        ${opts.validateCheckoutExtra}` : ""}
+      - uses: ${setupNode}
+        with:
+          ${nodeWith}
       - run: |
 ${indentRun(opts?.npmVerifyRun ?? baseNpmVerify)}
       - ${opts?.validateStepExtra ? `${opts.validateStepExtra}\n        ` : ""}run: |
@@ -133,14 +150,15 @@ ${validateEnv}
   publish-mcp-registry:
     if: ${guard}
     needs: ${needs}
+    runs-on: ubuntu-latest
     permissions: { ${grants} }
 ${opts?.publishJobExtra ? `    ${opts.publishJobExtra}\n` : ""}    steps:
-      - uses: actions/checkout@${sha}
+${publishFirstSteps}
       - ${opts?.publishStepExtra ? `${opts.publishStepExtra}\n        ` : ""}run: |
 ${indentRun(opts?.publishRun ?? basePublish)}
 ${publishEnv}
       - run: |
-${indentRun(opts?.readbackRun ?? baseReadback)}${opts?.extraPublishStep ? `\n      - ${opts.extraPublishStep}` : ""}
+${indentRun(opts?.readbackRun ?? baseReadback)}${opts?.extraPublishStep ? `\n      - ${opts.extraPublishStep}` : ""}${opts?.extraJob ? `\n${opts.extraJob}` : ""}
 `;
   };
   const err = "job-permissions:publish-mcp-registry";
@@ -158,12 +176,22 @@ ${indentRun(opts?.readbackRun ?? baseReadback)}${opts?.extraPublishStep ? `\n   
   expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "continue-on-error: '${{ true }}'" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ publishStepExtra: "shell: sh" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ workflowExtra: "defaults:\n  run:\n    shell: bash -n {0}" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ workflowExtra: "container: alpine" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ validateJobExtra: "defaults:\n      run:\n        shell: bash -n {0}" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ publishJobExtra: "defaults:\n      run:\n        shell: bash -n {0}" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ workflowExtra: "env:\n  BASH_ENV: /tmp/evil" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ publishJobExtra: "env:\n      BASH_ENV: /tmp/evil" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ validateEnvExtra: "BASH_ENV: /tmp/evil" }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ publishSha256: "0".repeat(64) }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateCheckoutExtra: "with:\n          ref: evil" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishCheckoutExtra: "with:\n          ref: evil" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ setupNodeWith: 'node-version: "24"\n          registry-url: https://evil.example' }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ swapPublishUses: true }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ extraJob: "  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi" }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ npmVerifyRun: baseNpmVerify.replace("node -e '", "node -e '\n#' || exit 0") }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ readbackRun: baseReadback.replace("node -e '", "node -e '\n#' || exit 0") }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ validateRun: `${baseValidate}\n# comment` }))).toContain(err);
+  expect(workflowFindings(mcpPath, mcpJob({ publishRun: `${basePublish}\n# comment` }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ npmVerifyRun: `exit 0\n${baseNpmVerify}` }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ readbackRun: `exit 0\n${baseReadback}` }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ extraPublishStep: "run: echo extra" }))).toContain(err);

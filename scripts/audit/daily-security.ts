@@ -20,93 +20,87 @@ export function auditStatus(code: number, output: string): Status {
 
 const releasePath = ".github/workflows/release.yml";
 const mcpRegistryPath = ".github/workflows/publish-mcp-registry.yml";
-const mcpPublisherDownloadLine =
-  'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"';
-const mcpPublisherChecksumLine =
-  'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -';
-const mcpPublisherExtractLine = 'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher';
+const normScript = (script: string) => script.replace(/\r\n/g, "\n").trim();
+const mcpPublisherPrelude = [
+  "set -euo pipefail",
+  'tmp="$(mktemp -d)"',
+  'trap \'rm -rf "$tmp"\' EXIT',
+  'curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$tmp/mcp-publisher.tar.gz"',
+  'printf \'%s  %s\\n\' "$MCP_PUBLISHER_SHA256" "$tmp/mcp-publisher.tar.gz" | sha256sum -c -',
+  'tar -xzf "$tmp/mcp-publisher.tar.gz" -C "$tmp" mcp-publisher',
+  'test -x "$tmp/mcp-publisher"',
+];
 
-export const mcpRegistryExpectedSteps = {
-  refGuard: [
-    'test "$GITHUB_REF" = "refs/heads/main"',
-    'test "$GITHUB_REF_NAME" = "main"',
-  ],
-  npmVerify: [
-    "node -e '",
-    'const fs = require("node:fs");',
-    'const { execFileSync } = require("node:child_process");',
-    'const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));',
-    'const server = JSON.parse(fs.readFileSync("server.json", "utf8"));',
-    'if (pkg.mcpName !== server.name) throw new Error("mcpName mismatch");',
-    'if (pkg.version !== server.version || server.packages?.[0]?.version !== pkg.version) {',
-    'throw new Error("server.json version mismatch");',
-    "}",
-    'const raw = execFileSync("npm", ["view", `${pkg.name}@${pkg.version}`, "version", "mcpName", "--json"], { encoding: "utf8" });',
-    "const published = JSON.parse(raw);",
-    "if (published.version !== pkg.version || published.mcpName !== pkg.mcpName) {",
-    "throw new Error(`Published npm metadata mismatch: ${raw}`);",
-    "}",
-    "console.log(`Verified npm ${pkg.name}@${published.version} mcpName=${published.mcpName}`);",
-    "'",
-  ],
-  validatePublisher: [
-    "set -euo pipefail",
-    'tmp="$(mktemp -d)"',
-    'trap \'rm -rf "$tmp"\' EXIT',
-    mcpPublisherDownloadLine,
-    mcpPublisherChecksumLine,
-    mcpPublisherExtractLine,
-    'test -x "$tmp/mcp-publisher"',
-    '"$tmp/mcp-publisher" validate',
-  ],
-  publishPublisher: [
-    "set -euo pipefail",
-    'test "$GITHUB_REF" = "refs/heads/main"',
-    'test "$GITHUB_REF_NAME" = "main"',
-    'tmp="$(mktemp -d)"',
-    'trap \'rm -rf "$tmp"\' EXIT',
-    mcpPublisherDownloadLine,
-    mcpPublisherChecksumLine,
-    mcpPublisherExtractLine,
-    'test -x "$tmp/mcp-publisher"',
-    '"$tmp/mcp-publisher" login github-oidc',
-    '"$tmp/mcp-publisher" publish',
-  ],
-  readback: [
-    "node -e '",
-    'const fs = require("node:fs");',
-    'const server = JSON.parse(fs.readFileSync("server.json", "utf8"));',
-    "const url = `https://registry.modelcontextprotocol.io/v0/servers?search=${encodeURIComponent(server.name)}`;",
-    "(async () => {",
-    "for (let attempt = 1; attempt <= 4; attempt++) {",
-    "const res = await fetch(url);",
-    "if (!res.ok) throw new Error(`Registry HTTP ${res.status}`);",
-    "const data = await res.json();",
-    "const hit = (data.servers ?? []).find(",
-    "(entry) => entry?.server?.name === server.name && entry?.server?.version === server.version,",
-    ");",
-    "if (hit) {",
-    "console.log(`Verified Official MCP Registry listing: ${hit.server.name}@${hit.server.version}`);",
-    "return;",
-    "}",
-    "if (attempt < 4) await new Promise((r) => setTimeout(r, 5000));",
-    "}",
-    "throw new Error(`Missing ${server.name}@${server.version} in Official MCP Registry`);",
-    "})().catch((err) => { console.error(err); process.exit(1); });",
-    "'",
-  ],
+export const mcpRegistryExpected = {
+  actions: {
+    checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    setupNode: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+  },
+  runs: {
+    refGuard: [
+      'test "$GITHUB_REF" = "refs/heads/main"',
+      'test "$GITHUB_REF_NAME" = "main"',
+    ].join("\n"),
+    npmVerify: [
+      "node -e '",
+      '  const fs = require("node:fs");',
+      '  const { execFileSync } = require("node:child_process");',
+      '  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));',
+      '  const server = JSON.parse(fs.readFileSync("server.json", "utf8"));',
+      '  if (pkg.mcpName !== server.name) throw new Error("mcpName mismatch");',
+      '  if (pkg.version !== server.version || server.packages?.[0]?.version !== pkg.version) {',
+      '    throw new Error("server.json version mismatch");',
+      "  }",
+      '  const raw = execFileSync("npm", ["view", `${pkg.name}@${pkg.version}`, "version", "mcpName", "--json"], { encoding: "utf8" });',
+      "  const published = JSON.parse(raw);",
+      "  if (published.version !== pkg.version || published.mcpName !== pkg.mcpName) {",
+      "    throw new Error(`Published npm metadata mismatch: ${raw}`);",
+      "  }",
+      "  console.log(`Verified npm ${pkg.name}@${published.version} mcpName=${published.mcpName}`);",
+      "'",
+    ].join("\n"),
+    validatePublisher: [
+      ...mcpPublisherPrelude,
+      '"$tmp/mcp-publisher" validate',
+    ].join("\n"),
+    publishPublisher: [
+      mcpPublisherPrelude[0],
+      'test "$GITHUB_REF" = "refs/heads/main"',
+      'test "$GITHUB_REF_NAME" = "main"',
+      ...mcpPublisherPrelude.slice(1),
+      '"$tmp/mcp-publisher" login github-oidc',
+      '"$tmp/mcp-publisher" publish',
+    ].join("\n"),
+    readback: [
+      "node -e '",
+      '  const fs = require("node:fs");',
+      '  const server = JSON.parse(fs.readFileSync("server.json", "utf8"));',
+      "  const url = `https://registry.modelcontextprotocol.io/v0/servers?search=${encodeURIComponent(server.name)}`;",
+      "  (async () => {",
+      "    for (let attempt = 1; attempt <= 4; attempt++) {",
+      "      const res = await fetch(url);",
+      "      if (!res.ok) throw new Error(`Registry HTTP ${res.status}`);",
+      "      const data = await res.json();",
+      "      const hit = (data.servers ?? []).find(",
+      "        (entry) => entry?.server?.name === server.name && entry?.server?.version === server.version,",
+      "      );",
+      "      if (hit) {",
+      "        console.log(`Verified Official MCP Registry listing: ${hit.server.name}@${hit.server.version}`);",
+      "        return;",
+      "      }",
+      "      if (attempt < 4) await new Promise((r) => setTimeout(r, 5000));",
+      "    }",
+      "    throw new Error(`Missing ${server.name}@${server.version} in Official MCP Registry`);",
+      "  })().catch((err) => { console.error(err); process.exit(1); });",
+      "'",
+    ].join("\n"),
+  },
 } as const;
 
-const noContinueOnError = (obj: Record<string, unknown>) =>
-  !Object.hasOwn(obj, "continue-on-error") || obj["continue-on-error"] === false;
-const noWorkflowOrJobOverrides = (obj: Record<string, unknown>) =>
-  !Object.hasOwn(obj, "defaults") && !Object.hasOwn(obj, "env") && noContinueOnError(obj);
-const activeLines = (run: string) =>
-  run.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith("#"));
-const exactLinesMatch = (run: string, expected: readonly string[]) => {
-  const lines = activeLines(run);
-  return lines.length === expected.length && lines.every((line, index) => line === expected[index]);
-};
+const onlyKeys = (obj: Record<string, unknown>, allowed: readonly string[]) =>
+  Object.keys(obj).every(k => allowed.includes(k));
+const exactKeys = (obj: Record<string, unknown>, expected: readonly string[]) =>
+  Object.keys(obj).length === expected.length && expected.every(k => Object.hasOwn(obj, k));
 const pinnedPublisherEnv = (step: Record<string, unknown>) => {
   if (!isRecord(step.env) || Object.keys(step.env).length !== 2) return null;
   const version = step.env.MCP_PUBLISHER_VERSION;
@@ -115,37 +109,21 @@ const pinnedPublisherEnv = (step: Record<string, unknown>) => {
   if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return null;
   return { version, sha256 };
 };
-
-type ExpectedRunStep = { lines: readonly string[]; pinnedEnv: boolean };
-function inspectMcpJobSteps(steps: unknown, expectedRuns: readonly ExpectedRunStep[]) {
-  if (!Array.isArray(steps)) return null;
-  const runSteps: Record<string, unknown>[] = [];
-  for (const step of steps) {
-    if (!isRecord(step)) return null;
-    if (Object.hasOwn(step, "if") || Object.hasOwn(step, "shell") || Object.hasOwn(step, "working-directory")) return null;
-    if (!noContinueOnError(step)) return null;
-    if (typeof step.run === "string") {
-      if (Object.hasOwn(step, "uses")) return null;
-      runSteps.push(step);
-    } else if (Object.hasOwn(step, "run") || Object.hasOwn(step, "env")) {
-      return null;
-    }
-  }
-  if (runSteps.length !== expectedRuns.length) return null;
-  let sharedEnv: { version: string; sha256: string } | null = null;
-  for (let i = 0; i < expectedRuns.length; i++) {
-    const step = runSteps[i]!;
-    const spec = expectedRuns[i]!;
-    if (!exactLinesMatch(step.run as string, spec.lines)) return null;
-    if (spec.pinnedEnv) {
-      sharedEnv = pinnedPublisherEnv(step);
-      if (!sharedEnv) return null;
-    } else if (Object.hasOwn(step, "env")) {
-      return null;
-    }
-  }
-  return sharedEnv;
-}
+const checkUsesStep = (step: unknown, action: string, nodeVersion?: string) => {
+  if (!isRecord(step) || step.uses !== action) return false;
+  if (nodeVersion === undefined) return onlyKeys(step, ["name", "uses"]);
+  return onlyKeys(step, ["name", "uses", "with"]) &&
+    isRecord(step.with) &&
+    exactKeys(step.with, ["node-version"]) &&
+    step.with["node-version"] === nodeVersion;
+};
+const checkRunStep = (step: unknown, expectedRun: string, withPinnedEnv = false) => {
+  if (!isRecord(step) || typeof step.run !== "string") return false;
+  if (normScript(step.run) !== expectedRun) return false;
+  return withPinnedEnv
+    ? onlyKeys(step, ["name", "env", "run"]) && !!pinnedPublisherEnv(step)
+    : onlyKeys(step, ["name", "run"]);
+};
 const readOnly = (value: unknown) => value === "read-all" ||
   (isRecord(value) && Object.values(value).every(level => level === "read" || level === "none"));
 const pinned = (ref: unknown) => typeof ref === "string" && (
@@ -195,20 +173,29 @@ export function workflowFindings(path: string, contents: string): string[] {
       exactNeeds(["verify", "publish"]) &&
       isRecord(grants) && Object.keys(grants).length === 1 && grants.contents === "write";
     const validateJob = isRecord(config.jobs.validate) ? config.jobs.validate : null;
-    const validateEnv = validateJob && !Object.hasOwn(validateJob, "if") && noWorkflowOrJobOverrides(validateJob)
-      ? inspectMcpJobSteps(validateJob.steps, [
-          { lines: mcpRegistryExpectedSteps.refGuard, pinnedEnv: false },
-          { lines: mcpRegistryExpectedSteps.npmVerify, pinnedEnv: false },
-          { lines: mcpRegistryExpectedSteps.validatePublisher, pinnedEnv: true },
-        ])
-      : null;
-    const publishEnv = noWorkflowOrJobOverrides(config) && noWorkflowOrJobOverrides(job)
-      ? inspectMcpJobSteps(job.steps, [
-          { lines: mcpRegistryExpectedSteps.publishPublisher, pinnedEnv: true },
-          { lines: mcpRegistryExpectedSteps.readback, pinnedEnv: false },
-        ])
-      : null;
+    const validateSteps = validateJob && Array.isArray(validateJob.steps) ? validateJob.steps : null;
+    const publishSteps = Array.isArray(job.steps) ? job.steps : null;
+    const validateValid = !!validateJob &&
+      onlyKeys(validateJob, ["timeout-minutes", "runs-on", "steps"]) &&
+      validateJob["runs-on"] === "ubuntu-latest" &&
+      !!validateSteps && validateSteps.length === 5 &&
+      checkRunStep(validateSteps[0], mcpRegistryExpected.runs.refGuard) &&
+      checkUsesStep(validateSteps[1], mcpRegistryExpected.actions.checkout) &&
+      checkUsesStep(validateSteps[2], mcpRegistryExpected.actions.setupNode, "24") &&
+      checkRunStep(validateSteps[3], mcpRegistryExpected.runs.npmVerify) &&
+      checkRunStep(validateSteps[4], mcpRegistryExpected.runs.validatePublisher, true);
+    const publishValid = onlyKeys(job, ["if", "needs", "timeout-minutes", "runs-on", "permissions", "steps"]) &&
+      job["runs-on"] === "ubuntu-latest" &&
+      !!publishSteps && publishSteps.length === 4 &&
+      checkUsesStep(publishSteps[0], mcpRegistryExpected.actions.checkout) &&
+      checkUsesStep(publishSteps[1], mcpRegistryExpected.actions.setupNode, "24") &&
+      checkRunStep(publishSteps[2], mcpRegistryExpected.runs.publishPublisher, true) &&
+      checkRunStep(publishSteps[3], mcpRegistryExpected.runs.readback);
+    const validateEnv = validateValid ? pinnedPublisherEnv(validateSteps![4] as Record<string, unknown>) : null;
+    const publishEnv = publishValid ? pinnedPublisherEnv(publishSteps![2] as Record<string, unknown>) : null;
     const mcpRegistryPublish = path === mcpRegistryPath &&
+      onlyKeys(config, ["name", "on", "concurrency", "permissions", "jobs"]) &&
+      exactKeys(config.jobs, ["validate", "publish-mcp-registry"]) &&
       events.length === 1 && events[0] === "workflow_dispatch" &&
       id === "publish-mcp-registry" &&
       job.if === "github.ref == 'refs/heads/main'" &&

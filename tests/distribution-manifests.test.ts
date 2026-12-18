@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import pkg from "../package.json";
-import { mcpRegistryExpectedSteps, workflowFindings } from "../scripts/audit/daily-security.ts";
+import { mcpRegistryExpected, workflowFindings } from "../scripts/audit/daily-security.ts";
 import { generateSetupKit } from "../site/setup-generator.ts";
 
 const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
@@ -37,101 +37,87 @@ test("the GitHub Action uses a green check-circle in Marketplace", () => {
 });
 
 test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHub OIDC on main only", () => {
-  type Step = {
+  type Step = Record<string, unknown> & {
     name?: string;
-    if?: unknown;
-    shell?: unknown;
-    "working-directory"?: unknown;
-    "continue-on-error"?: unknown;
     uses?: string;
+    with?: Record<string, unknown>;
     run?: string;
     env?: Record<string, string>;
   };
-  type Job = {
+  type Job = Record<string, unknown> & {
     if?: string;
-    defaults?: unknown;
-    env?: unknown;
-    "continue-on-error"?: unknown;
+    "runs-on"?: string;
     needs?: string[];
     permissions?: Record<string, string>;
     steps: Step[];
   };
   const raw = read(".github/workflows/publish-mcp-registry.yml");
-  const wf = Bun.YAML.parse(raw) as {
+  const wf = Bun.YAML.parse(raw) as Record<string, unknown> & {
     on: Record<string, unknown>;
-    defaults?: unknown;
-    env?: unknown;
     permissions: Record<string, string>;
     jobs: Record<string, Job>;
   };
-  const activeLines = (text: string) =>
-    text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith("#"));
-  const assertNoContinueOnError = (obj: { "continue-on-error"?: unknown }) => {
-    expect(obj["continue-on-error"] === undefined || obj["continue-on-error"] === false).toBe(true);
+  const norm = (text: string) => text.replace(/\r\n/g, "\n").trim();
+  const assertOnlyKeys = (obj: Record<string, unknown>, allowed: readonly string[]) => {
+    expect(Object.keys(obj).every(key => allowed.includes(key))).toBe(true);
   };
-  const assertExactRunStep = (step: Step, expected: readonly string[], expectPinnedEnv: boolean) => {
-    expect(step.uses).toBeUndefined();
-    expect(step.if).toBeUndefined();
-    expect(step.shell).toBeUndefined();
-    expect(step["working-directory"]).toBeUndefined();
-    assertNoContinueOnError(step);
-    expect(activeLines(step.run ?? "")).toEqual([...expected]);
+  const assertExactRunStep = (step: Step, expectedRun: string, expectPinnedEnv: boolean) => {
+    expect(typeof step.run).toBe("string");
+    expect(norm(step.run ?? "")).toBe(expectedRun);
     if (expectPinnedEnv) {
+      assertOnlyKeys(step, ["name", "env", "run"]);
       expect(Object.keys(step.env ?? {}).sort()).toEqual(["MCP_PUBLISHER_SHA256", "MCP_PUBLISHER_VERSION"]);
       expect(step.env?.MCP_PUBLISHER_VERSION).toMatch(/^v\d+\.\d+\.\d+$/);
       expect(step.env?.MCP_PUBLISHER_SHA256).toMatch(/^[a-f0-9]{64}$/);
     } else {
-      expect(step.env).toBeUndefined();
+      assertOnlyKeys(step, ["name", "run"]);
     }
+  };
+  const assertCheckoutStep = (step: Step) => {
+    assertOnlyKeys(step, ["name", "uses"]);
+    expect(step.uses).toBe(mcpRegistryExpected.actions.checkout);
+  };
+  const assertSetupNodeStep = (step: Step) => {
+    assertOnlyKeys(step, ["name", "uses", "with"]);
+    expect(step.uses).toBe(mcpRegistryExpected.actions.setupNode);
+    expect(step.with).toEqual({ "node-version": "24" });
   };
 
   expect(workflowFindings(".github/workflows/publish-mcp-registry.yml", raw)).toEqual([]);
+  assertOnlyKeys(wf, ["name", "on", "concurrency", "permissions", "jobs"]);
   expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
-  expect(wf.defaults).toBeUndefined();
-  expect(wf.env).toBeUndefined();
   expect(wf.permissions).toEqual({ contents: "read" });
   expect(Object.keys(wf.jobs).sort()).toEqual(["publish-mcp-registry", "validate"]);
 
   const validate = wf.jobs.validate!;
   const publish = wf.jobs["publish-mcp-registry"]!;
-  for (const job of [validate, publish]) {
-    expect(job.defaults).toBeUndefined();
-    expect(job.env).toBeUndefined();
-    assertNoContinueOnError(job);
-    for (const step of job.steps) {
-      expect(step.if).toBeUndefined();
-      expect(step.shell).toBeUndefined();
-      expect(step["working-directory"]).toBeUndefined();
-      assertNoContinueOnError(step);
-      if (step.uses) {
-        expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
-        expect(step.run).toBeUndefined();
-        expect(step.env).toBeUndefined();
-      }
-    }
-  }
-  expect(validate.if).toBeUndefined();
-  expect(validate.permissions).toBeUndefined();
+  assertOnlyKeys(validate, ["timeout-minutes", "runs-on", "steps"]);
+  expect(validate["runs-on"]).toBe("ubuntu-latest");
+  expect(validate.steps).toHaveLength(5);
+
+  assertExactRunStep(validate.steps[0]!, mcpRegistryExpected.runs.refGuard, false);
+  assertCheckoutStep(validate.steps[1]!);
+  assertSetupNodeStep(validate.steps[2]!);
+  assertExactRunStep(validate.steps[3]!, mcpRegistryExpected.runs.npmVerify, false);
+  assertExactRunStep(validate.steps[4]!, mcpRegistryExpected.runs.validatePublisher, true);
+
+  assertOnlyKeys(publish, ["if", "needs", "timeout-minutes", "runs-on", "permissions", "steps"]);
   expect(publish.if).toBe("github.ref == 'refs/heads/main'");
   expect(publish.needs).toEqual(["validate"]);
+  expect(publish["runs-on"]).toBe("ubuntu-latest");
   expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+  expect(publish.steps).toHaveLength(4);
 
-  const validateRuns = validate.steps.filter(step => typeof step.run === "string");
-  const publishRuns = publish.steps.filter(step => typeof step.run === "string");
-  expect(validateRuns).toHaveLength(3);
-  expect(publishRuns).toHaveLength(2);
+  assertCheckoutStep(publish.steps[0]!);
+  assertSetupNodeStep(publish.steps[1]!);
+  assertExactRunStep(publish.steps[2]!, mcpRegistryExpected.runs.publishPublisher, true);
+  assertExactRunStep(publish.steps[3]!, mcpRegistryExpected.runs.readback, false);
+  expect(publish.steps[2]!.env).toEqual(validate.steps[4]!.env);
 
-  assertExactRunStep(validateRuns[0]!, mcpRegistryExpectedSteps.refGuard, false);
-  assertExactRunStep(validateRuns[1]!, mcpRegistryExpectedSteps.npmVerify, false);
-  assertExactRunStep(validateRuns[2]!, mcpRegistryExpectedSteps.validatePublisher, true);
-  assertExactRunStep(publishRuns[0]!, mcpRegistryExpectedSteps.publishPublisher, true);
-  assertExactRunStep(publishRuns[1]!, mcpRegistryExpectedSteps.readback, false);
-  expect(publishRuns[0]!.env).toEqual(validateRuns[2]!.env);
-
-  expect(validateRuns[1]!.run).toContain('execFileSync("npm", ["view"');
-  expect(validateRuns[2]!.run).toContain("sha256sum -c -");
-  expect(publishRuns[0]!.run).toContain("login github-oidc");
-  expect(publishRuns[1]!.run).toContain("entry?.server?.name === server.name && entry?.server?.version === server.version");
+  expect(validate.steps[3]!.run).toContain('execFileSync("npm", ["view"');
+  expect(validate.steps[4]!.run).toContain("sha256sum -c -");
+  expect(publish.steps[2]!.run).toContain("login github-oidc");
+  expect(publish.steps[3]!.run).toContain("entry?.server?.name === server.name && entry?.server?.version === server.version");
 });
 
 for (const lang of ["en", "ja"] as const) {
