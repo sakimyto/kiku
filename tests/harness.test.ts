@@ -1029,7 +1029,7 @@ describe("kiku init --harness & kiku hook", () => {
         }
       }
 
-      // Codex v9 regression: Bun IPC worker security checks (forged IPC message, manual --internal-hook-worker, KIKU_HOOK_WORKER=1 env, process.exit(0) fail-closed).
+      // Codex v9 & v10 regression: unified Node/Bun IPC worker security checks (forged IPC message, manual --internal-hook-worker, KIKU_HOOK_WORKER=1 env, process.exit(0) fail-closed).
       writeFileSync(
         join(dir, "kiku.contract.ts"),
         [
@@ -1039,8 +1039,12 @@ describe("kiku init --harness & kiku hook", () => {
           "",
         ].join("\n")
       );
-      for (const entry of [DIST_CLI, CLI_TS] as const) {
-        const forgedRes = spawnSync(process.execPath, [entry, "hook", "claude", "post-edit"], {
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const forgedRes = spawnSync(exec, [entry, "hook", "claude", "post-edit"], {
           cwd: dir,
           env: { ...process.env, KIKU_HOOK_WORKER: "1" },
           input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
@@ -1053,7 +1057,7 @@ describe("kiku init --harness & kiku hook", () => {
         expect(JSON.parse(forgedLines[0]!)).toEqual({});
         expect(forgedRes.stderr).toContain("forged-env-ok: 1");
 
-        const manualWorkerRes = spawnSync(process.execPath, [entry, "--internal-hook-worker"], {
+        const manualWorkerRes = spawnSync(exec, [entry, "--internal-hook-worker"], {
           cwd: dir,
           env: { ...process.env, KIKU_HOOK_WORKER: "1" },
           encoding: "utf8",
@@ -1068,8 +1072,12 @@ describe("kiku init --harness & kiku hook", () => {
         join(dir, "kiku.contract.ts"),
         ['process.exit(0);', 'export default { layers: ["base", "modal"] };', ""].join("\n")
       );
-      for (const entry of [DIST_CLI, CLI_TS] as const) {
-        const earlyExitRes = spawnSync(process.execPath, [entry, "hook", "claude", "post-edit"], {
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const earlyExitRes = spawnSync(exec, [entry, "hook", "claude", "post-edit"], {
           cwd: dir,
           input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
           encoding: "utf8",
@@ -1080,8 +1088,163 @@ describe("kiku init --harness & kiku hook", () => {
         expect(earlyExitRes.stderr).toContain("exited unexpectedly");
       }
 
-      // Codex v8 & v9 regression: non-direct runCli restores exact descriptors on Node and never mutates globals on Bun.
-      // Use a synchronous contract here because non-direct runCli intentionally restores globals upon returning.
+      // Codex v10 P2 #1 regression: Bun worker preserves parent --no-env-file (and Node never loads .env).
+      writeFileSync(join(dir, ".env"), "KIKU_V10_SYNTHETIC_MARKER=fixture-only\n");
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'console.error("env-marker=" + String(process.env.KIKU_V10_SYNTHETIC_MARKER));',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanEnv.KIKU_V10_SYNTHETIC_MARKER;
+      for (const [exec, args] of [
+        ["node", [DIST_CLI, "hook", "claude", "stop"]],
+        [process.execPath, ["--no-env-file", DIST_CLI, "hook", "claude", "stop"]],
+        [process.execPath, ["--no-env-file", CLI_TS, "hook", "claude", "stop"]],
+      ] as const) {
+        const envRes = spawnSync(exec, args, {
+          cwd: dir,
+          env: cleanEnv,
+          input: "{}",
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(envRes.status).toBe(0);
+        const envLines = envRes.stdout.trimEnd().split("\n");
+        expect(envLines).toHaveLength(1);
+        expect(JSON.parse(envLines[0]!)).toEqual(expect.objectContaining({ decision: "block" }));
+        expect(envRes.stderr).toContain("env-marker=undefined");
+        expect(envRes.stderr).not.toContain("fixture-only");
+      }
+      rmSync(join(dir, ".env"), { force: true });
+
+      // Codex v10 P2 #3 regression: process.stdout.end(), fs.writeSync(1, ...), and stdio: "inherit" subprocess stay isolated on stderr across Node & Bun.
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'import { spawnSync } from "node:child_process";',
+          'import { writeSync } from "node:fs";',
+          'writeSync(1, "fd1-sync-marker\\n");',
+          'spawnSync(process.execPath, ["-e", "process.stdout.write(\\"inherit-subproc-marker\\\\n\\")"], { stdio: "inherit" });',
+          'process.stdout.end("stdout-end-marker\\n");',
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        for (const [eventName, payload] of [
+          ["post-edit", { tool_name: "Edit", tool_input: { file_path: okFile } }],
+          ["stop", {}],
+        ] as const) {
+          const fd1Res = spawnSync(exec, [entry, "hook", "claude", eventName], {
+            cwd: dir,
+            input: JSON.stringify(payload),
+            encoding: "utf8",
+            timeout: 25000,
+          });
+          expect(fd1Res.status).toBe(0);
+          const fd1Lines = fd1Res.stdout.trimEnd().split("\n");
+          expect(fd1Lines).toHaveLength(1);
+          expect(JSON.parse(fd1Lines[0]!)).toEqual(
+            eventName === "stop" ? expect.objectContaining({ decision: "block" }) : {}
+          );
+          expect(fd1Res.stderr).not.toContain("ERR_STREAM_WRITE_AFTER_END");
+          expect(fd1Res.stderr).toContain("fd1-sync-marker");
+          expect(fd1Res.stderr).toContain("inherit-subproc-marker");
+          expect(fd1Res.stderr).toContain("stdout-end-marker");
+        }
+      }
+
+      // Codex v10 P2 #2 regression: killing only parent CLI terminates the hook worker promptly (SIGTERM & SIGKILL; no PPID=1 orphans).
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'console.error("WORKER_READY_PID=" + process.pid);',
+          "setInterval(() => {}, 200);",
+          "setTimeout(() => process.exit(0), 10000);",
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const signalMatrix: readonly (readonly [string, string, NodeJS.Signals])[] = [
+        ["node", DIST_CLI, "SIGTERM"],
+        [process.execPath, DIST_CLI, "SIGTERM"],
+        [process.execPath, CLI_TS, "SIGTERM"],
+        ["node", DIST_CLI, "SIGKILL"],
+        [process.execPath, DIST_CLI, "SIGKILL"],
+      ];
+      for (const [exec, entry, sig] of signalMatrix) {
+        const parent = spawn(exec, [entry, "hook", "claude", "stop"], {
+          cwd: dir,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        parent.stdin.end("{}");
+        let stderrBuf = "";
+        let workerPid: number | undefined;
+        try {
+          workerPid = await new Promise<number>((resolvePid, rejectPid) => {
+            const timer = setTimeout(() => {
+              rejectPid(new Error(`Timed out waiting for WORKER_READY_PID (${exec} ${entry} ${sig}); stderr=${stderrBuf}`));
+            }, 10000);
+            parent.stderr.on("data", (chunk: Buffer) => {
+              stderrBuf += chunk.toString("utf8");
+              const m = stderrBuf.match(/WORKER_READY_PID=(\d+)/);
+              if (m) {
+                clearTimeout(timer);
+                resolvePid(Number(m[1]));
+              }
+            });
+            parent.once("error", (err) => {
+              clearTimeout(timer);
+              rejectPid(err);
+            });
+            parent.once("close", (code, closeSig) => {
+              clearTimeout(timer);
+              rejectPid(new Error(`Parent exited early (${code ?? closeSig}) before WORKER_READY_PID; stderr=${stderrBuf}`));
+            });
+          });
+          parent.kill(sig);
+          await new Promise<void>((resolveClose) => parent.once("close", () => resolveClose()));
+          const deadline = Date.now() + 800;
+          let exited = false;
+          while (Date.now() < deadline) {
+            try {
+              process.kill(workerPid, 0);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === "ESRCH") {
+                exited = true;
+                break;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          expect(exited).toBe(true);
+        } finally {
+          if (parent.exitCode === null && parent.signalCode === null) {
+            try {
+              parent.kill("SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+          if (workerPid !== undefined) {
+            try {
+              process.kill(workerPid, "SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+        }
+      }
+
+      // Codex v8, v9 & v10 regression: non-direct runCli never mutates parent descriptors or leaks signal listeners across Node & Bun.
       writeFileSync(
         join(dir, "kiku.contract.ts"),
         [
@@ -1104,7 +1267,9 @@ describe("kiku init --harness & kiku hook", () => {
         "const origLogDesc = Object.getOwnPropertyDescriptor(console, 'log');",
         "const origCountDesc = Object.getOwnPropertyDescriptor(console, 'count');",
         "const origDirDesc = Object.getOwnPropertyDescriptor(console, 'dir');",
+        "const sigBefore = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP')];",
         "const code = await runCli(['hook', 'claude', 'post-edit']);",
+        "const sigAfter = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP')];",
         "const afterWriteOwn = Object.hasOwn(process.stdout, 'write');",
         "const afterWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, 'write');",
         "const afterTableDesc = Object.getOwnPropertyDescriptor(console, 'table');",
@@ -1122,20 +1287,18 @@ describe("kiku init --harness & kiku hook", () => {
         "  logDescMatch: descSame(origLogDesc, Object.getOwnPropertyDescriptor(console, 'log')),",
         "  countDescMatch: descSame(origCountDesc, Object.getOwnPropertyDescriptor(console, 'count')),",
         "  dirDescMatch: descSame(origDirDesc, Object.getOwnPropertyDescriptor(console, 'dir')),",
+        "  signalListenersMatch: JSON.stringify(sigBefore) === JSON.stringify(sigAfter),",
         "};",
         "process.stderr.write('RESTORE_REPORT=' + JSON.stringify(report) + '\\n');",
       ].join("\n");
 
-      for (const [exec, entry, isBun] of [
-        ["node", DIST_CLI, false],
-        [process.execPath, DIST_CLI, true],
-        [process.execPath, CLI_TS, true],
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
       ] as const) {
         const cliUrl = pathToFileURL(entry).href;
-        for (const [configurable, expectedCode] of [
-          [true, 0],
-          [false, isBun ? 0 : 2],
-        ] as const) {
+        for (const configurable of [true, false] as const) {
           const probeArgs = exec === "node" ? ["--input-type=module", "-e", restoreProbeScript(cliUrl, configurable)] : ["-e", restoreProbeScript(cliUrl, configurable)];
           const probeRes = spawnSync(exec, probeArgs, {
             cwd: dir,
@@ -1147,7 +1310,7 @@ describe("kiku init --harness & kiku hook", () => {
           const match = probeRes.stderr.match(/RESTORE_REPORT=(\{.*\})/);
           expect(match).not.toBeNull();
           expect(JSON.parse(match![1]!)).toEqual({
-            code: expectedCode,
+            code: 0,
             writeOwnMatch: true,
             writeDescMatch: true,
             writeRefMatch: true,
@@ -1155,14 +1318,11 @@ describe("kiku init --harness & kiku hook", () => {
             logDescMatch: true,
             countDescMatch: true,
             dirDescMatch: true,
+            signalListenersMatch: true,
           });
-          if (expectedCode === 0) {
-            const outLines = probeRes.stdout.trimEnd().split("\n");
-            expect(outLines).toHaveLength(1);
-            expect(JSON.parse(outLines[0]!)).toEqual({});
-          } else {
-            expect(probeRes.stdout).toBe("");
-          }
+          const outLines = probeRes.stdout.trimEnd().split("\n");
+          expect(outLines).toHaveLength(1);
+          expect(JSON.parse(outLines[0]!)).toEqual({});
         }
       }
       rmSync(join(dir, "node_modules"), { recursive: true, force: true });
@@ -1217,7 +1377,7 @@ describe("kiku init --harness & kiku hook", () => {
       expect(hookWarnRes.blocked).toBe(false);
       expect(hookWarnRes.output).toEqual({});
     });
-  }, 30000);
+  }, 60000);
 
   test("HARNESS-LOOP-GUARD: stop hooks honor stop_hook_active, Cursor status != completed, and loop_count limit even on broken workspaces", async () => {
     await withTempWorkspace(async (dir) => {

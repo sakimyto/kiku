@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { Console } from "node:console";
 import { randomUUID } from "node:crypto";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
@@ -176,12 +175,12 @@ function suggestComponentIds(query: string): string[] {
     .map((entry) => entry.id);
 }
 
-interface BunHookWorkerRequest {
+interface HookWorkerRequest {
   readonly token: string;
   readonly options: EvaluateAgentHookOptions;
 }
 
-interface BunHookWorkerReply {
+interface HookWorkerReply {
   readonly token: string;
   readonly ok: boolean;
   readonly output?: Record<string, unknown>;
@@ -189,54 +188,102 @@ interface BunHookWorkerReply {
   readonly error?: string;
 }
 
-async function runBunHookWorker(): Promise<void> {
+interface HookWorkerAck {
+  readonly token: string;
+  readonly ack: true;
+}
+
+async function runHookWorker(): Promise<void> {
   const sendIpc = process.send?.bind(process);
   const disconnectIpc = process.disconnect?.bind(process);
   if (!sendIpc) {
     process.exitCode = 2;
     return;
   }
+  let parentAckedCompletion = false;
+  let finishedEvaluation = false;
+  let activeToken = "";
+  process.on("disconnect", () => {
+    if (!parentAckedCompletion) {
+      process.exit(130);
+    }
+  });
   await new Promise<void>((resolveDone) => {
-    process.once("message", async (msg: unknown) => {
-      const req = msg as Partial<BunHookWorkerRequest> | null;
-      const token = typeof req?.token === "string" ? req.token : "";
-      if (!token || !req?.options) {
+    const onMessage = async (msg: unknown) => {
+      if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+      const rec = msg as Record<string, unknown>;
+      if (rec.ack === true) {
+        if (finishedEvaluation && activeToken.length > 0 && rec.token === activeToken) {
+          parentAckedCompletion = true;
+          process.off("message", onMessage);
+          disconnectIpc?.();
+          resolveDone();
+        }
+        return;
+      }
+      if (activeToken.length > 0) return;
+      const token = typeof rec.token === "string" ? rec.token : "";
+      const options = rec.options as EvaluateAgentHookOptions | undefined;
+      if (!token || !options || typeof options !== "object" || Array.isArray(options)) {
+        parentAckedCompletion = true;
         process.exitCode = 2;
+        process.off("message", onMessage);
         disconnectIpc?.();
         resolveDone();
         return;
       }
+      activeToken = token;
       try {
-        const result = await evaluateAgentHook(req.options);
+        const result = await evaluateAgentHook(options);
+        finishedEvaluation = true;
         process.exitCode = 0;
-        sendIpc({
-          token,
-          ok: true,
-          output: result.output,
-          ...(result.stderrNote ? { stderrNote: result.stderrNote } : {}),
-        } satisfies BunHookWorkerReply);
+        sendIpc(
+          {
+            token,
+            ok: true,
+            output: result.output,
+            ...(result.stderrNote ? { stderrNote: result.stderrNote } : {}),
+          } satisfies HookWorkerReply,
+          (err) => {
+            if (err && !parentAckedCompletion) {
+              process.exit(130);
+            }
+          }
+        );
       } catch (err) {
+        finishedEvaluation = true;
         process.exitCode = 2;
-        sendIpc({
-          token,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        } satisfies BunHookWorkerReply);
-      } finally {
-        resolveDone();
+        sendIpc(
+          {
+            token,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies HookWorkerReply,
+          (err) => {
+            if (err && !parentAckedCompletion) {
+              process.exit(130);
+            }
+          }
+        );
       }
-    });
+    };
+    process.on("message", onMessage);
   });
 }
 
-async function runBunHookInIsolatedWorker(
+async function runHookInIsolatedWorker(
   options: EvaluateAgentHookOptions,
   cwd: string
 ): Promise<{ readonly output: Record<string, unknown>; readonly stderrNote?: string }> {
   const cliEntry = fileURLToPath(import.meta.url);
   const token = randomUUID();
   const workerEnv: NodeJS.ProcessEnv = { ...process.env, KIKU_HOOK_WORKER: "1" };
-  const child = spawn(process.execPath, [cliEntry, "--internal-hook-worker"], {
+  const workerArgs = process.versions.bun
+    ? ["--no-env-file", cliEntry, "--internal-hook-worker"]
+    : cliEntry.endsWith(".ts") && process.execArgv.includes("--experimental-strip-types")
+      ? ["--experimental-strip-types", cliEntry, "--internal-hook-worker"]
+      : [cliEntry, "--internal-hook-worker"];
+  const child = spawn(process.execPath, workerArgs, {
     cwd,
     env: workerEnv,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -247,15 +294,49 @@ async function runBunHookInIsolatedWorker(
   child.stderr?.on("data", (chunk: Buffer | string) => {
     process.stderr.write(chunk);
   });
-  let reply: BunHookWorkerReply | undefined;
+
+  const forwardedSignals: readonly NodeJS.Signals[] =
+    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
+  const installedSignalHandlers: Array<{ sig: NodeJS.Signals; fn: () => void }> = [];
+  const cleanupSignalHandlers = () => {
+    while (installedSignalHandlers.length > 0) {
+      const entry = installedSignalHandlers.pop()!;
+      process.off(entry.sig, entry.fn);
+    }
+  };
+  for (const sig of forwardedSignals) {
+    const hadOtherListeners = process.listenerCount(sig) > 0;
+    const fn = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Child already exited.
+      }
+      cleanupSignalHandlers();
+      if (!hadOtherListeners) {
+        try {
+          process.kill(process.pid, sig);
+        } catch {
+          process.exit(sig === "SIGINT" ? 130 : sig === "SIGHUP" ? 129 : 143);
+        }
+      }
+    };
+    installedSignalHandlers.push({ sig, fn });
+    process.on(sig, fn);
+  }
+
+  let reply: HookWorkerReply | undefined;
+  let sendError: Error | undefined;
   child.on("message", (msg: unknown) => {
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
-    const rec = msg as Partial<BunHookWorkerReply>;
+    const rec = msg as Partial<HookWorkerReply>;
     if (rec.token !== token || typeof rec.ok !== "boolean") return;
     if (reply !== undefined) return;
-    reply = rec as BunHookWorkerReply;
+    reply = rec as HookWorkerReply;
     if (child.connected) {
-      child.disconnect();
+      child.send({ token, ack: true } satisfies HookWorkerAck, () => {
+        // Worker disconnects after receiving ack (or may have already exited).
+      });
     }
   });
   const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -264,27 +345,41 @@ async function runBunHookInIsolatedWorker(
       child.once("close", (code, signal) => resolveExit({ code, signal }));
     }
   );
-  child.send({ token, options } satisfies BunHookWorkerRequest, () => {
-    // Spawn/channel errors are surfaced via child "error" / "close".
-  });
-  const { code, signal } = await exitPromise;
-  if (!reply) {
-    const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
-    throw new Error(`kiku hook worker exited unexpectedly (${detail})`);
+  try {
+    child.send({ token, options } satisfies HookWorkerRequest, (err) => {
+      if (err) {
+        sendError = err;
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore if already exited.
+        }
+      }
+    });
+    const { code, signal } = await exitPromise;
+    if (sendError) {
+      throw sendError;
+    }
+    if (!reply) {
+      const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+      throw new Error(`kiku hook worker exited unexpectedly (${detail})`);
+    }
+    if (!reply.ok) {
+      throw new Error(reply.error || `kiku hook worker failed (exit code ${code ?? 2})`);
+    }
+    if (code !== 0) {
+      throw new Error(`kiku hook worker exited with non-zero status (${code ?? "unknown"})`);
+    }
+    if (!reply.output || typeof reply.output !== "object" || Array.isArray(reply.output)) {
+      throw new Error("kiku hook worker returned invalid output");
+    }
+    return {
+      output: reply.output,
+      ...(typeof reply.stderrNote === "string" ? { stderrNote: reply.stderrNote } : {}),
+    };
+  } finally {
+    cleanupSignalHandlers();
   }
-  if (!reply.ok) {
-    throw new Error(reply.error || `kiku hook worker failed (exit code ${code ?? 2})`);
-  }
-  if (code !== 0) {
-    throw new Error(`kiku hook worker exited with non-zero status (${code ?? "unknown"})`);
-  }
-  if (!reply.output || typeof reply.output !== "object" || Array.isArray(reply.output)) {
-    throw new Error("kiku hook worker returned invalid output");
-  }
-  return {
-    output: reply.output,
-    ...(typeof reply.stderrNote === "string" ? { stderrNote: reply.stderrNote } : {}),
-  };
 }
 
 const isDirectRun = (() => {
@@ -1799,129 +1894,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
         browser: getBrowserFlag(rest),
       };
-      if (process.versions.bun) {
-        const result = await runBunHookInIsolatedWorker(hookOptions, cwd);
-        if (result.stderrNote) {
-          process.stderr.write(`${result.stderrNote}\n`);
-        }
-        process.stdout.write(`${JSON.stringify(result.output)}\n`);
-        return 0;
-      }
-      const origStdoutWrite = process.stdout.write;
-      const origStdoutWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, "write");
-      const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
-      const consoleObj = console as unknown as Record<string, unknown>;
-      const stderrConsoleObj = stderrConsole as unknown as Record<string, unknown>;
-      const skipConsoleKeys = new Set([
-        "constructor",
-        "Console",
-        "context",
-        "createTask",
-        "_stdoutErrorHandler",
-        "_stderrErrorHandler",
-      ]);
-      const savedConsoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
-      let stdoutPatched = false;
-      const definePatchedProperty = (
-        target: object,
-        key: string,
-        value: unknown,
-        prevDesc: PropertyDescriptor | undefined
-      ): void => {
-        if (prevDesc && !prevDesc.configurable) {
-          Object.defineProperty(target, key, { value });
-          return;
-        }
-        Object.defineProperty(target, key, {
-          value,
-          writable: true,
-          configurable: true,
-          enumerable: prevDesc?.enumerable ?? false,
-        });
-      };
-      // Keep stdout strictly reserved for the single-line hook JSON response even if a user contract logs via any console method or writes directly to process.stdout.
-      const redirectedStdoutWrite = ((
-        chunk: Uint8Array | string,
-        encoding?: BufferEncoding | ((err?: Error | null) => void),
-        cb?: (err?: Error | null) => void
-      ) => {
-        if (typeof encoding === "function") {
-          return process.stderr.write(chunk, encoding);
-        }
-        if (encoding !== undefined) {
-          return cb ? process.stderr.write(chunk, encoding, cb) : process.stderr.write(chunk, encoding);
-        }
-        return cb ? process.stderr.write(chunk, cb) : process.stderr.write(chunk);
-      }) as typeof process.stdout.write;
-      const redirectedConsoleWrite = (...args: unknown[]): number => {
-        if (args.length === 0) {
-          throw new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer");
-        }
-        let totalBytes = 0;
-        for (const arg of args) {
-          if (typeof arg === "string") {
-            totalBytes += Buffer.byteLength(arg);
-            process.stderr.write(arg);
-          } else if (ArrayBuffer.isView(arg)) {
-            const view = new Uint8Array(arg.buffer, arg.byteOffset, arg.byteLength);
-            totalBytes += view.byteLength;
-            process.stderr.write(view);
-          } else if (arg instanceof ArrayBuffer) {
-            const view = new Uint8Array(arg);
-            totalBytes += view.byteLength;
-            process.stderr.write(view);
-          } else {
-            throw new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer");
-          }
-        }
-        return totalBytes;
-      };
-      let result;
-      try {
-        definePatchedProperty(process.stdout, "write", redirectedStdoutWrite, origStdoutWriteDesc);
-        stdoutPatched = true;
-        const consoleProto = Object.getPrototypeOf(console) as Record<string, unknown> | null;
-        const consoleMethodNames = [
-          ...new Set([
-            ...Object.getOwnPropertyNames(console),
-            ...(consoleProto ? Object.getOwnPropertyNames(consoleProto) : []),
-          ]),
-        ].filter((k) => !skipConsoleKeys.has(k) && typeof consoleObj[k] === "function");
-        for (const k of consoleMethodNames) {
-          const prevDesc = Object.getOwnPropertyDescriptor(console, k);
-          const bound = stderrConsoleObj[k];
-          const replacement =
-            k === "write"
-              ? redirectedConsoleWrite
-              : typeof bound === "function"
-                ? (bound as (...args: unknown[]) => unknown).bind(stderrConsole)
-                : (...args: unknown[]) => stderrConsole.error(...args);
-          definePatchedProperty(console, k, replacement, prevDesc);
-          savedConsoleDescriptors.set(k, prevDesc);
-        }
-        result = await evaluateAgentHook(hookOptions);
-      } finally {
-        if (!isDirectRun) {
-          if (stdoutPatched) {
-            if (origStdoutWriteDesc) {
-              Object.defineProperty(process.stdout, "write", origStdoutWriteDesc);
-            } else {
-              delete (process.stdout as unknown as Record<string, unknown>).write;
-            }
-          }
-          for (const [k, desc] of savedConsoleDescriptors) {
-            if (desc) {
-              Object.defineProperty(console, k, desc);
-            } else {
-              delete consoleObj[k];
-            }
-          }
-        }
-      }
+      const result = await runHookInIsolatedWorker(hookOptions, cwd);
       if (result.stderrNote) {
-        stderrConsole.error(result.stderrNote);
+        process.stderr.write(`${result.stderrNote}\n`);
       }
-      (origStdoutWrite as (chunk: string) => boolean).call(process.stdout, `${JSON.stringify(result.output)}\n`);
+      process.stdout.write(`${JSON.stringify(result.output)}\n`);
       return 0;
     }
 
@@ -1935,13 +1912,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
 if (isDirectRun) {
   if (
-    process.versions.bun &&
     process.argv[2] === "--internal-hook-worker" &&
     process.env.KIKU_HOOK_WORKER === "1" &&
     typeof process.send === "function"
   ) {
     delete process.env.KIKU_HOOK_WORKER;
-    await runBunHookWorker();
+    await runHookWorker();
   } else {
     // Let Node drain piped stdout before exiting, including large JSON reports.
     process.exitCode = await runCli(process.argv.slice(2));
