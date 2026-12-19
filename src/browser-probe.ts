@@ -1,4 +1,4 @@
-import type { Browser, Page, Response as BrowserResponse } from "playwright-core";
+import type { Browser, Page, Request as BrowserRequest, Response as BrowserResponse } from "playwright-core";
 
 // The internal runtime compiles with the full peer API. A declaration consumer
 // can use the basic browser handle without installing the browser package.
@@ -14174,30 +14174,133 @@ export class DocumentChange extends Error {
 export class RouteVisit {
   private history: string[];
   private commits: string[] = [];
+  private lastNavFailure?: string;
+  private stubRedirectCount = 0;
   response?: BrowserResponse;
 
-  constructor(private page: Page, readonly requested: string, private allow: boolean, private remaining: () => number) {
+  constructor(
+    private page: Page,
+    readonly requested: string,
+    private allow: boolean,
+    private remaining: () => number,
+    private redirectStubMarker?: string
+  ) {
     this.history = [requested];
+    page.on("request", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        this.lastNavFailure = undefined;
+      }
+    });
+    page.on("requestfailed", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        this.lastNavFailure = request.failure()?.errorText ?? "net::ERR_ABORTED";
+      }
+    });
     page.on("response", response => {
       const request = response.request();
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
         this.response = response;
+        if (this.redirectStubMarker && response.headers()[this.redirectStubMarker] === "1") {
+          this.stubRedirectCount++;
+        }
       }
     });
     page.on("framenavigated", frame => {
-      if (frame === page.mainFrame()) this.commits.push(frame.url());
+      if (frame === page.mainFrame()) {
+        this.commits.push(frame.url());
+        if (/^https?:/i.test(frame.url())) {
+          this.lastNavFailure = undefined;
+        }
+      }
     });
+  }
+
+  private async waitForSyntheticRedirects(): Promise<boolean> {
+    if (!this.redirectStubMarker) return false;
+    let sawStub = false;
+    for (let hop = 0; hop < 10; hop++) {
+      const timeout = Math.max(1, Math.min(10000, Math.ceil(this.remaining())));
+      let target: string | null = null;
+      try {
+        target = await this.page.evaluate(
+          marker => document.querySelector(`meta[name="${marker}"]`)?.getAttribute("content") ?? null,
+          this.redirectStubMarker
+        );
+      } catch (error) {
+        if (!interruptedDocument(error)) throw error;
+        sawStub = true;
+        await this.page.waitForLoadState("domcontentloaded", { timeout }).catch(() => {});
+        continue;
+      }
+      if (!target) {
+        if (!/^https?:/i.test(this.page.url())) {
+          throw new RouteNavigationError(this.requested, new Error(this.lastNavFailure ?? "net::ERR_BLOCKED_BY_CLIENT"));
+        }
+        return sawStub || this.stubRedirectCount > 0;
+      }
+      sawStub = true;
+      if (this.lastNavFailure) {
+        throw new RouteNavigationError(this.requested, new Error(this.lastNavFailure));
+      }
+      const beforeUrl = this.page.url();
+      const failureDuringNav = this.lastNavFailure;
+      await new Promise<void>((resolveNav, rejectNav) => {
+        let settled = false;
+        const onNav = (frame: ReturnType<Page["mainFrame"]>) => {
+          if (frame === this.page.mainFrame()) {
+            cleanup();
+            resolveNav();
+          }
+        };
+        const onFail = (request: BrowserRequest) => {
+          if (request.isNavigationRequest() && request.frame() === this.page.mainFrame()) {
+            cleanup();
+            rejectNav(new RouteNavigationError(this.requested, new Error(request.failure()?.errorText ?? "net::ERR_BLOCKED_BY_CLIENT")));
+          }
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          rejectNav(new RouteNavigationError(this.requested, new Error("Timeout exceeded")));
+        }, timeout);
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          this.page.off("framenavigated", onNav);
+          this.page.off("requestfailed", onFail);
+        };
+        this.page.on("framenavigated", onNav);
+        this.page.on("requestfailed", onFail);
+        if (this.lastNavFailure && this.lastNavFailure !== failureDuringNav) {
+          cleanup();
+          rejectNav(new RouteNavigationError(this.requested, new Error(this.lastNavFailure)));
+        } else if (this.page.url() !== beforeUrl) {
+          cleanup();
+          resolveNav();
+        }
+      });
+      await this.page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.ceil(this.remaining())) }).catch(() => {});
+    }
+    throw new DocumentChange("redirect-loop");
   }
 
   async open() {
     try {
       await this.page.goto(this.requested, { waitUntil: "domcontentloaded", timeout: 10000 });
+      await this.waitForSyntheticRedirects();
       // Ignore intermediate HTTP 3xx bounce URLs (e.g. /x -> /setcookie -> /x or 3-hop 302 chains);
       // Playwright already detects real HTTP redirect loops via ERR_TOO_MANY_REDIRECTS.
       this.commits.length = 0;
     } catch (error) {
+      if (error instanceof RouteNavigationError || error instanceof DocumentChange) throw error;
       if (/ERR_TOO_MANY_REDIRECTS/.test(String(error))) throw new DocumentChange("redirect-loop");
       if (!interruptedDocument(error)) throw new RouteNavigationError(this.requested, error);
+      const sawStub = await this.waitForSyntheticRedirects();
+      if (sawStub) {
+        this.commits.length = 0;
+        await this.settle(false);
+        return;
+      }
       await this.settle(true);
     }
   }

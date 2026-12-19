@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { canonicalPath, collectSources, isSourceDirectory } from "./source-walker.ts";
+import { canonicalPath, collectSources, isSourceDirectory, isWithin } from "./source-walker.ts";
 
 interface ProjectSources {
   designMdPath?: string;
@@ -9,18 +9,25 @@ interface ProjectSources {
   tokensJsonPath?: string;
 }
 
-export function resolveProjectSources({ cwd, target = ".", explicit = {} }: {
+export function resolveProjectSources({ cwd, target = ".", explicit = {}, containWithinCwd = false }: {
   cwd: string;
   target?: string;
   explicit?: ProjectSources;
+  containWithinCwd?: boolean;
 }): ProjectSources {
+  const canonCwd = canonicalPath(cwd);
+  const withinCwd = (p: string): boolean => !containWithinCwd || isWithin(canonCwd, canonicalPath(p));
+
   function locate(option: keyof ProjectSources, ...defaults: string[]) {
     if (explicit[option] !== undefined) {
       const path = resolve(cwd, explicit[option]);
       if (!existsSync(path)) throw new Error("kiku: " + option + " does not exist: " + path);
+      if (!withinCwd(path)) {
+        throw new Error("kiku: " + option + " resolves outside workspace root: " + path);
+      }
       return path;
     }
-    return defaults.map(name => resolve(cwd, name)).find(path => existsSync(path));
+    return defaults.map(name => resolve(cwd, name)).find(path => existsSync(path) && withinCwd(path));
   }
 
   const designMdPath = locate("designMdPath", "DESIGN.md");
@@ -29,14 +36,25 @@ export function resolveProjectSources({ cwd, target = ".", explicit = {} }: {
   let themeCssPath = locate("themeCssPath", "theme.css");
   if (!themeCssPath) {
     const path = resolve(cwd, target);
-    const root = canonicalPath(path) === canonicalPath(cwd) ? join(path, "src") : isSourceDirectory(path) ? path : dirname(path);
-    const entries = collectSources([root], { cssOnly: true }).filter(file =>
-      /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
-        readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
-      )
-    ).sort();
-    if (entries.length > 1) throw new Error("Multiple Tailwind CSS entries found. Select one with --theme or themeCssPath:\n  " + entries.join("\n  "));
-    themeCssPath = entries[0];
+    if (withinCwd(path)) {
+      const canonTarget = canonicalPath(path);
+      const root = canonTarget === canonCwd ? join(path, "src") : isSourceDirectory(path) ? path : dirname(path);
+      if (withinCwd(root)) {
+        const entries = collectSources([root], {
+          cssOnly: true,
+          ...(containWithinCwd ? { containmentRoot: canonCwd } : {}),
+        })
+          .filter(file => withinCwd(file))
+          .filter(file =>
+            /(?:^|[;{}])\s*@import\s+(["'])tailwindcss\1(?=\s|;|$)/m.test(
+              readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")
+            )
+          )
+          .sort();
+        if (entries.length > 1) throw new Error("Multiple Tailwind CSS entries found. Select one with --theme or themeCssPath:\n  " + entries.join("\n  "));
+        themeCssPath = entries[0];
+      }
+    }
   }
   return { designMdPath, contractPath, tokensJsonPath, themeCssPath };
 }

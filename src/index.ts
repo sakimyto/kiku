@@ -26,6 +26,19 @@ export {
   formatMultiRouteSarif,
 } from "./formatters.ts";
 export { handleMcpRequest, startMcpStdioServer } from "./mcp.ts";
+export {
+  evaluateAgentHook,
+  validateLoopbackHarnessUrl,
+  writeHarnessFiles,
+} from "./harness.ts";
+export type {
+  EvaluateAgentHookOptions,
+  HarnessClient,
+  HarnessTarget,
+  HookEvaluationResult,
+  HookEvent,
+  WriteHarnessResult,
+} from "./harness.ts";
 export { KIKU_VERSION, KIKU_PACKAGE_NAME } from "./version.ts";
 export {
   computeOfpReproHash, createOfpCapsule, createOfpPackageCapsule, parseOfpCapsule, serializeOfpCapsule, validateOfpRecipe,

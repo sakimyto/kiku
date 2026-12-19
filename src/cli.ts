@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
   closeSync,
@@ -37,6 +39,18 @@ import {
   exportTypeScriptTokens,
 } from "./exporters.ts";
 import { formatFiles } from "./format-classes.ts";
+import {
+  evaluateAgentHook,
+  HARNESS_CLIENTS,
+  planHarnessFiles,
+  readHookStdin,
+  validateLoopbackHarnessUrl,
+  writeHarnessFiles,
+  type EvaluateAgentHookOptions,
+  type HarnessClient,
+  type HarnessTarget,
+  type HookEvent,
+} from "./harness.ts";
 import { importDesignTokens, type TokenImportFormat } from "./importer.ts";
 import { compareCssParity, generateParityReportHtml } from "./parity.ts";
 import { generateAccessiblePalette } from "./palette.ts";
@@ -161,6 +175,468 @@ function suggestComponentIds(query: string): string[] {
     .map((entry) => entry.id);
 }
 
+interface HookWorkerRequest {
+  readonly token: string;
+  readonly options: EvaluateAgentHookOptions;
+}
+
+interface HookWorkerReply {
+  readonly token: string;
+  readonly ok: boolean;
+  readonly output?: Record<string, unknown>;
+  readonly stderrNote?: string;
+  readonly error?: string;
+}
+
+interface HookWorkerAck {
+  readonly token: string;
+  readonly ack: true;
+}
+
+async function runHookWorker(expectedParentPid: number): Promise<void> {
+  const sendIpc = process.send?.bind(process);
+  const disconnectIpc = process.disconnect?.bind(process);
+  if (!sendIpc) {
+    process.exitCode = 2;
+    return;
+  }
+  const isParentGone = (): boolean => {
+    if (!Number.isSafeInteger(expectedParentPid) || expectedParentPid <= 0) return false;
+    if (process.platform !== "win32" && process.ppid !== expectedParentPid) return true;
+    try {
+      process.kill(expectedParentPid, 0);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+  if (!process.connected || isParentGone()) {
+    process.exit(130);
+  }
+  const parentWatchdog = setInterval(() => {
+    if (isParentGone()) {
+      process.exit(130);
+    }
+  }, 50);
+  parentWatchdog.unref();
+  let parentAckedCompletion = false;
+  let finishedEvaluation = false;
+  let activeToken = "";
+  process.on("disconnect", () => {
+    if (!parentAckedCompletion) {
+      process.exit(130);
+    }
+  });
+  await new Promise<void>((resolveDone) => {
+    const onMessage = async (msg: unknown) => {
+      if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+      const rec = msg as Record<string, unknown>;
+      if (rec.ack === true) {
+        if (finishedEvaluation && activeToken.length > 0 && rec.token === activeToken) {
+          parentAckedCompletion = true;
+          process.off("message", onMessage);
+          disconnectIpc?.();
+          resolveDone();
+        }
+        return;
+      }
+      if (activeToken.length > 0) return;
+      const token = typeof rec.token === "string" ? rec.token : "";
+      const options = rec.options as EvaluateAgentHookOptions | undefined;
+      if (!token || !options || typeof options !== "object" || Array.isArray(options)) {
+        parentAckedCompletion = true;
+        process.exitCode = 2;
+        process.off("message", onMessage);
+        disconnectIpc?.();
+        resolveDone();
+        return;
+      }
+      activeToken = token;
+      try {
+        const result = await evaluateAgentHook(options);
+        finishedEvaluation = true;
+        process.exitCode = 0;
+        sendIpc(
+          {
+            token,
+            ok: true,
+            output: result.output,
+            ...(result.stderrNote ? { stderrNote: result.stderrNote } : {}),
+          } satisfies HookWorkerReply,
+          (err) => {
+            if (err && !parentAckedCompletion) {
+              process.exit(130);
+            }
+          }
+        );
+      } catch (err) {
+        finishedEvaluation = true;
+        process.exitCode = 2;
+        sendIpc(
+          {
+            token,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies HookWorkerReply,
+          (err) => {
+            if (err && !parentAckedCompletion) {
+              process.exit(130);
+            }
+          }
+        );
+      }
+    };
+    process.on("message", onMessage);
+  });
+}
+
+interface HookProcessCoordinator {
+  beginWorker(child: ChildProcess, resumeChild: () => void): void;
+  isStderrBroken(): boolean;
+  writeStderr(chunk: Buffer | string): boolean;
+  endWorker(child: ChildProcess, resumeChild: () => void): Promise<void>;
+}
+
+const HOOK_COORDINATOR_SYM = Symbol.for("kiku.hookCoordinator.v1");
+
+function getHookProcessCoordinator(): HookProcessCoordinator {
+  const g = globalThis as Record<symbol, unknown>;
+  const existing = g[HOOK_COORDINATOR_SYM] as HookProcessCoordinator | undefined;
+  if (existing) return existing;
+
+  const children = new Set<ChildProcess>();
+  const resumeCallbacks = new Set<() => void>();
+  const signalHandlers = new Map<NodeJS.Signals, () => void>();
+  const forwardedSignals: readonly NodeJS.Signals[] =
+    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
+  let signalsInstalled = false;
+  let reorderingSignals = false;
+  let savedEmitOwn = false;
+  let savedEmitDesc: PropertyDescriptor | undefined;
+  let wrappedEmitFn: typeof process.emit | undefined;
+
+  let activeStderrWorkers = 0;
+  let inFlightStderrWrites = 0;
+  let stderrErrorAttached = false;
+  let stderrBroken = false;
+  const zeroInFlightWaiters = new Set<() => void>();
+
+  const notifyZeroInFlight = () => {
+    if (inFlightStderrWrites <= 0) {
+      for (const waiter of [...zeroInFlightWaiters]) {
+        waiter();
+      }
+      zeroInFlightWaiters.clear();
+    }
+  };
+
+  const maybeDetachStderrError = () => {
+    if (stderrErrorAttached && activeStderrWorkers === 0 && inFlightStderrWrites <= 0) {
+      stderrErrorAttached = false;
+      stderrBroken = false;
+      process.stderr.off("error", onStderrError);
+    }
+  };
+
+  const scheduleDeferredStderrDetach = () => {
+    const imm = setImmediate(maybeDetachStderrError);
+    (imm as { unref?: () => void }).unref?.();
+  };
+
+  const onStderrError = () => {
+    stderrBroken = true;
+    for (const resume of [...resumeCallbacks]) {
+      resume();
+    }
+    scheduleDeferredStderrDetach();
+  };
+
+  const ensureStderrErrorAttached = () => {
+    if (!stderrErrorAttached) {
+      stderrErrorAttached = true;
+      process.stderr.on("error", onStderrError);
+    }
+  };
+
+  const onNewSignalListener = (ev: string | symbol) => {
+    if (reorderingSignals || !signalsInstalled || typeof ev !== "string") return;
+    const fn = signalHandlers.get(ev as NodeJS.Signals);
+    if (!fn) return;
+    queueMicrotask(() => {
+      if (!signalsInstalled) return;
+      if (process.listeners(ev as NodeJS.Signals)[0] === fn) return;
+      reorderingSignals = true;
+      try {
+        process.off(ev as NodeJS.Signals, fn);
+        process.prependListener(ev as NodeJS.Signals, fn);
+      } finally {
+        reorderingSignals = false;
+      }
+    });
+  };
+
+  const uninstallSignals = () => {
+    if (!signalsInstalled) return;
+    signalsInstalled = false;
+    reorderingSignals = true;
+    try {
+      process.off("newListener", onNewSignalListener);
+      for (const [sig, fn] of signalHandlers) {
+        process.off(sig, fn);
+      }
+      signalHandlers.clear();
+      if (wrappedEmitFn && process.emit === wrappedEmitFn) {
+        if (savedEmitOwn && savedEmitDesc) {
+          Object.defineProperty(process, "emit", savedEmitDesc);
+        } else {
+          delete (process as unknown as Record<string, unknown>).emit;
+        }
+      }
+      wrappedEmitFn = undefined;
+    } finally {
+      reorderingSignals = false;
+    }
+  };
+
+  const installSignals = () => {
+    if (signalsInstalled) return;
+    signalsInstalled = true;
+    reorderingSignals = true;
+    try {
+      savedEmitOwn = Object.hasOwn(process, "emit");
+      savedEmitDesc = Object.getOwnPropertyDescriptor(process, "emit");
+      const baseEmit = process.emit;
+      try {
+        const nextEmit = function (this: NodeJS.Process, ev: string | symbol, ...args: unknown[]) {
+          if (!reorderingSignals && signalsInstalled && typeof ev === "string") {
+            const fn = signalHandlers.get(ev as NodeJS.Signals);
+            if (fn && process.listeners(ev as NodeJS.Signals)[0] !== fn) {
+              reorderingSignals = true;
+              try {
+                process.off(ev as NodeJS.Signals, fn);
+                process.prependListener(ev as NodeJS.Signals, fn);
+              } finally {
+                reorderingSignals = false;
+              }
+            }
+          }
+          return (baseEmit as (this: NodeJS.Process, event: string | symbol, ...rest: unknown[]) => boolean).apply(
+            this,
+            [ev, ...args]
+          );
+        } as typeof process.emit;
+        Object.defineProperty(process, "emit", {
+          value: nextEmit,
+          writable: true,
+          configurable: true,
+          enumerable: savedEmitDesc?.enumerable ?? false,
+        });
+        wrappedEmitFn = nextEmit;
+      } catch {
+        wrappedEmitFn = undefined;
+      }
+      for (const sig of forwardedSignals) {
+        const fn = () => {
+          for (const activeChild of children) {
+            try {
+              activeChild.kill("SIGTERM");
+            } catch {
+              // Child already exited.
+            }
+          }
+          uninstallSignals();
+          if (process.listenerCount(sig) === 0) {
+            try {
+              process.kill(process.pid, sig);
+            } catch {
+              process.exit(sig === "SIGINT" ? 130 : sig === "SIGHUP" ? 129 : 143);
+            }
+          }
+        };
+        signalHandlers.set(sig, fn);
+        process.prependListener(sig, fn);
+      }
+      process.on("newListener", onNewSignalListener);
+    } finally {
+      reorderingSignals = false;
+    }
+  };
+
+  const coordinator: HookProcessCoordinator = {
+    beginWorker(child, resumeChild) {
+      children.add(child);
+      installSignals();
+      if (activeStderrWorkers === 0 && inFlightStderrWrites <= 0) {
+        stderrBroken = false;
+      }
+      activeStderrWorkers++;
+      resumeCallbacks.add(resumeChild);
+      ensureStderrErrorAttached();
+    },
+    isStderrBroken() {
+      return stderrBroken || process.stderr.destroyed || !process.stderr.writable;
+    },
+    writeStderr(chunk) {
+      if (coordinator.isStderrBroken()) return true;
+      ensureStderrErrorAttached();
+      inFlightStderrWrites++;
+      let settled = false;
+      return process.stderr.write(chunk, (err) => {
+        if (settled) return;
+        settled = true;
+        inFlightStderrWrites--;
+        notifyZeroInFlight();
+        if (err) {
+          stderrBroken = true;
+          for (const resume of [...resumeCallbacks]) {
+            resume();
+          }
+          scheduleDeferredStderrDetach();
+        } else {
+          maybeDetachStderrError();
+        }
+      });
+    },
+    async endWorker(child, resumeChild) {
+      resumeCallbacks.delete(resumeChild);
+      children.delete(child);
+      if (children.size === 0) {
+        uninstallSignals();
+      }
+      if (inFlightStderrWrites > 0 && !coordinator.isStderrBroken()) {
+        let waiterRef: (() => void) | undefined;
+        await Promise.race([
+          new Promise<void>((resolveWait) => {
+            waiterRef = resolveWait;
+            zeroInFlightWaiters.add(resolveWait);
+          }),
+          new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 20)),
+        ]);
+        if (waiterRef) {
+          zeroInFlightWaiters.delete(waiterRef);
+        }
+      }
+      activeStderrWorkers--;
+      maybeDetachStderrError();
+    },
+  };
+  g[HOOK_COORDINATOR_SYM] = coordinator;
+  return coordinator;
+}
+
+async function runHookInIsolatedWorker(
+  options: EvaluateAgentHookOptions,
+  cwd: string
+): Promise<{ readonly output: Record<string, unknown>; readonly stderrNote?: string }> {
+  const cliEntry = fileURLToPath(import.meta.url);
+  const token = randomUUID();
+  const workerEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    KIKU_HOOK_WORKER: "1",
+    KIKU_HOOK_PPID: String(process.pid),
+  };
+  const workerArgs = process.versions.bun
+    ? ["--no-env-file", cliEntry, "--internal-hook-worker"]
+    : cliEntry.endsWith(".ts") && process.execArgv.includes("--experimental-strip-types")
+      ? ["--experimental-strip-types", cliEntry, "--internal-hook-worker"]
+      : [cliEntry, "--internal-hook-worker"];
+  const child = spawn(process.execPath, workerArgs, {
+    cwd,
+    env: workerEnv,
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  const coordinator = getHookProcessCoordinator();
+  let waitingForStderrDrain = false;
+  const onStderrDrain = () => {
+    waitingForStderrDrain = false;
+    process.stderr.off("drain", onStderrDrain);
+    process.stderr.off("close", onStderrDrain);
+    child.stdout?.resume();
+    child.stderr?.resume();
+  };
+  coordinator.beginWorker(child, onStderrDrain);
+  const forwardToStderr = (chunk: Buffer | string) => {
+    const ok = coordinator.writeStderr(chunk);
+    if (!ok && !waitingForStderrDrain && !coordinator.isStderrBroken()) {
+      waitingForStderrDrain = true;
+      child.stdout?.pause();
+      child.stderr?.pause();
+      process.stderr.once("drain", onStderrDrain);
+      process.stderr.once("close", onStderrDrain);
+    }
+  };
+  child.stdout?.on("data", forwardToStderr);
+  child.stderr?.on("data", forwardToStderr);
+
+  let reply: HookWorkerReply | undefined;
+  let sendError: Error | undefined;
+  child.on("message", (msg: unknown) => {
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+    const rec = msg as Partial<HookWorkerReply>;
+    if (rec.token !== token || typeof rec.ok !== "boolean") return;
+    if (reply !== undefined) return;
+    reply = rec as HookWorkerReply;
+    if (child.connected) {
+      child.send({ token, ack: true } satisfies HookWorkerAck, () => {
+        // Worker disconnects after receiving ack (or may have already exited).
+      });
+    }
+  });
+  const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolveExit, rejectExit) => {
+      child.once("error", rejectExit);
+      child.once("close", (code, signal) => resolveExit({ code, signal }));
+    }
+  );
+  try {
+    child.send({ token, options } satisfies HookWorkerRequest, (err) => {
+      if (err) {
+        sendError = err;
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore if already exited.
+        }
+      }
+    });
+    const { code, signal } = await exitPromise;
+    if (sendError) {
+      throw sendError;
+    }
+    if (!reply) {
+      const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+      throw new Error(`kiku hook worker exited unexpectedly (${detail})`);
+    }
+    if (!reply.ok) {
+      throw new Error(reply.error || `kiku hook worker failed (exit code ${code ?? 2})`);
+    }
+    if (code !== 0) {
+      throw new Error(`kiku hook worker exited with non-zero status (${code ?? "unknown"})`);
+    }
+    if (!reply.output || typeof reply.output !== "object" || Array.isArray(reply.output)) {
+      throw new Error("kiku hook worker returned invalid output");
+    }
+    if (typeof reply.stderrNote === "string" && reply.stderrNote.length > 0) {
+      forwardToStderr(`${reply.stderrNote}\n`);
+    }
+    return { output: reply.output };
+  } finally {
+    onStderrDrain();
+    await coordinator.endWorker(child, onStderrDrain);
+  }
+}
+
+const isDirectRun = (() => {
+  if ((import.meta as { main?: boolean }).main) return true;
+  const arg1 = process.argv[1];
+  if (!arg1) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg1));
+  } catch {
+    return fileURLToPath(import.meta.url) === resolve(arg1);
+  }
+})();
+
 type FlagSpec = "boolean" | "value" | readonly string[];
 type CommandFlags = Readonly<Record<string, FlagSpec>>;
 const bool = "boolean";
@@ -177,7 +653,17 @@ const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } 
 const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
-  init: { preset: ["minimal", "editorial", "industrial"], brand: value, "high-contrast": bool, mcp: bool, ci: bool, force: bool, ai: [...aiTargets, "all"] },
+  init: {
+    preset: ["minimal", "editorial", "industrial"],
+    brand: value,
+    "high-contrast": bool,
+    mcp: bool,
+    ci: bool,
+    force: bool,
+    ai: [...aiTargets, "all"],
+    harness: [...HARNESS_CLIENTS, "all"],
+    url: value,
+  },
   add: { format: ["html", "react", "vue"], out: value, "no-assets": bool, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
   palette: { brand: value, name: value, "high-contrast": bool, out: value,
     format: ["summary", "contract-json", "contract-ts", "design-md", "dtcg", "css", "css-vars", "figma-variables", "tailwind-v4", "ts"] },
@@ -208,6 +694,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   "probe-size": { target: value, observe: value, "min-height": value, viewport: value, budget: value },
   audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value, routes: value },
   lsp: contractFlags, mcp: {},
+  hook: { ...staticFlags, target: value, url: value, budget: value, "max-loops": value, browser: liveFlags.browser },
 };
 
 function validateArguments(cmd: string, args: readonly string[]): string[] {
@@ -236,14 +723,14 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     }
     if (raw === undefined) {
       const next = args[i + 1];
-      if (name === "ai" && (!next || next.startsWith("-"))) continue;
+      if ((name === "ai" || name === "harness") && (!next || next.startsWith("-"))) continue;
       if (next !== undefined && !next.startsWith("-")) raw = args[++i];
     }
     if (!raw?.trim()) {
       if (name === "budget" || name === "timeout-budget-ms" || name === "server-timeout") {
         throw new Error(`${flag} requires a positive integer in milliseconds`);
       }
-      if (name === "max-routes") {
+      if (name === "max-routes" || name === "max-loops") {
         throw new Error(`${flag} requires a positive integer`);
       }
       throw new Error(`${flag} requires a value`);
@@ -255,7 +742,7 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   }
   const maxArgs = cmd === "add" ? Infinity
     : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
-      ? 0 : cmd === "diff" || cmd === "feedback" ? 2 : 1;
+      ? 0 : cmd === "diff" || cmd === "feedback" || cmd === "hook" ? 2 : 1;
   if (cmd === "feedback") {
     const gaps = positionals[0] === "gaps";
     if (gaps ? positionals.length !== 1 || seen.has("--replay") || seen.has("--browser")
@@ -265,6 +752,28 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   }
   if (cmd === "feedback" && seen.has("--browser") && !hasFlag(args, "--replay")) {
     throw new Error("feedback --browser requires --replay");
+  }
+  if (cmd === "hook") {
+    const client = positionals[0];
+    const event = positionals[1];
+    if (positionals.length !== 2 || !HARNESS_CLIENTS.includes(client as HarnessClient) || (event !== "post-edit" && event !== "stop")) {
+      throw new Error(
+        "Usage: kiku hook <claude|cursor|codex> <post-edit|stop> [--target dir] [--url <loopback-url>] [--strict-policy] [--include-tests] [--budget ms] [--max-loops n] [--browser chromium|firefox|webkit]"
+      );
+    }
+    if (seen.has("--url")) {
+      if (event !== "stop") throw new Error("hook --url is only supported with the stop event");
+      validateLoopbackHarnessUrl(getFlag(args, "--url")!);
+    }
+    if (seen.has("--target") && !existsSync(resolve(process.cwd(), getFlag(args, "--target")!))) {
+      throw new Error(`Target does not exist: ${getFlag(args, "--target")}`);
+    }
+    if (seen.has("--max-loops")) parsePositiveIntFlag(args, "--max-loops", "");
+    if (seen.has("--budget")) parsePositiveIntFlag(args, "--budget", " in milliseconds");
+  }
+  if (cmd === "init" && seen.has("--url")) {
+    if (!seen.has("--harness")) throw new Error("init --url requires --harness");
+    validateLoopbackHarnessUrl(getFlag(args, "--url")!);
   }
   if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${cmd}: ${positionals[maxArgs]}`);
   if (seen.has("--budget") && seen.has("--timeout-budget-ms")) {
@@ -343,7 +852,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku - Zero-test live UI state oracle & design-contract checker",
         "",
         "Commands:",
-        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]]  Scaffold a project contract",
+        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--url <loopback-url>]  Scaffold a project contract and optional agent harness",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
@@ -359,6 +868,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
+        "  kiku hook <claude|cursor|codex> <post-edit|stop> [--url <loopback-url>] [--strict-policy]  Evaluate agent lifecycle hooks (JSON on stdout)",
         "  kiku doctor [target] [--strict]  Check the environment and contract",
         "  kiku version (also --version, -v)  Print the installed version",
       ].join("\n")
@@ -443,14 +953,35 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const preset = presetArg as KikuPresetName | undefined;
       const brand = getFlag(rest, "--brand");
       const highContrast = hasFlag(rest, "--high-contrast");
-      const includeMcp = hasFlag(rest, "--mcp");
+      const harnessValue = getFlag(rest, "--harness");
+      const harnessTarget = valueFlagMatches(rest, "--harness").length
+        ? (!harnessValue || harnessValue.startsWith("-") ? "all" : (harnessValue as HarnessTarget))
+        : undefined;
+      const harnessUrlRaw = getFlag(rest, "--url");
+      const harnessUrl = harnessUrlRaw ? validateLoopbackHarnessUrl(harnessUrlRaw) : undefined;
+      const includeMcp = hasFlag(rest, "--mcp") || Boolean(harnessTarget);
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
 
       const aiValue = getFlag(rest, "--ai");
-      const aiTarget = valueFlagMatches(rest, "--ai").length
+      const explicitAiTarget = valueFlagMatches(rest, "--ai").length
         ? (!aiValue || aiValue.startsWith("-") ? "default" : aiValue as AiRulesTarget | "all")
         : undefined;
+      const harnessAiMap: Record<HarnessTarget, AiRulesTarget | "all"> = {
+        claude: "claude",
+        cursor: "cursor",
+        codex: "agents",
+        all: "all",
+      };
+      const aiTarget = explicitAiTarget ?? (harnessTarget ? harnessAiMap[harnessTarget] : undefined);
+
+      // Preflight harness config validation before writing any contract/MCP/AI files.
+      if (harnessTarget) {
+        planHarnessFiles(dir, harnessTarget, {
+          url: harnessUrl,
+          force,
+        });
+      }
 
       const scaffolded = scaffoldProject(dir, {
         preset,
@@ -491,6 +1022,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         skippedFiles.push(...aiRes.skippedFiles);
       }
 
+      const harnessRes = harnessTarget
+        ? writeHarnessFiles(dir, harnessTarget, {
+            url: harnessUrl,
+            force,
+          })
+        : undefined;
+      if (harnessRes) {
+        createdFiles.push(...harnessRes.createdFiles);
+        skippedFiles.push(...harnessRes.skippedFiles);
+      }
+
       const detectedStack = detectStack(dir);
       const nextSteps = [
         "kiku add buttons modal (" + (detectedStack ? "detected format: " + detectedStack.format : "default format: react") + ")",
@@ -499,6 +1041,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku verify " + (detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl",
       ];
       if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
+      if (harnessRes) {
+        if (harnessRes.installedClients.length > 0) {
+          nextSteps.push(`Hooks installed for ${harnessRes.installedClients.join(", ")}`);
+        }
+        if (harnessRes.refusedClients.length > 0) {
+          nextSteps.push(`Skipped unsafe hook target(s) (symlink/hardlink): ${harnessRes.refusedClients.join(", ")}`);
+        }
+        if (harnessRes.installedClients.includes("codex")) {
+          nextSteps.push("In Codex CLI, enable hooks via /hooks or [features] hooks in config");
+        }
+        if (harnessUrl && harnessRes.installedClients.length > 0) {
+          nextSteps.push(`Live stop-gate configured for ${harnessUrl}`);
+        }
+      }
 
       console.log(
         JSON.stringify(
@@ -507,9 +1063,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             contractPath: scaffolded.contractPath,
             createdFiles,
             skippedFiles,
+            ...(harnessRes ? { updatedFiles: harnessRes.updatedFiles } : {}),
             ...(preset ? { preset } : {}),
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
+            ...(harnessTarget ? { harness: harnessTarget } : {}),
+            ...(harnessUrl ? { harnessUrl } : {}),
             ...(includeMcp ? { mcpConfig } : {}),
             ...(includeMcp && process.platform === "win32" ? {
               mcpLaunchHint: "If your MCP client cannot launch npx on Windows, set command to cmd.exe and prepend /d, /c, npx to args.",
@@ -1557,6 +2116,33 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 0;
     }
 
+    if (cmd === "hook") {
+      const client = positionals[0] as HarnessClient;
+      const event = positionals[1] as HookEvent;
+      const { raw, truncated } = await readHookStdin(process.stdin);
+      const hookOptions: EvaluateAgentHookOptions = {
+        client,
+        event,
+        cwd,
+        target: getFlag(rest, "--target"),
+        rawStdin: raw,
+        stdinTruncated: truncated,
+        contractPath: getFlag(rest, "--contract"),
+        designMdPath: getFlag(rest, "--design"),
+        themeCssPath: getFlag(rest, "--theme"),
+        tokensJsonPath: getFlag(rest, "--tokens"),
+        strictPolicy: hasFlag(rest, "--strict-policy"),
+        includeTests: hasFlag(rest, "--include-tests"),
+        url: getFlag(rest, "--url"),
+        budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
+        maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
+        browser: getBrowserFlag(rest),
+      };
+      const result = await runHookInIsolatedWorker(hookOptions, cwd);
+      process.stdout.write(`${JSON.stringify(result.output)}\n`);
+      return 0;
+    }
+
     console.error(`Unknown command: ${cmd}`);
     return 2;
   } catch (err) {
@@ -1565,18 +2151,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 }
 
-const isDirectRun = (() => {
-  if ((import.meta as { main?: boolean }).main) return true;
-  const arg1 = process.argv[1];
-  if (!arg1) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg1));
-  } catch {
-    return fileURLToPath(import.meta.url) === resolve(arg1);
-  }
-})();
-
 if (isDirectRun) {
-  // Let Node drain piped stdout before exiting, including large JSON reports.
-  process.exitCode = await runCli(process.argv.slice(2));
+  if (
+    process.argv[2] === "--internal-hook-worker" &&
+    process.env.KIKU_HOOK_WORKER === "1" &&
+    typeof process.send === "function"
+  ) {
+    const expectedParentPid = Number(process.env.KIKU_HOOK_PPID || "0");
+    delete process.env.KIKU_HOOK_WORKER;
+    delete process.env.KIKU_HOOK_PPID;
+    await runHookWorker(expectedParentPid);
+  } else {
+    // Let Node drain piped stdout before exiting, including large JSON reports.
+    process.exitCode = await runCli(process.argv.slice(2));
+  }
 }

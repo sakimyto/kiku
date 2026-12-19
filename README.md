@@ -77,6 +77,18 @@ codex mcp add kiku -- npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 The npm package includes an [Agent Skill](skills/kiku/SKILL.md). Ask your agent to run `kiku_verify` on your local test app, fix the reported focus issue and rerun the same check to inspect `delta`.
 
+### Agent verification harness (`init --harness` & `hook`)
+
+Install a project contract, `.mcp.json`, client rules, and lifecycle hooks for Claude Code (`.claude/settings.json`), Cursor (`.cursor/hooks.json`), and Codex CLI (`.codex/hooks.json`) in one command:
+
+```sh
+npx @sakimyto/kiku init --harness
+# Optional: enable loopback browser verification on agent stop
+npx @sakimyto/kiku init --harness claude --url http://localhost:3000
+```
+
+`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, enforcing context-wide HTTP(S)/WebSocket/popup loopback boundaries), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), redirects JS `console.*`/`process.stdout` writes from loaded project contracts to stderr so CLI stdout emits single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and existing file permissions while refusing symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
+
 ## Why a UI State Oracle? (Measured Benchmark)
 
 Measured locally at [`588f695`](https://github.com/sakimyto/kiku/blob/588f6953721ceb371aeeedc6682e98c10293fb4f/scripts/moat-benchmark.ts) via `bun run bench:moat` on a 2-route interactive app with 10 distinct defects (9 post-interaction, dark-mode, scroll, empty-submit form, or gradient pixel-contrast bugs + 1 initial-DOM defect) and a paired 0-defect Clean Twin:
@@ -272,7 +284,7 @@ Please use issues for feedback. Maintainers implement fixes and features. We do 
 
 | Command | What it does |
 | --- | --- |
-| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. |
+| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), `--ai` rules, and `--harness [claude\|cursor\|codex\|all]` (`--url <loopback-url>`) lifecycle hooks. |
 | `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe live UI states across one URL, `--routes`, or automatic same-origin `--crawl` (`--max-routes N`), with optional `--cmd "npm run dev"` server lifecycle management, `--screenshots-dir <dir>` visual failure PNG capture, `--report-html <path>` embedded visual evidence, `--browser chromium\|firefox\|webkit`, and `--allow-redirects`. Fails on HTTP 4xx/5xx main documents. |
@@ -281,6 +293,7 @@ Please use issues for feedback. Maintainers implement fixes and features. We do 
 | `typegen` | Generate TypeScript contract declarations. |
 | `context` | Print contract context for people and coding agents. |
 | `mcp` | Serve 8 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`) with full CLI parity (`crawl`, `maxRoutes`, `routes`, `budgetMs`, `browser`, `allowRedirects`, isolated widget `delta`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `hook` | Evaluate Claude Code, Cursor, or Codex CLI `post-edit` / `stop` lifecycle hooks from stdin JSON with read-only static checks, optional loopback `--url` browser checks, and loop guards. |
 | `doctor` | Check the environment and contract. |
 | `version` | Print the installed version. |
 

@@ -8,6 +8,7 @@ import { parseCssColor } from "./color.ts";
 import { parseDtcgTokens } from "./dtcg.ts";
 import { parseFigmaVariablesJson } from "./exporters.ts";
 import { KIKU_PRESETS, type KikuPresetName } from "./presets.ts";
+import { canonicalPath, isWithin } from "./source-walker.ts";
 import type {
   AestheticsContract,
   CanonicalState,
@@ -321,11 +322,18 @@ export interface ThemeCssTokens {
   readonly detectedDefaultTheme?: "light" | "dark";
 }
 
-export function readCssWithLocalImports(absPath: string, visited = new Set<string>(), dependencies?: Set<string>): string {
+export function readCssWithLocalImports(
+  absPath: string,
+  visited = new Set<string>(),
+  dependencies?: Set<string>,
+  containmentRoot?: string
+): string {
   const resolved = resolve(absPath);
   dependencies?.add(resolved);
   if (!existsSync(resolved)) return "";
   const canonical = realpathSync(resolved);
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) return "";
   if (visited.has(canonical)) return "";
   visited.add(canonical);
   const raw = readTextFile(resolved);
@@ -336,7 +344,8 @@ export function readCssWithLocalImports(absPath: string, visited = new Set<strin
       const targetPath = resolve(dir, relTarget);
       dependencies?.add(targetPath);
       if (!existsSync(targetPath)) return full;
-      return `\n${readCssWithLocalImports(targetPath, visited, dependencies)}\n`;
+      if (canonBoundary && !isWithin(canonBoundary, canonicalPath(targetPath))) return "";
+      return `\n${readCssWithLocalImports(targetPath, visited, dependencies, containmentRoot)}\n`;
     }
   );
 }
@@ -709,9 +718,18 @@ function localModulePath(spec: string, parent: string): string {
   return isAbsolute(spec) ? spec : fileURLToPath(new URL(spec, pathToFileURL(parent)));
 }
 
+class ContractContainmentError extends Error {}
+
 const cjsRequire = nodeModule.createRequire(import.meta.url);
-function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<string> {
-  const canonical = existsSync(entryPath) ? realpathSync(entryPath) : entryPath;
+function collectLocalCjsGraph(
+  entryPath: string,
+  seen = new Set<string>(),
+  canonBoundary?: string
+): Set<string> {
+  const canonical = existsSync(entryPath) ? realpathSync(entryPath) : canonicalPath(entryPath);
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+    throw new ContractContainmentError(`Contract import resolves outside workspace root: ${entryPath}`);
+  }
   if (seen.has(canonical)) return seen;
   seen.add(canonical);
   for (const key of [entryPath, canonical]) {
@@ -719,7 +737,7 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
     if (cached?.children) {
       for (const child of cached.children) {
         if (child?.filename && !child.filename.split(sep).includes("node_modules")) {
-          collectLocalCjsGraph(child.filename, seen);
+          collectLocalCjsGraph(child.filename, seen, canonBoundary);
         }
       }
     }
@@ -734,10 +752,26 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
         ) {
           const spec = node.arguments[0]!.text;
           if (isLocalSpecifier(spec)) {
+            const rawTarget = localModulePath(spec, canonical);
+            if (canonBoundary && !isWithin(canonBoundary, canonicalPath(rawTarget))) {
+              throw new ContractContainmentError(`Contract import resolves outside workspace root: ${spec}`);
+            }
             try {
-              const dep = resolveLocalModule(localModulePath(spec, canonical));
-              if (!dep.split(sep).includes("node_modules")) collectLocalCjsGraph(dep, seen);
-            } catch {
+              let dep: string;
+              try {
+                dep = nodeModule.createRequire(canonical).resolve(spec);
+              } catch {
+                dep = resolveLocalModule(rawTarget);
+              }
+              const depCanonical = existsSync(dep) ? realpathSync(dep) : canonicalPath(dep);
+              if (canonBoundary && !isWithin(canonBoundary, depCanonical)) {
+                throw new ContractContainmentError(`Contract import resolves outside workspace root: ${spec}`);
+              }
+              if (!depCanonical.split(sep).includes("node_modules")) {
+                collectLocalCjsGraph(depCanonical, seen, canonBoundary);
+              }
+            } catch (err) {
+              if (err instanceof ContractContainmentError) throw err;
               // Dynamic or missing optional require target; runtime decides.
             }
           }
@@ -745,16 +779,28 @@ function collectLocalCjsGraph(entryPath: string, seen = new Set<string>()): Set<
         ts.forEachChild(node, visit);
       };
       visit(sf);
-    } catch {
+    } catch (err) {
+      if (err instanceof ContractContainmentError) throw err;
       // Unreadable or non-JS CJS entry.
     }
   }
   return seen;
 }
 
-function freshCjsUrl(path: string, tag: string, dependencies?: Set<string>, cjsEntries?: Set<string>): string {
+function freshCjsUrl(
+  path: string,
+  tag: string,
+  dependencies?: Set<string>,
+  cjsEntries?: Set<string>,
+  containmentRoot?: string
+): string {
   const canonical = existsSync(path) ? realpathSync(path) : path;
-  for (const file of collectLocalCjsGraph(canonical)) {
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+    throw new ContractContainmentError(`Contract import resolves outside workspace root: ${path}`);
+  }
+  const graph = collectLocalCjsGraph(canonical, new Set(), canonBoundary);
+  for (const file of graph) {
     delete cjsRequire.cache[file];
     dependencies?.add(file);
   }
@@ -762,7 +808,7 @@ function freshCjsUrl(path: string, tag: string, dependencies?: Set<string>, cjsE
   // Load via pure CommonJS (avoiding Node registerHooks' ESM-CJS re-export stub bug)
   // so transitive require("./b.cjs") executes fresh and populates require.cache.children.
   const loaded = cjsRequire(canonical);
-  for (const file of collectLocalCjsGraph(canonical)) {
+  for (const file of collectLocalCjsGraph(canonical, new Set(), canonBoundary)) {
     dependencies?.add(file);
   }
   cjsEntries?.add(canonical);
@@ -785,8 +831,9 @@ function resolveLocalModule(path: string): string {
   const candidates = [
     path, path + ".ts", path + ".mts",
     ...(path.endsWith(".js") ? [path.slice(0, -3) + ".ts", path.slice(0, -3) + ".mts"] : []),
-    path + ".mjs", path + ".cjs", path + ".json",
+    path + ".js", path + ".mjs", path + ".cjs", path + ".json",
     resolve(path, "index.ts"), resolve(path, "index.mts"), resolve(path, "index.mjs"), resolve(path, "index.js"),
+    resolve(path, "index.cjs"), resolve(path, "index.json"),
   ];
   const file = candidates.find(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile());
   if (!file) throw new Error(`Contract import does not exist: ${path}`);
@@ -935,8 +982,16 @@ function findCyclePath(edges: Map<string, Set<string>>, from: string, target: st
   return dfs(from) ? path : null;
 }
 
-async function loadContractWithNodeHooks(absPath: string, dependencies: Set<string>): Promise<ContractInput> {
+async function loadContractWithNodeHooks(
+  absPath: string,
+  dependencies: Set<string>,
+  containmentRoot?: string
+): Promise<ContractInput> {
   const realPath = existsSync(absPath) ? realpathSync(absPath) : absPath;
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
+  if (canonBoundary && !isWithin(canonBoundary, realPath)) {
+    throw new Error(`Contract resolves outside workspace root: ${absPath}`);
+  }
   const bareRoot = pathToFileURL(realPath).href;
   const origRoot = pathToFileURL(absPath).href;
   const tag = `?kiku_v=${++reloadId}`;
@@ -958,6 +1013,9 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
         const canonical = realpathSync(dep);
         if (KIKU_SELF_ENTRYPOINTS.has(canonical)) {
           return next(specifier, context);
+        }
+        if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+          throw new Error(`Contract import resolves outside workspace root: ${specifier}`);
         }
         dependencies.add(dep);
         dependencies.add(canonical);
@@ -988,7 +1046,10 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
           local.add(canonicalUrl);
           local.add(pathToFileURL(dep).href);
         }
-        return { url: isCjsFile ? freshCjsUrl(canonical, tag, dependencies, cjsEntries) : canonicalUrl + tag, shortCircuit: true };
+        return {
+          url: isCjsFile ? freshCjsUrl(canonical, tag, dependencies, cjsEntries, containmentRoot) : canonicalUrl + tag,
+          shortCircuit: true,
+        };
       }
       return next(specifier, context);
     },
@@ -1021,11 +1082,15 @@ async function loadContractWithNodeHooks(absPath: string, dependencies: Set<stri
 }
 
 async function parseContractTsText(
-  text: string, path = resolve("preset.ts"), dependencies = new Set<string>()
+  text: string,
+  path = resolve("preset.ts"),
+  dependencies = new Set<string>(),
+  containmentRoot?: string
 ): Promise<ContractInput> {
   const urls = new Map<string, string>();
   const cjsEntries = new Set<string>();
   const generation = ++reloadId;
+  const canonBoundary = containmentRoot ? canonicalPath(containmentRoot) : undefined;
 
   function moduleUrl(source: string, file: string, real: string, stack: readonly string[]): string {
     const emittedText = transpileAndCheckContract(source, file);
@@ -1077,6 +1142,9 @@ async function parseContractTsText(
           if (isDefineContractOnly && KIKU_SELF_ENTRYPOINTS.has(canonical)) {
             url = "data:text/javascript,export const defineContract = x => x";
           } else {
+            if (canonBoundary && !isWithin(canonBoundary, canonical)) {
+              throw new Error(`Contract import resolves outside workspace root: ${spec}`);
+            }
             dependencies.add(dep);
             dependencies.add(canonical);
             const original = resolve(dirname(file), relative(dirname(real), dep));
@@ -1091,9 +1159,9 @@ async function parseContractTsText(
               url = "data:text/javascript;base64," + Buffer.from(`export default ${JSON.stringify(parsed)};\n// ${generation} ${encodeURIComponent(canonical)}`).toString("base64");
               stripAttributes = true;
             } else if (lowerDep.endsWith(".cjs")) {
-              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries);
+              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries, containmentRoot);
             } else if (lowerDep.endsWith(".js") && !isEsmSource(dep, readFileSync(dep, "utf8"))) {
-              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries);
+              url = freshCjsUrl(canonical, "?kiku_v=" + generation, dependencies, cjsEntries, containmentRoot);
             } else {
               url = urls.get(canonical) ?? moduleUrl(
                 readFileSync(dep, "utf8"), sourcePath, canonical, [...stack, canonical],
@@ -1135,7 +1203,11 @@ async function parseContractTsText(
   }
 }
 
-async function loadSingleContractInput(path: string, deps: Set<string>): Promise<ContractInput> {
+async function loadSingleContractInput(
+  path: string,
+  deps: Set<string>,
+  containmentRoot?: string
+): Promise<ContractInput> {
   deps.add(path);
   deps.add(realpathSync(path));
   const lower = path.toLowerCase();
@@ -1143,10 +1215,10 @@ async function loadSingleContractInput(path: string, deps: Set<string>): Promise
     return JSON.parse(readTextFile(path));
   }
   if (!process.versions.bun && typeof nodeModule.registerHooks === "function") {
-    return loadContractWithNodeHooks(path, deps);
+    return loadContractWithNodeHooks(path, deps, containmentRoot);
   }
   const source = readFileSync(path, "utf8");
-  return parseContractTsText(source, path, deps);
+  return parseContractTsText(source, path, deps, containmentRoot);
 }
 
 function mergeColorRoleInputs(
@@ -1224,7 +1296,8 @@ async function resolveContractExtends(
   baseDir: string,
   visited: Set<string>,
   presetAssets: PresetInheritedAssets,
-  deps: Set<string>
+  deps: Set<string>,
+  containmentRoot?: string
 ): Promise<ContractInput> {
   if (!input.extends) return input;
   const entries = Array.isArray(input.extends) ? input.extends : [input.extends];
@@ -1246,7 +1319,10 @@ async function resolveContractExtends(
       if (!existsSync(absPath)) {
         throw new Error(`Extended contract file not found: ${absPath}`);
       }
-      const parent = await loadExtendedContract(absPath, visited, presetAssets);
+      if (containmentRoot && !isWithin(canonicalPath(containmentRoot), canonicalPath(absPath))) {
+        throw new Error(`Extended contract resolves outside workspace root: ${entry}`);
+      }
+      const parent = await loadExtendedContract(absPath, visited, presetAssets, containmentRoot);
       for (const path of parent.deps) deps.add(path);
       acc = mergeContractInputs(acc, parent.input);
     } else if (entry && typeof entry === "object") {
@@ -1255,7 +1331,8 @@ async function resolveContractExtends(
         baseDir,
         visited,
         presetAssets,
-        deps
+        deps,
+        containmentRoot
       );
       acc = mergeContractInputs(acc, resolved);
     }
@@ -1265,14 +1342,22 @@ async function resolveContractExtends(
   return mergeContractInputs(acc, own);
 }
 
-async function loadExtendedContract(path: string, visited: Set<string>, assets: PresetInheritedAssets) {
+async function loadExtendedContract(
+  path: string,
+  visited: Set<string>,
+  assets: PresetInheritedAssets,
+  containmentRoot?: string
+) {
   const real = realpathSync(path);
+  if (containmentRoot && !isWithin(canonicalPath(containmentRoot), real)) {
+    throw new Error(`Contract resolves outside workspace root: ${path}`);
+  }
   if (visited.has(real)) throw new Error(`Cyclic contract extends detected: ${path}`);
   visited.add(real);
   try {
     const deps = new Set<string>();
-    const raw = await loadSingleContractInput(path, deps);
-    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps);
+    const raw = await loadSingleContractInput(path, deps, containmentRoot);
+    const input = await resolveContractExtends(raw, dirname(path), visited, assets, deps, containmentRoot);
     contractDepsByPath.set(path, deps);
     contractDepsByPath.set(real, deps);
     return { input, deps };
@@ -1292,6 +1377,7 @@ export interface BoundarySources {
   readonly tokensJsonContent?: string;
   readonly figmaVariablesContent?: string;
   readonly contractInput?: ContractInput;
+  readonly containmentRoot?: string;
 }
 
 export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> | undefined): void {
@@ -1314,36 +1400,46 @@ export function validateAntiSlopOptions(aesthetics: Partial<AestheticsContract> 
 export async function parseContractBoundary(
   sources: BoundarySources
 ): Promise<CompiledContract> {
+  const canonBoundary = sources.containmentRoot ? canonicalPath(sources.containmentRoot) : undefined;
+  const withinBoundary = (p: string): boolean => !canonBoundary || isWithin(canonBoundary, canonicalPath(p));
+
   const designMdText =
     sources.designMdContent ??
-    (sources.designMdPath && existsSync(sources.designMdPath)
+    (sources.designMdPath && existsSync(sources.designMdPath) && withinBoundary(sources.designMdPath)
       ? readTextFile(sources.designMdPath)
       : "");
 
   const themeCssText =
     sources.themeCssContent ??
     (sources.themeCssPath && existsSync(sources.themeCssPath)
-      ? readCssWithLocalImports(sources.themeCssPath)
+      ? readCssWithLocalImports(sources.themeCssPath, new Set(), undefined, sources.containmentRoot)
       : "");
 
   const presetAssets: PresetInheritedAssets = { designMds: [], themeCssList: [] };
   const visited = new Set<string>();
   const contractInput = !sources.contractInput && sources.contractPath && existsSync(sources.contractPath)
-    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets)).input
-    : await resolveContractExtends(sources.contractInput ?? {}, process.cwd(), visited, presetAssets, new Set());
+    ? (await loadExtendedContract(resolve(sources.contractPath), visited, presetAssets, sources.containmentRoot)).input
+    : await resolveContractExtends(
+        sources.contractInput ?? {},
+        sources.containmentRoot ?? process.cwd(),
+        visited,
+        presetAssets,
+        new Set(),
+        sources.containmentRoot
+      );
 
   validateAntiSlopOptions(contractInput.aesthetics);
   const design = parseDesignMd(designMdText);
   const presetDesigns = presetAssets.designMds.map(parseDesignMd);
   const tokensJsonText =
     sources.tokensJsonContent ??
-    (sources.tokensJsonPath && existsSync(sources.tokensJsonPath)
+    (sources.tokensJsonPath && existsSync(sources.tokensJsonPath) && withinBoundary(sources.tokensJsonPath)
       ? readTextFile(sources.tokensJsonPath)
       : "");
   const dtcg = tokensJsonText ? parseDtcgTokens(tokensJsonText) : null;
   const figmaText =
     sources.figmaVariablesContent ??
-    (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath)
+    (sources.figmaVariablesPath && existsSync(sources.figmaVariablesPath) && withinBoundary(sources.figmaVariablesPath)
       ? readTextFile(sources.figmaVariablesPath)
       : "");
   const figma = figmaText ? parseFigmaVariablesJson(figmaText) : null;
