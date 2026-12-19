@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { collectSources, isSourceDirectory } from "./source-walker.ts";
 import {
@@ -290,6 +290,240 @@ async function runHookWorker(expectedParentPid: number): Promise<void> {
   });
 }
 
+interface HookProcessCoordinator {
+  beginWorker(child: ChildProcess, resumeChild: () => void): void;
+  isStderrBroken(): boolean;
+  writeStderr(chunk: Buffer | string): boolean;
+  endWorker(child: ChildProcess, resumeChild: () => void): Promise<void>;
+}
+
+const HOOK_COORDINATOR_SYM = Symbol.for("kiku.hookCoordinator.v1");
+
+function getHookProcessCoordinator(): HookProcessCoordinator {
+  const g = globalThis as Record<symbol, unknown>;
+  const existing = g[HOOK_COORDINATOR_SYM] as HookProcessCoordinator | undefined;
+  if (existing) return existing;
+
+  const children = new Set<ChildProcess>();
+  const resumeCallbacks = new Set<() => void>();
+  const signalHandlers = new Map<NodeJS.Signals, () => void>();
+  const forwardedSignals: readonly NodeJS.Signals[] =
+    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
+  let signalsInstalled = false;
+  let reorderingSignals = false;
+  let savedEmitOwn = false;
+  let savedEmitDesc: PropertyDescriptor | undefined;
+  let wrappedEmitFn: typeof process.emit | undefined;
+
+  let activeStderrWorkers = 0;
+  let inFlightStderrWrites = 0;
+  let stderrErrorAttached = false;
+  let stderrBroken = false;
+  const zeroInFlightWaiters = new Set<() => void>();
+
+  const notifyZeroInFlight = () => {
+    if (inFlightStderrWrites <= 0) {
+      for (const waiter of [...zeroInFlightWaiters]) {
+        waiter();
+      }
+      zeroInFlightWaiters.clear();
+    }
+  };
+
+  const maybeDetachStderrError = () => {
+    if (stderrErrorAttached && activeStderrWorkers === 0 && inFlightStderrWrites <= 0) {
+      stderrErrorAttached = false;
+      stderrBroken = false;
+      process.stderr.off("error", onStderrError);
+    }
+  };
+
+  const scheduleDeferredStderrDetach = () => {
+    const imm = setImmediate(maybeDetachStderrError);
+    (imm as { unref?: () => void }).unref?.();
+  };
+
+  const onStderrError = () => {
+    stderrBroken = true;
+    for (const resume of [...resumeCallbacks]) {
+      resume();
+    }
+    scheduleDeferredStderrDetach();
+  };
+
+  const ensureStderrErrorAttached = () => {
+    if (!stderrErrorAttached) {
+      stderrErrorAttached = true;
+      process.stderr.on("error", onStderrError);
+    }
+  };
+
+  const onNewSignalListener = (ev: string | symbol) => {
+    if (reorderingSignals || !signalsInstalled || typeof ev !== "string") return;
+    const fn = signalHandlers.get(ev as NodeJS.Signals);
+    if (!fn) return;
+    queueMicrotask(() => {
+      if (!signalsInstalled) return;
+      if (process.listeners(ev as NodeJS.Signals)[0] === fn) return;
+      reorderingSignals = true;
+      try {
+        process.off(ev as NodeJS.Signals, fn);
+        process.prependListener(ev as NodeJS.Signals, fn);
+      } finally {
+        reorderingSignals = false;
+      }
+    });
+  };
+
+  const uninstallSignals = () => {
+    if (!signalsInstalled) return;
+    signalsInstalled = false;
+    reorderingSignals = true;
+    try {
+      process.off("newListener", onNewSignalListener);
+      for (const [sig, fn] of signalHandlers) {
+        process.off(sig, fn);
+      }
+      signalHandlers.clear();
+      if (wrappedEmitFn && process.emit === wrappedEmitFn) {
+        if (savedEmitOwn && savedEmitDesc) {
+          Object.defineProperty(process, "emit", savedEmitDesc);
+        } else {
+          delete (process as unknown as Record<string, unknown>).emit;
+        }
+      }
+      wrappedEmitFn = undefined;
+    } finally {
+      reorderingSignals = false;
+    }
+  };
+
+  const installSignals = () => {
+    if (signalsInstalled) return;
+    signalsInstalled = true;
+    reorderingSignals = true;
+    try {
+      savedEmitOwn = Object.hasOwn(process, "emit");
+      savedEmitDesc = Object.getOwnPropertyDescriptor(process, "emit");
+      const baseEmit = process.emit;
+      try {
+        const nextEmit = function (this: NodeJS.Process, ev: string | symbol, ...args: unknown[]) {
+          if (!reorderingSignals && signalsInstalled && typeof ev === "string") {
+            const fn = signalHandlers.get(ev as NodeJS.Signals);
+            if (fn && process.listeners(ev as NodeJS.Signals)[0] !== fn) {
+              reorderingSignals = true;
+              try {
+                process.off(ev as NodeJS.Signals, fn);
+                process.prependListener(ev as NodeJS.Signals, fn);
+              } finally {
+                reorderingSignals = false;
+              }
+            }
+          }
+          return (baseEmit as (this: NodeJS.Process, event: string | symbol, ...rest: unknown[]) => boolean).apply(
+            this,
+            [ev, ...args]
+          );
+        } as typeof process.emit;
+        Object.defineProperty(process, "emit", {
+          value: nextEmit,
+          writable: true,
+          configurable: true,
+          enumerable: savedEmitDesc?.enumerable ?? false,
+        });
+        wrappedEmitFn = nextEmit;
+      } catch {
+        wrappedEmitFn = undefined;
+      }
+      for (const sig of forwardedSignals) {
+        const fn = () => {
+          for (const activeChild of children) {
+            try {
+              activeChild.kill("SIGTERM");
+            } catch {
+              // Child already exited.
+            }
+          }
+          uninstallSignals();
+          if (process.listenerCount(sig) === 0) {
+            try {
+              process.kill(process.pid, sig);
+            } catch {
+              process.exit(sig === "SIGINT" ? 130 : sig === "SIGHUP" ? 129 : 143);
+            }
+          }
+        };
+        signalHandlers.set(sig, fn);
+        process.prependListener(sig, fn);
+      }
+      process.on("newListener", onNewSignalListener);
+    } finally {
+      reorderingSignals = false;
+    }
+  };
+
+  const coordinator: HookProcessCoordinator = {
+    beginWorker(child, resumeChild) {
+      children.add(child);
+      installSignals();
+      if (activeStderrWorkers === 0 && inFlightStderrWrites <= 0) {
+        stderrBroken = false;
+      }
+      activeStderrWorkers++;
+      resumeCallbacks.add(resumeChild);
+      ensureStderrErrorAttached();
+    },
+    isStderrBroken() {
+      return stderrBroken || process.stderr.destroyed || !process.stderr.writable;
+    },
+    writeStderr(chunk) {
+      if (coordinator.isStderrBroken()) return true;
+      ensureStderrErrorAttached();
+      inFlightStderrWrites++;
+      let settled = false;
+      return process.stderr.write(chunk, (err) => {
+        if (settled) return;
+        settled = true;
+        inFlightStderrWrites--;
+        notifyZeroInFlight();
+        if (err) {
+          stderrBroken = true;
+          for (const resume of [...resumeCallbacks]) {
+            resume();
+          }
+          scheduleDeferredStderrDetach();
+        } else {
+          maybeDetachStderrError();
+        }
+      });
+    },
+    async endWorker(child, resumeChild) {
+      resumeCallbacks.delete(resumeChild);
+      children.delete(child);
+      if (children.size === 0) {
+        uninstallSignals();
+      }
+      if (inFlightStderrWrites > 0 && !coordinator.isStderrBroken()) {
+        let waiterRef: (() => void) | undefined;
+        await Promise.race([
+          new Promise<void>((resolveWait) => {
+            waiterRef = resolveWait;
+            zeroInFlightWaiters.add(resolveWait);
+          }),
+          new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 20)),
+        ]);
+        if (waiterRef) {
+          zeroInFlightWaiters.delete(waiterRef);
+        }
+      }
+      activeStderrWorkers--;
+      maybeDetachStderrError();
+    },
+  };
+  g[HOOK_COORDINATOR_SYM] = coordinator;
+  return coordinator;
+}
+
 async function runHookInIsolatedWorker(
   options: EvaluateAgentHookOptions,
   cwd: string
@@ -311,10 +545,8 @@ async function runHookInIsolatedWorker(
     env: workerEnv,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
-  let stderrBroken = false;
+  const coordinator = getHookProcessCoordinator();
   let waitingForStderrDrain = false;
-  let pendingStderrWrites = 0;
-  let resolvePendingStderr: (() => void) | undefined;
   const onStderrDrain = () => {
     waitingForStderrDrain = false;
     process.stderr.off("drain", onStderrDrain);
@@ -322,31 +554,10 @@ async function runHookInIsolatedWorker(
     child.stdout?.resume();
     child.stderr?.resume();
   };
-  const onStderrError = () => {
-    stderrBroken = true;
-    onStderrDrain();
-    if (resolvePendingStderr) {
-      const fn = resolvePendingStderr;
-      resolvePendingStderr = undefined;
-      fn();
-    }
-  };
-  process.stderr.on("error", onStderrError);
+  coordinator.beginWorker(child, onStderrDrain);
   const forwardToStderr = (chunk: Buffer | string) => {
-    if (stderrBroken || process.stderr.destroyed || !process.stderr.writable) return;
-    pendingStderrWrites++;
-    let settled = false;
-    const ok = process.stderr.write(chunk, () => {
-      if (settled) return;
-      settled = true;
-      pendingStderrWrites--;
-      if (pendingStderrWrites <= 0 && resolvePendingStderr) {
-        const fn = resolvePendingStderr;
-        resolvePendingStderr = undefined;
-        fn();
-      }
-    });
-    if (!ok && !waitingForStderrDrain && !stderrBroken) {
+    const ok = coordinator.writeStderr(chunk);
+    if (!ok && !waitingForStderrDrain && !coordinator.isStderrBroken()) {
       waitingForStderrDrain = true;
       child.stdout?.pause();
       child.stderr?.pause();
@@ -356,62 +567,6 @@ async function runHookInIsolatedWorker(
   };
   child.stdout?.on("data", forwardToStderr);
   child.stderr?.on("data", forwardToStderr);
-
-  const forwardedSignals: readonly NodeJS.Signals[] =
-    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
-  const installedSignalHandlers: Array<{ sig: NodeJS.Signals; fn: () => void }> = [];
-  let reorderingSignals = false;
-  let signalsActive = true;
-  const onNewSignalListener = (ev: string | symbol) => {
-    if (reorderingSignals || !signalsActive || typeof ev !== "string") return;
-    const entry = installedSignalHandlers.find((item) => item.sig === ev);
-    if (!entry) return;
-    queueMicrotask(() => {
-      if (!signalsActive) return;
-      if (process.listeners(entry.sig)[0] === entry.fn) return;
-      reorderingSignals = true;
-      try {
-        process.off(entry.sig, entry.fn);
-        process.prependListener(entry.sig, entry.fn);
-      } finally {
-        reorderingSignals = false;
-      }
-    });
-  };
-  const cleanupSignalHandlers = () => {
-    if (!signalsActive) return;
-    signalsActive = false;
-    reorderingSignals = true;
-    try {
-      process.off("newListener", onNewSignalListener);
-      while (installedSignalHandlers.length > 0) {
-        const entry = installedSignalHandlers.pop()!;
-        process.off(entry.sig, entry.fn);
-      }
-    } finally {
-      reorderingSignals = false;
-    }
-  };
-  for (const sig of forwardedSignals) {
-    const fn = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Child already exited.
-      }
-      cleanupSignalHandlers();
-      if (process.listenerCount(sig) === 0) {
-        try {
-          process.kill(process.pid, sig);
-        } catch {
-          process.exit(sig === "SIGINT" ? 130 : sig === "SIGHUP" ? 129 : 143);
-        }
-      }
-    };
-    installedSignalHandlers.push({ sig, fn });
-    process.prependListener(sig, fn);
-  }
-  process.on("newListener", onNewSignalListener);
 
   let reply: HookWorkerReply | undefined;
   let sendError: Error | undefined;
@@ -466,18 +621,8 @@ async function runHookInIsolatedWorker(
     }
     return { output: reply.output };
   } finally {
-    if (pendingStderrWrites > 0 && !stderrBroken && !process.stderr.destroyed) {
-      await Promise.race([
-        new Promise<void>((resolveWait) => {
-          resolvePendingStderr = resolveWait;
-        }),
-        new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 50)),
-      ]);
-    }
-    resolvePendingStderr = undefined;
     onStderrDrain();
-    process.stderr.off("error", onStderrError);
-    cleanupSignalHandlers();
+    await coordinator.endWorker(child, onStderrDrain);
   }
 }
 

@@ -1328,21 +1328,26 @@ describe("kiku init --harness & kiku hook", () => {
         }
       }
 
-      // Codex v11 P3 #1 & v12 P3 #1 regression: late-registered on() and prependOnceListener() SIGINT handlers fire once without killing caller or leaking listeners.
-      const lateSigScript = (cliUrl: string, method: "on" | "prependOnceListener"): string => [
+      // Codex v11 P3 #1, v12 P3 #1 & v13 P3 regression: late-registered on(), prependOnceListener(), and same-turn sync process.emit("SIGINT") fire once without killing caller or leaking listeners/emit wrapper.
+      const lateSigScript = (
+        cliUrl: string,
+        mode: "on" | "prependOnceListener" | "prependOnceSyncEmit"
+      ): string => [
         `import { runCli } from ${JSON.stringify(cliUrl)};`,
         "let hits = 0;",
         "const lateHandler = () => { hits++; };",
         "const newListenersBefore = process.listenerCount('newListener');",
-        "const stderrBefore = [process.listenerCount('error'), process.listenerCount('drain'), process.listenerCount('close')];",
         "const errBefore = [process.stderr.listenerCount('error'), process.stderr.listenerCount('drain'), process.stderr.listenerCount('close')];",
+        "const origEmitOwn = Object.hasOwn(process, 'emit');",
+        "const origEmitRef = process.emit;",
         "const origWrite = process.stderr.write.bind(process.stderr);",
         "let signaled = false;",
         "process.stderr.write = ((chunk, encoding, cb) => {",
         "  if (!signaled && String(chunk).includes('LATE_SIG_READY')) {",
         "    signaled = true;",
-        `    process.${method}('SIGINT', lateHandler);`,
-        "    setTimeout(() => process.kill(process.pid, 'SIGINT'), 20);",
+        mode === "prependOnceSyncEmit"
+          ? "    process.prependOnceListener('SIGINT', lateHandler); process.emit('SIGINT', 'SIGINT');"
+          : `    process.${mode}('SIGINT', lateHandler); setTimeout(() => process.kill(process.pid, 'SIGINT'), 20);`,
         "  }",
         "  return origWrite(chunk, encoding, cb);",
         "});",
@@ -1356,17 +1361,17 @@ describe("kiku init --harness & kiku hook", () => {
         "  remaining: process.listenerCount('SIGINT'),",
         "  newListenersMatch: process.listenerCount('newListener') === newListenersBefore,",
         "  stderrListenersMatch: JSON.stringify(errBefore) === JSON.stringify(errAfter),",
+        "  emitRestored: Object.hasOwn(process, 'emit') === origEmitOwn && process.emit === origEmitRef,",
         "};",
-        "void stderrBefore;",
         "process.stderr.write('LATE_SIG_REPORT=' + JSON.stringify(report) + '\\n');",
       ].join("\n");
-      for (const method of ["on", "prependOnceListener"] as const) {
+      for (const mode of ["on", "prependOnceListener", "prependOnceSyncEmit"] as const) {
         writeFileSync(
           join(dir, "kiku.contract.ts"),
           [
-            method === "prependOnceListener"
-              ? 'process.on("disconnect", () => console.error("LATE_SIG_READY"));'
-              : 'console.error("LATE_SIG_READY");',
+            mode === "on"
+              ? 'console.error("LATE_SIG_READY");'
+              : 'process.on("disconnect", () => console.error("LATE_SIG_READY"));',
             "setInterval(() => {}, 200);",
             "setTimeout(() => process.exit(0), 10000);",
             'export default { layers: ["base", "modal"] };',
@@ -1379,7 +1384,10 @@ describe("kiku init --harness & kiku hook", () => {
           [process.execPath, CLI_TS],
         ] as const) {
           const cliUrl = pathToFileURL(entry).href;
-          const sigArgs = exec === "node" ? ["--input-type=module", "-e", lateSigScript(cliUrl, method)] : ["-e", lateSigScript(cliUrl, method)];
+          const sigArgs =
+            exec === "node"
+              ? ["--input-type=module", "-e", lateSigScript(cliUrl, mode)]
+              : ["-e", lateSigScript(cliUrl, mode)];
           const sigRes = spawnSync(exec, sigArgs, {
             cwd: dir,
             input: "{}",
@@ -1395,8 +1403,77 @@ describe("kiku init --harness & kiku hook", () => {
             remaining: 0,
             newListenersMatch: true,
             stderrListenersMatch: true,
+            emitRestored: true,
           });
         }
+      }
+
+      // Codex v13 P2 #2 regression: concurrent Promise.all([runCli, runCli]) must share one coordinator without infinite newListener microtask loops.
+      const concurrentScript = (cliUrl: string): string => [
+        `import { runCli } from ${JSON.stringify(cliUrl)};`,
+        "const sigBefore = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP'), process.listenerCount('newListener')];",
+        "const errBefore = [process.stderr.listenerCount('error'), process.stderr.listenerCount('drain'), process.stderr.listenerCount('close')];",
+        "const origEmitOwn = Object.hasOwn(process, 'emit');",
+        "const origEmitRef = process.emit;",
+        "let newListenerEvents = 0;",
+        "const counter = (ev) => { if (ev === 'SIGINT') newListenerEvents++; };",
+        "process.on('newListener', counter);",
+        "let timerFired = false;",
+        "const t = setTimeout(() => { timerFired = true; }, 50);",
+        "const args = ['hook', 'cursor', 'post-edit'];",
+        "const [c1, c2] = await Promise.all([runCli(args), runCli(args)]);",
+        "if (!timerFired) await new Promise((r) => setTimeout(r, 70));",
+        "clearTimeout(t);",
+        "process.off('newListener', counter);",
+        "const sigAfter = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP'), process.listenerCount('newListener')];",
+        "const errAfter = [process.stderr.listenerCount('error'), process.stderr.listenerCount('drain'), process.stderr.listenerCount('close')];",
+        "const report = {",
+        "  c1, c2, timerFired, newListenerEvents,",
+        "  sigMatch: JSON.stringify(sigBefore) === JSON.stringify(sigAfter),",
+        "  errMatch: JSON.stringify(errBefore) === JSON.stringify(errAfter),",
+        "  emitRestored: Object.hasOwn(process, 'emit') === origEmitOwn && process.emit === origEmitRef,",
+        "};",
+        "process.stderr.write('CONC_REPORT=' + JSON.stringify(report) + '\\n');",
+      ].join("\n");
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const cliUrl = pathToFileURL(entry).href;
+        const concArgs =
+          exec === "node"
+            ? ["--input-type=module", "-e", concurrentScript(cliUrl)]
+            : ["-e", concurrentScript(cliUrl)];
+        const concRes = spawnSync(exec, concArgs, {
+          cwd: dir,
+          input: "{",
+          encoding: "utf8",
+          timeout: 15000,
+        });
+        expect(concRes.status).toBe(0);
+        const match = concRes.stderr.match(/CONC_REPORT=(\{.*\})/);
+        expect(match).not.toBeNull();
+        const report = JSON.parse(match![1]!) as {
+          c1: number;
+          c2: number;
+          timerFired: boolean;
+          newListenerEvents: number;
+          sigMatch: boolean;
+          errMatch: boolean;
+          emitRestored: boolean;
+        };
+        expect(report.c1).toBe(0);
+        expect(report.c2).toBe(0);
+        expect(report.timerFired).toBe(true);
+        expect(report.newListenerEvents).toBeLessThan(20);
+        expect(report.sigMatch).toBe(true);
+        expect(report.errMatch).toBe(true);
+        expect(report.emitRestored).toBe(true);
+        const outLines = concRes.stdout.trimEnd().split("\n");
+        expect(outLines).toHaveLength(2);
+        expect(JSON.parse(outLines[0]!)).toEqual({});
+        expect(JSON.parse(outLines[1]!)).toEqual({});
       }
 
       // Codex v11 P3 #2 & v12 P2/P3 #2 regressions: stderr forwarding handles backpressure and closed stderr pipe (EPIPE) without hanging, crashing, losing data, or leaking listeners.
@@ -1552,7 +1629,75 @@ describe("kiku init --harness & kiku hook", () => {
         );
       }
 
-      // Codex v8, v9, v10, v11 & v12 regression: non-direct runCli never mutates parent descriptors or leaks signal/stderr/newListener listeners across Node & Bun.
+      // Codex v13 P2 #1 regression: delayed stderr close (250ms after reading 8 bytes) on 64 KiB / 128 KiB + Cursor stderrNote must exit 0 with valid JSON.
+      for (const burstBytes of [65536, 131072] as const) {
+        writeFileSync(
+          join(dir, "kiku.contract.ts"),
+          [
+            `process.stdout.write(Buffer.alloc(${burstBytes}, 65));`,
+            'export default { layers: ["base", "modal"] };',
+            "",
+          ].join("\n")
+        );
+        for (const [exec, entry] of [
+          ["node", DIST_CLI],
+          [process.execPath, DIST_CLI],
+          [process.execPath, CLI_TS],
+        ] as const) {
+          const proc = spawn(exec, [entry, "hook", "cursor", "post-edit"], {
+            cwd: dir,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          proc.stdin.end(JSON.stringify({ tool_name: "Edit", tool_input: { file_path: appFile } }));
+          let stdoutBuf = "";
+          let readBytes = 0;
+          let scheduledDestroy = false;
+          let destroyed = false;
+          let destroyTimer: ReturnType<typeof setTimeout> | undefined;
+          proc.stdout.on("data", (chunk: Buffer) => {
+            stdoutBuf += chunk.toString("utf8");
+          });
+          proc.stderr.on("data", (chunk: Buffer) => {
+            readBytes += chunk.length;
+            if (!scheduledDestroy && readBytes >= 8) {
+              scheduledDestroy = true;
+              proc.stderr.pause();
+              destroyTimer = setTimeout(() => {
+                destroyed = true;
+                proc.stderr.destroy();
+              }, 250);
+            }
+          });
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          let exitCode: number | null = null;
+          try {
+            exitCode = await new Promise<number | null>((resolveClose, rejectClose) => {
+              timeoutId = setTimeout(() => {
+                rejectClose(new Error(`Timed out on delayed stderr close (${exec} ${entry} ${burstBytes})`));
+              }, 5000);
+              proc.once("error", rejectClose);
+              proc.once("close", (code) => resolveClose(code));
+            });
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+            if (destroyTimer) clearTimeout(destroyTimer);
+            if (proc.exitCode === null && proc.signalCode === null) {
+              try {
+                proc.kill("SIGKILL");
+              } catch {
+                // Already exited.
+              }
+            }
+          }
+          expect(exitCode).toBe(0);
+          expect(destroyed || scheduledDestroy).toBe(true);
+          const outLines = stdoutBuf.trimEnd().split("\n");
+          expect(outLines).toHaveLength(1);
+          expect(JSON.parse(outLines[0]!)).toEqual({});
+        }
+      }
+
+      // Codex v8, v9, v10, v11, v12 & v13 regression: non-direct runCli never mutates parent descriptors/process.emit or leaks signal/stderr/newListener listeners across Node & Bun.
       writeFileSync(
         join(dir, "kiku.contract.ts"),
         [
@@ -1577,9 +1722,13 @@ describe("kiku init --harness & kiku hook", () => {
         "const origDirDesc = Object.getOwnPropertyDescriptor(console, 'dir');",
         "const sigBefore = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP'), process.listenerCount('newListener')];",
         "const stderrBefore = [process.stderr.listenerCount('error'), process.stderr.listenerCount('drain'), process.stderr.listenerCount('close')];",
+        "const origEmitOwn = Object.hasOwn(process, 'emit');",
+        "const origEmitRef = process.emit;",
         "const code = await runCli(['hook', 'claude', 'post-edit']);",
         "const sigAfter = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT'), process.listenerCount('SIGHUP'), process.listenerCount('newListener')];",
         "const stderrAfter = [process.stderr.listenerCount('error'), process.stderr.listenerCount('drain'), process.stderr.listenerCount('close')];",
+        "const emitOwnMatch = Object.hasOwn(process, 'emit') === origEmitOwn;",
+        "const emitRefMatch = process.emit === origEmitRef;",
         "const afterWriteOwn = Object.hasOwn(process.stdout, 'write');",
         "const afterWriteDesc = Object.getOwnPropertyDescriptor(process.stdout, 'write');",
         "const afterTableDesc = Object.getOwnPropertyDescriptor(console, 'table');",
@@ -1599,6 +1748,8 @@ describe("kiku init --harness & kiku hook", () => {
         "  dirDescMatch: descSame(origDirDesc, Object.getOwnPropertyDescriptor(console, 'dir')),",
         "  signalListenersMatch: JSON.stringify(sigBefore) === JSON.stringify(sigAfter),",
         "  stderrListenersMatch: JSON.stringify(stderrBefore) === JSON.stringify(stderrAfter),",
+        "  emitOwnMatch,",
+        "  emitRefMatch,",
         "};",
         "process.stderr.write('RESTORE_REPORT=' + JSON.stringify(report) + '\\n');",
       ].join("\n");
@@ -1631,6 +1782,8 @@ describe("kiku init --harness & kiku hook", () => {
             dirDescMatch: true,
             signalListenersMatch: true,
             stderrListenersMatch: true,
+            emitOwnMatch: true,
+            emitRefMatch: true,
           });
           const outLines = probeRes.stdout.trimEnd().split("\n");
           expect(outLines).toHaveLength(1);
@@ -1689,7 +1842,7 @@ describe("kiku init --harness & kiku hook", () => {
       expect(hookWarnRes.blocked).toBe(false);
       expect(hookWarnRes.output).toEqual({});
     });
-  }, 60000);
+  }, 90000);
 
   test("HARNESS-LOOP-GUARD: stop hooks honor stop_hook_active, Cursor status != completed, and loop_count limit even on broken workspaces", async () => {
     await withTempWorkspace(async (dir) => {
