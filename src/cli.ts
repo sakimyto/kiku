@@ -311,7 +311,10 @@ async function runHookInIsolatedWorker(
     env: workerEnv,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
+  let stderrBroken = false;
   let waitingForStderrDrain = false;
+  let pendingStderrWrites = 0;
+  let resolvePendingStderr: (() => void) | undefined;
   const onStderrDrain = () => {
     waitingForStderrDrain = false;
     process.stderr.off("drain", onStderrDrain);
@@ -319,15 +322,31 @@ async function runHookInIsolatedWorker(
     child.stdout?.resume();
     child.stderr?.resume();
   };
-  const cleanupStderrBackpressure = () => {
-    waitingForStderrDrain = false;
-    process.stderr.off("drain", onStderrDrain);
-    process.stderr.off("close", onStderrDrain);
+  const onStderrError = () => {
+    stderrBroken = true;
+    onStderrDrain();
+    if (resolvePendingStderr) {
+      const fn = resolvePendingStderr;
+      resolvePendingStderr = undefined;
+      fn();
+    }
   };
+  process.stderr.on("error", onStderrError);
   const forwardToStderr = (chunk: Buffer | string) => {
-    if (process.stderr.destroyed || !process.stderr.writable) return;
-    const ok = process.stderr.write(chunk);
-    if (!ok && !waitingForStderrDrain) {
+    if (stderrBroken || process.stderr.destroyed || !process.stderr.writable) return;
+    pendingStderrWrites++;
+    let settled = false;
+    const ok = process.stderr.write(chunk, () => {
+      if (settled) return;
+      settled = true;
+      pendingStderrWrites--;
+      if (pendingStderrWrites <= 0 && resolvePendingStderr) {
+        const fn = resolvePendingStderr;
+        resolvePendingStderr = undefined;
+        fn();
+      }
+    });
+    if (!ok && !waitingForStderrDrain && !stderrBroken) {
       waitingForStderrDrain = true;
       child.stdout?.pause();
       child.stderr?.pause();
@@ -341,10 +360,36 @@ async function runHookInIsolatedWorker(
   const forwardedSignals: readonly NodeJS.Signals[] =
     process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
   const installedSignalHandlers: Array<{ sig: NodeJS.Signals; fn: () => void }> = [];
+  let reorderingSignals = false;
+  let signalsActive = true;
+  const onNewSignalListener = (ev: string | symbol) => {
+    if (reorderingSignals || !signalsActive || typeof ev !== "string") return;
+    const entry = installedSignalHandlers.find((item) => item.sig === ev);
+    if (!entry) return;
+    queueMicrotask(() => {
+      if (!signalsActive) return;
+      if (process.listeners(entry.sig)[0] === entry.fn) return;
+      reorderingSignals = true;
+      try {
+        process.off(entry.sig, entry.fn);
+        process.prependListener(entry.sig, entry.fn);
+      } finally {
+        reorderingSignals = false;
+      }
+    });
+  };
   const cleanupSignalHandlers = () => {
-    while (installedSignalHandlers.length > 0) {
-      const entry = installedSignalHandlers.pop()!;
-      process.off(entry.sig, entry.fn);
+    if (!signalsActive) return;
+    signalsActive = false;
+    reorderingSignals = true;
+    try {
+      process.off("newListener", onNewSignalListener);
+      while (installedSignalHandlers.length > 0) {
+        const entry = installedSignalHandlers.pop()!;
+        process.off(entry.sig, entry.fn);
+      }
+    } finally {
+      reorderingSignals = false;
     }
   };
   for (const sig of forwardedSignals) {
@@ -366,6 +411,7 @@ async function runHookInIsolatedWorker(
     installedSignalHandlers.push({ sig, fn });
     process.prependListener(sig, fn);
   }
+  process.on("newListener", onNewSignalListener);
 
   let reply: HookWorkerReply | undefined;
   let sendError: Error | undefined;
@@ -415,12 +461,22 @@ async function runHookInIsolatedWorker(
     if (!reply.output || typeof reply.output !== "object" || Array.isArray(reply.output)) {
       throw new Error("kiku hook worker returned invalid output");
     }
-    return {
-      output: reply.output,
-      ...(typeof reply.stderrNote === "string" ? { stderrNote: reply.stderrNote } : {}),
-    };
+    if (typeof reply.stderrNote === "string" && reply.stderrNote.length > 0) {
+      forwardToStderr(`${reply.stderrNote}\n`);
+    }
+    return { output: reply.output };
   } finally {
-    cleanupStderrBackpressure();
+    if (pendingStderrWrites > 0 && !stderrBroken && !process.stderr.destroyed) {
+      await Promise.race([
+        new Promise<void>((resolveWait) => {
+          resolvePendingStderr = resolveWait;
+        }),
+        new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 50)),
+      ]);
+    }
+    resolvePendingStderr = undefined;
+    onStderrDrain();
+    process.stderr.off("error", onStderrError);
     cleanupSignalHandlers();
   }
 }
@@ -1938,9 +1994,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         browser: getBrowserFlag(rest),
       };
       const result = await runHookInIsolatedWorker(hookOptions, cwd);
-      if (result.stderrNote) {
-        process.stderr.write(`${result.stderrNote}\n`);
-      }
       process.stdout.write(`${JSON.stringify(result.output)}\n`);
       return 0;
     }
