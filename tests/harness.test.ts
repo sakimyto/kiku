@@ -1244,6 +1244,209 @@ describe("kiku init --harness & kiku hook", () => {
         }
       }
 
+      // Codex v11 P2 regression: post-ACK parent SIGKILL/SIGTERM still terminates the worker via parent watchdog (no PPID=1 orphans, KIKU_HOOK_PPID hidden).
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'process.on("disconnect", () => console.error("WORKER_DISCONNECTED_PID=" + process.pid + " PPID_ENV=" + String(process.env.KIKU_HOOK_PPID)));',
+          "setInterval(() => {}, 200);",
+          "setTimeout(() => process.exit(0), 10000);",
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const postAckSignalMatrix: readonly (readonly [string, string, NodeJS.Signals])[] = [
+        ["node", DIST_CLI, "SIGKILL"],
+        [process.execPath, DIST_CLI, "SIGKILL"],
+        [process.execPath, CLI_TS, "SIGKILL"],
+        ["node", DIST_CLI, "SIGTERM"],
+        [process.execPath, DIST_CLI, "SIGTERM"],
+      ];
+      for (const [exec, entry, sig] of postAckSignalMatrix) {
+        const parent = spawn(exec, [entry, "hook", "claude", "stop"], {
+          cwd: dir,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        parent.stdin.end("{}");
+        let stderrBuf = "";
+        let workerPid: number | undefined;
+        try {
+          const info = await new Promise<{ pid: number; ppidEnv: string }>((resolveInfo, rejectInfo) => {
+            const timer = setTimeout(() => {
+              rejectInfo(new Error(`Timed out waiting for WORKER_DISCONNECTED_PID (${exec} ${entry} ${sig}); stderr=${stderrBuf}`));
+            }, 10000);
+            parent.stderr.on("data", (chunk: Buffer) => {
+              stderrBuf += chunk.toString("utf8");
+              const m = stderrBuf.match(/WORKER_DISCONNECTED_PID=(\d+) PPID_ENV=(\S+)/);
+              if (m) {
+                clearTimeout(timer);
+                resolveInfo({ pid: Number(m[1]), ppidEnv: m[2]! });
+              }
+            });
+            parent.once("error", (err) => {
+              clearTimeout(timer);
+              rejectInfo(err);
+            });
+            parent.once("close", (code, closeSig) => {
+              clearTimeout(timer);
+              rejectInfo(new Error(`Parent exited early (${code ?? closeSig}) before WORKER_DISCONNECTED_PID; stderr=${stderrBuf}`));
+            });
+          });
+          workerPid = info.pid;
+          expect(info.ppidEnv).toBe("undefined");
+          parent.kill(sig);
+          await new Promise<void>((resolveClose) => parent.once("close", () => resolveClose()));
+          const deadline = Date.now() + 800;
+          let exited = false;
+          while (Date.now() < deadline) {
+            try {
+              process.kill(workerPid, 0);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === "ESRCH") {
+                exited = true;
+                break;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          expect(exited).toBe(true);
+        } finally {
+          if (parent.exitCode === null && parent.signalCode === null) {
+            try {
+              parent.kill("SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+          if (workerPid !== undefined) {
+            try {
+              process.kill(workerPid, "SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+        }
+      }
+
+      // Codex v11 P3 #1 regression: late-registered SIGINT handler fires once (not twice) when runCli() forwards SIGINT.
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          'console.error("LATE_SIG_READY");',
+          "setInterval(() => {}, 200);",
+          "setTimeout(() => process.exit(0), 10000);",
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const lateSigScript = (cliUrl: string): string => [
+        `import { runCli } from ${JSON.stringify(cliUrl)};`,
+        "let hits = 0;",
+        "const lateHandler = () => { hits++; };",
+        "const origWrite = process.stderr.write.bind(process.stderr);",
+        "let signaled = false;",
+        "process.stderr.write = ((chunk, encoding, cb) => {",
+        "  if (!signaled && String(chunk).includes('LATE_SIG_READY')) {",
+        "    signaled = true;",
+        "    process.on('SIGINT', lateHandler);",
+        "    setTimeout(() => process.kill(process.pid, 'SIGINT'), 20);",
+        "  }",
+        "  return origWrite(chunk, encoding, cb);",
+        "});",
+        "const code = await runCli(['hook', 'claude', 'stop']);",
+        "process.off('SIGINT', lateHandler);",
+        "process.stderr.write = origWrite;",
+        "process.stderr.write('LATE_SIG_REPORT=' + JSON.stringify({ code, hits, remaining: process.listenerCount('SIGINT') }) + '\\n');",
+      ].join("\n");
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const cliUrl = pathToFileURL(entry).href;
+        const sigArgs = exec === "node" ? ["--input-type=module", "-e", lateSigScript(cliUrl)] : ["-e", lateSigScript(cliUrl)];
+        const sigRes = spawnSync(exec, sigArgs, {
+          cwd: dir,
+          input: "{}",
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(sigRes.status).toBe(0);
+        const match = sigRes.stderr.match(/LATE_SIG_REPORT=(\{.*\})/);
+        expect(match).not.toBeNull();
+        expect(JSON.parse(match![1]!)).toEqual({ code: 2, hits: 1, remaining: 0 });
+      }
+
+      // Codex v11 P3 #2 regression: stderr forwarding pauses/resumes on backpressure without unbounded buffering or data loss.
+      writeFileSync(
+        join(dir, "kiku.contract.ts"),
+        [
+          "const buf = Buffer.alloc(16384, 65);",
+          "let i = 0;",
+          "await new Promise<void>((resolveWrite, rejectWrite) => {",
+          "  function writeMore() {",
+          "    while (i < 256) {",
+          "      i++;",
+          "      if (!process.stdout.write(buf)) {",
+          '        process.stdout.once("drain", writeMore);',
+          "        return;",
+          "      }",
+          "    }",
+          "    resolveWrite();",
+          "  }",
+          "  process.stdout.once(\"error\", rejectWrite);",
+          "  writeMore();",
+          "});",
+          'export default { layers: ["base", "modal"] };',
+          "",
+        ].join("\n")
+      );
+      const backpressureScript = (cliUrl: string): string => [
+        'import { PassThrough } from "node:stream";',
+        `import { runCli } from ${JSON.stringify(cliUrl)};`,
+        "const sink = new PassThrough({ highWaterMark: 16384 });",
+        "const origWrite = process.stderr.write.bind(process.stderr);",
+        "let maxBufferedBytes = 0;",
+        "let totalBytes = 0;",
+        "sink.on('drain', () => process.stderr.emit('drain'));",
+        "process.stderr.write = ((chunk, encoding, cb) => {",
+        "  const ok = sink.write(chunk, encoding, cb);",
+        "  if (sink.writableLength > maxBufferedBytes) maxBufferedBytes = sink.writableLength;",
+        "  return ok;",
+        "});",
+        "setTimeout(() => {",
+        "  sink.on('data', (chunk) => { totalBytes += chunk.length; });",
+        "}, 150);",
+        "const code = await runCli(['hook', 'claude', 'post-edit']);",
+        "await new Promise((resolveEnd) => { if (sink.readableLength === 0 && totalBytes === 256 * 16384) resolveEnd(); else setTimeout(resolveEnd, 50); });",
+        "process.stderr.write = origWrite;",
+        "origWrite('BP_REPORT=' + JSON.stringify({ code, maxBufferedBytes, totalBytes }) + '\\n');",
+      ].join("\n");
+      for (const [exec, entry] of [
+        ["node", DIST_CLI],
+        [process.execPath, DIST_CLI],
+        [process.execPath, CLI_TS],
+      ] as const) {
+        const cliUrl = pathToFileURL(entry).href;
+        const bpArgs = exec === "node" ? ["--input-type=module", "-e", backpressureScript(cliUrl)] : ["-e", backpressureScript(cliUrl)];
+        const bpRes = spawnSync(exec, bpArgs, {
+          cwd: dir,
+          input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: okFile } }),
+          encoding: "utf8",
+          timeout: 25000,
+        });
+        expect(bpRes.status).toBe(0);
+        const outLines = bpRes.stdout.trimEnd().split("\n");
+        expect(outLines).toHaveLength(1);
+        expect(JSON.parse(outLines[0]!)).toEqual({});
+        const match = bpRes.stderr.match(/BP_REPORT=(\{.*\})/);
+        expect(match).not.toBeNull();
+        const report = JSON.parse(match![1]!) as { code: number; maxBufferedBytes: number; totalBytes: number };
+        expect(report.code).toBe(0);
+        expect(report.maxBufferedBytes).toBeLessThanOrEqual(256 * 1024);
+        expect(report.totalBytes).toBe(256 * 16384);
+      }
+
       // Codex v8, v9 & v10 regression: non-direct runCli never mutates parent descriptors or leaks signal listeners across Node & Bun.
       writeFileSync(
         join(dir, "kiku.contract.ts"),

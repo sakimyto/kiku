@@ -193,13 +193,32 @@ interface HookWorkerAck {
   readonly ack: true;
 }
 
-async function runHookWorker(): Promise<void> {
+async function runHookWorker(expectedParentPid: number): Promise<void> {
   const sendIpc = process.send?.bind(process);
   const disconnectIpc = process.disconnect?.bind(process);
   if (!sendIpc) {
     process.exitCode = 2;
     return;
   }
+  const isParentGone = (): boolean => {
+    if (!Number.isSafeInteger(expectedParentPid) || expectedParentPid <= 0) return false;
+    if (process.platform !== "win32" && process.ppid !== expectedParentPid) return true;
+    try {
+      process.kill(expectedParentPid, 0);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+  if (!process.connected || isParentGone()) {
+    process.exit(130);
+  }
+  const parentWatchdog = setInterval(() => {
+    if (isParentGone()) {
+      process.exit(130);
+    }
+  }, 50);
+  parentWatchdog.unref();
   let parentAckedCompletion = false;
   let finishedEvaluation = false;
   let activeToken = "";
@@ -277,7 +296,11 @@ async function runHookInIsolatedWorker(
 ): Promise<{ readonly output: Record<string, unknown>; readonly stderrNote?: string }> {
   const cliEntry = fileURLToPath(import.meta.url);
   const token = randomUUID();
-  const workerEnv: NodeJS.ProcessEnv = { ...process.env, KIKU_HOOK_WORKER: "1" };
+  const workerEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    KIKU_HOOK_WORKER: "1",
+    KIKU_HOOK_PPID: String(process.pid),
+  };
   const workerArgs = process.versions.bun
     ? ["--no-env-file", cliEntry, "--internal-hook-worker"]
     : cliEntry.endsWith(".ts") && process.execArgv.includes("--experimental-strip-types")
@@ -288,12 +311,32 @@ async function runHookInIsolatedWorker(
     env: workerEnv,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
-  child.stdout?.on("data", (chunk: Buffer | string) => {
-    process.stderr.write(chunk);
-  });
-  child.stderr?.on("data", (chunk: Buffer | string) => {
-    process.stderr.write(chunk);
-  });
+  let waitingForStderrDrain = false;
+  const onStderrDrain = () => {
+    waitingForStderrDrain = false;
+    process.stderr.off("drain", onStderrDrain);
+    process.stderr.off("close", onStderrDrain);
+    child.stdout?.resume();
+    child.stderr?.resume();
+  };
+  const cleanupStderrBackpressure = () => {
+    waitingForStderrDrain = false;
+    process.stderr.off("drain", onStderrDrain);
+    process.stderr.off("close", onStderrDrain);
+  };
+  const forwardToStderr = (chunk: Buffer | string) => {
+    if (process.stderr.destroyed || !process.stderr.writable) return;
+    const ok = process.stderr.write(chunk);
+    if (!ok && !waitingForStderrDrain) {
+      waitingForStderrDrain = true;
+      child.stdout?.pause();
+      child.stderr?.pause();
+      process.stderr.once("drain", onStderrDrain);
+      process.stderr.once("close", onStderrDrain);
+    }
+  };
+  child.stdout?.on("data", forwardToStderr);
+  child.stderr?.on("data", forwardToStderr);
 
   const forwardedSignals: readonly NodeJS.Signals[] =
     process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGTERM", "SIGINT", "SIGHUP"];
@@ -305,7 +348,6 @@ async function runHookInIsolatedWorker(
     }
   };
   for (const sig of forwardedSignals) {
-    const hadOtherListeners = process.listenerCount(sig) > 0;
     const fn = () => {
       try {
         child.kill("SIGTERM");
@@ -313,7 +355,7 @@ async function runHookInIsolatedWorker(
         // Child already exited.
       }
       cleanupSignalHandlers();
-      if (!hadOtherListeners) {
+      if (process.listenerCount(sig) === 0) {
         try {
           process.kill(process.pid, sig);
         } catch {
@@ -322,7 +364,7 @@ async function runHookInIsolatedWorker(
       }
     };
     installedSignalHandlers.push({ sig, fn });
-    process.on(sig, fn);
+    process.prependListener(sig, fn);
   }
 
   let reply: HookWorkerReply | undefined;
@@ -378,6 +420,7 @@ async function runHookInIsolatedWorker(
       ...(typeof reply.stderrNote === "string" ? { stderrNote: reply.stderrNote } : {}),
     };
   } finally {
+    cleanupStderrBackpressure();
     cleanupSignalHandlers();
   }
 }
@@ -1916,8 +1959,10 @@ if (isDirectRun) {
     process.env.KIKU_HOOK_WORKER === "1" &&
     typeof process.send === "function"
   ) {
+    const expectedParentPid = Number(process.env.KIKU_HOOK_PPID || "0");
     delete process.env.KIKU_HOOK_WORKER;
-    await runHookWorker();
+    delete process.env.KIKU_HOOK_PPID;
+    await runHookWorker(expectedParentPid);
   } else {
     // Let Node drain piped stdout before exiting, including large JSON reports.
     process.exitCode = await runCli(process.argv.slice(2));
