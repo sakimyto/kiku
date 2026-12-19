@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.1.16] - 2026-12-19
+
+- Add `kiku init --harness` and `kiku hook` for Claude Code, Cursor and Codex CLI. Check edited UI files and optionally run real-browser checks against a loopback URL when the agent stops ([#144](https://github.com/sakimyto/kiku/pull/144)).
+- Isolate hook execution in Node and Bun workers so project logs stay out of the JSON response.
+
 ## [0.1.15] - 2026-12-18
 
 - Add Official MCP Registry manifest (`server.json`, schema `2025-12-11`) and `package.json#mcpName` (`io.github.sakimyto/kiku`) so `@sakimyto/kiku` can be published and discovered in the Official MCP Registry over `stdio` ([#140](https://github.com/sakimyto/kiku/pull/140)).
