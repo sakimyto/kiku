@@ -555,7 +555,61 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   const desktop = "1280x800";
   const mobile = "375x812";
   const cover = '<div id="cov" hidden style="position:fixed;inset:0;z-index:10">Signing out</div>';
+  for (const route of ["/unsubscribe/", "/#/settings"]) {
+    check(`modal reload on ${route} keeps the page and its assets`, async () => {
+      let loads = 0;
+      const assets = new Map([
+        ["/unsubscribe/style.css", "button{min-height:48px;min-width:80px}"],
+        ["/css/unsubscribe.css", "#notice{color:#111}"],
+        ["/unsubscribe/bootstrap", "const selector='dialog'"],
+        ["/js/logout.js", "function initLogout(){return document.querySelector(selector)}"],
+        ["/node_modules/lucide-react/dist/esm/icons/log-out.js", "export const label='Help'"],
+        ["/src/components/SignOut.tsx", "export const open=d=>d.showModal()"],
+        ["/icons/log-out.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+      ]);
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const path = new URL(req.url).pathname;
+        const asset = assets.get(path);
+        if (asset) return new Response(asset, { headers: {
+          "content-type": path.endsWith(".css") ? "text/css" : path.endsWith(".svg") ? "image/svg+xml" : "text/javascript",
+        } });
+        if (path !== "/" && path !== "/unsubscribe/") return new Response(null, { status: 404 });
+        loads++;
+        const setup = path === "/"
+          ? `<style>button{min-height:48px;min-width:80px}</style><script>if(location.hash==='#/settings')launch.onclick=()=>d.showModal()</script>`
+          : `<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/css/unsubscribe.css">
+             <img src="/icons/log-out.svg" alt="" width="16" height="16" onerror="throw Error('missing icon')">
+             <script src="bootstrap"></script><script src="/js/logout.js"></script><script>const modal=initLogout()</script>
+             <script type="module">
+               import {label} from '/node_modules/lucide-react/dist/esm/icons/log-out.js';
+               import {open} from '/src/components/SignOut.tsx';
+               launch.textContent=label;launch.onclick=()=>open(modal)
+             </script>`;
+        return new Response(`<!doctype html><style>button{padding:0;font:12px Arial}dialog{background:white}
+          #faint,#notice{color:#ccc}</style>
+          <button onclick="cov.hidden=false">Cover</button>${cover}<button id="launch">Help</button>
+          <dialog id="d">${path === "/" ? "" : '<p id="notice">Notice</p>'}<p id="faint">Faint</p></dialog>${setup}`,
+          { headers: { "content-type": "text/html" } });
+      } });
+      try {
+        const result = await engine.verify({ browser, url: new URL(route, server.url).href, viewports: [mobile], timeoutBudgetMs: 8000 });
+        expect(loads).toBeGreaterThan(1);
+        expect(result.partialReasons).toBeUndefined();
+        expect(result.partial).toBe(false);
+        expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL" || v.code === "TAP_TARGET_TOO_SMALL")
+          .map(v => [v.code, v.target.selector])).toEqual([["COMPUTED_CONTRAST_FAIL", "#faint"]]);
+      } finally {
+        server.stop(true);
+      }
+    });
+  }
+
   for (const [name, crawl, delay, buttons] of [
+    ["iframe logout during authenticated crawl", true, 0,
+      `<button onclick="document.getElementById('f').src='/logout'">Account</button><iframe id="f" hidden></iframe>`],
+    ["targeted form logout during authenticated crawl", true, 0,
+      `<button onclick="document.forms[0].submit()">Account</button><iframe name="f" hidden></iframe>
+       <form action="/logout" target="f"></form>`],
     ...[false, true].map(crawl => [
       `unmarked logout leaves ${crawl ? "authenticated crawl" : "default viewports"} signed in`, crawl, 0,
       `<button type="button" onclick="location.href='/logout'">Log out</button>`,
@@ -616,6 +670,10 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     ["Log out", "fetch('/logout').then(()=>location.href='/login')"],
     ["Log out", "fetch('/custom-end-session')"],
     ["Sign out", "fetch('/custom')"],
+    ["Log off", "fetch('/custom')"],
+    ["Account", "fetch('/account/logoff')"],
+    ["Account", "fetch('/api/logoutUser')"],
+    ["Account", "fetch('/api/signOutUser')"],
     ["Account", "window.open('/logout')"],
     ["Account", frame + "open('/logout')"],
     ["Account", frame + "close()"],
@@ -628,7 +686,8 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       const { violations } = await verify(`<button type="button" onclick="${action}">${label}</button>
         <button id="launch">Help</button><dialog id="d"><p id="faint" style="color:#ccc">Faint</p></dialog>
         <script>launch.onclick=()=>d.showModal()</script>`, undefined, async path => {
-        if (["/logout", "/sign-out", "/custom-end-session", "/custom", "/login", "/api"].includes(path)) hits.push(path);
+        if (["/logout", "/sign-out", "/custom-end-session", "/custom", "/login", "/api",
+          "/account/logoff", "/api/logoutUser", "/api/signOutUser"].includes(path)) hits.push(path);
       });
       expect(hits).toEqual([]);
       expect(violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#faint");
@@ -644,6 +703,48 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect(violations.some(v => v.code === "FOCUS_TRAP_ESCAPE")).toBe(!native);
     });
   }
+
+  check("loopback fetch stops before redirecting to logout", async () => {
+    const hits: string[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/") return new Response(`<!doctype html><style>button{min-height:48px}</style>
+        <button onclick="fetch('/go').then(r=>fetch('/status/'+r.status))">Account</button><dialog>Help</dialog>`,
+        { headers: { "content-type": "text/html" } });
+      if (path !== "/favicon.ico") hits.push(path);
+      if (path === "/go") return Response.redirect(new URL("/logout", req.url), 302);
+      return new Response("ok");
+    } });
+    try {
+      const result = await engine.verify({ browser, url: server.url.href, viewports: [mobile], loopbackOnly: true, timeoutBudgetMs: 8000 });
+      expect(hits).toEqual(["/go", "/status/204"]);
+      expect(result.partial).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  check("non-ASCII script locale is cleared between default viewports", async () => {
+    const hits: string[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path !== "/") {
+        if (path !== "/favicon.ico") hits.push(path);
+        return new Response("ok");
+      }
+      return new Response(`<!doctype html><meta charset="utf-8"><style>button{min-height:48px}</style>
+        <script>if(document.cookie.includes('loc='))fetch('/leak')</script>
+        <button onclick="document.cookie='loc=日本; path=/';if(document.cookie.includes('loc='))fetch('/set')">Locale</button>
+        <dialog>Help</dialog>`, { headers: { "content-type": "text/html" } });
+    } });
+    try {
+      const result = await engine.verify({ browser, url: server.url.href, timeoutBudgetMs: 8000 });
+      expect(result.partial).toBe(false);
+      expect(hits).toEqual(["/set", "/set"]);
+    } finally {
+      server.stop(true);
+    }
+  });
 
   check("echoed locale does not hide a mobile contrast failure", async () => {
     let echoes = 0;
