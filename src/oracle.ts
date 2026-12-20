@@ -4991,7 +4991,6 @@ export class KikuOracleEngine {
       }
       const deferredGroups = new Set<DiscoveredWidgetDto>();
       let resetAfterCandidate = false;
-      let hasPostCandidateProbes = false;
       let snapshotDocumentId: number | undefined;
       const estimateReload = () => Math.max(restoreCostMs, documentLoadMs, 100);
       const snapshotCandidateTargets = async () => {
@@ -4999,19 +4998,9 @@ export class KikuOracleEngine {
         const selectors = speculativeWidgets.map(w => current
           ? findRestoredWidget(w, current.widgets)?.target?.triggerSelector ?? ""
           : w.triggerSelector);
-        hasPostCandidateProbes = await page.evaluate(({ selectors, forms, tips, mobile, co }) => {
-          const probe = window.__kikuProbe;
-          const submits = forms ? probe.discoverTestableForms(mobile, co).map(f => f.submitSelector) : [];
-          const triggers = tips ? probe.discoverTestableTooltips().map(t => t.triggerSelector) : [];
-          window.__kikuTargetsImpaired = probe.snapshotProbeTargets([...selectors, ...submits, ...triggers]);
-          if (forms) probe.clearFormProbeState();
-          if (tips) probe.clearTooltipProbeState();
-          return submits.length + triggers.length > 0;
-        }, {
-          selectors, forms: isPrimary && !options.targetSelector && mode !== "component",
-          tips: isDesktopPrimary && !options.targetSelector && mode !== "component",
-          mobile: isMobile, co: contrastOpts,
-        });
+        await page.evaluate(selectors => {
+          window.__kikuTargetsImpaired = window.__kikuProbe.snapshotProbeTargets(selectors);
+        }, selectors);
         snapshotDocumentId = widgetDocumentId;
       };
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
@@ -5067,7 +5056,7 @@ export class KikuOracleEngine {
               continue;
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
-            if (speculative) {
+            if (speculative && widget !== speculativeWidgets.at(-1)) {
               if (snapshotDocumentId !== widgetDocumentId) await snapshotCandidateTargets();
               if (remaining() <= 150) break;
               candidateTrigger = match.target.triggerSelector;
@@ -5259,14 +5248,7 @@ export class KikuOracleEngine {
           if (!original || !observerPage || remaining() <= 0 ||
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original, options.targetSelector)) addFinding(...args);
         }
-        if (speculativeWidgets.length) {
-          await runPass("initial", speculativeWidgets);
-          if (hasPostCandidateProbes && remaining() > estimateReload() + 250 &&
-              (resetAfterCandidate || !(await onWidgetDocument()))) {
-            await restoreWidgetDocument(true);
-          }
-        }
-        if (widgets.length === 0) await visit.settle();
+        if (!widgets.some(isDeclaredWidget)) await visit.settle();
 
         // Phase 2c: Safe client-side form empty-submit validation oracle (runs under active write + submit-navigation blocking)
         if (
@@ -5885,6 +5867,30 @@ export class KikuOracleEngine {
                   }
                 }, tipSavedScroll)
                 .catch(() => {});
+            }
+          }
+        }
+
+        // Phase 2e: Unmarked buttons can change the baselines for forms and tooltips.
+        if (speculativeWidgets.length && remaining() > 150 && await onWidgetDocument()) {
+          const savedStorage = await page.evaluate(() => {
+            try {
+              return { origin: location.origin, local: Object.entries(localStorage), session: Object.entries(sessionStorage) };
+            } catch {
+              return null;
+            }
+          });
+          try {
+            await runPass("initial", speculativeWidgets);
+          } finally {
+            if (savedStorage) {
+              await page.evaluate(({ origin, local, session }) => {
+                if (location.origin !== origin) return;
+                localStorage.clear();
+                sessionStorage.clear();
+                for (const [key, value] of local) localStorage.setItem(key, value);
+                for (const [key, value] of session) sessionStorage.setItem(key, value);
+              }, savedStorage).catch(() => {});
             }
           }
         }
