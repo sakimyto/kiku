@@ -3,8 +3,10 @@
 ## [Unreleased]
 
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
-- Keep the original route and HTTP status for `--crawl` when an unmarked button navigates. Reopen the page if a form or an earlier navigation blocks a dialog trigger.
-- Finish form and tooltip checks across parallel viewports before trying unmarked buttons. Restore changed cookies and browser storage so theme switches do not affect later viewports.
+- Block top-level navigation and `window.close()` while trying unmarked buttons. A logout button can no longer end a crawl session by navigating to the logout URL.
+- Preserve session cookies that the server rotates during dialog checks. Restore script-set theme cookies before checking the next viewport.
+- Keep the original route and HTTP status for `--crawl`. Reopen the page if a form or an earlier navigation blocks a dialog trigger.
+- Finish form and tooltip checks across parallel viewports before trying unmarked buttons. Restore browser storage so theme switches do not affect later viewports.
 - Reserve time for later viewports before trying optional checks. Ignore fetch cancellations caused by a probe reload.
 - Keep Escape checks for modal toggles that also use `aria-expanded`. Exclude text outside an open popup’s scrollport from clipping reports.
 - Respect non-modal `dialog.show()` behavior. Let `delta` confirm repairs when a dialog becomes non-modal or a popover becomes an in-flow disclosure.

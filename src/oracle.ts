@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, openSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
+import type { Browser, BrowserContext, Frame, JSHandle, Page, Response as PageResponse, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
@@ -2068,6 +2068,14 @@ export class KikuOracleEngine {
     const context = await browser.newContext(contextOptions);
     await installLoopbackContextGuards(context);
     await context.addInitScript(() => {
+      const originalClose = window.close;
+      function close(this: Window) {
+        if (!window.__kikuSpeculativePhase) originalClose.call(this);
+      }
+      window.close = close;
+      if (Object.getOwnPropertyDescriptor(Window.prototype, "close")?.configurable) {
+        Object.defineProperty(Window.prototype, "close", { value: close });
+      }
       const dirty = () => { window.__kikuCrossTabDirty = true; };
       window.addEventListener("storage", dirty);
       if (typeof BroadcastChannel !== "undefined") {
@@ -2172,6 +2180,8 @@ export class KikuOracleEngine {
         if (probeBlockingActive) void guardExistingWorker(worker).catch(() => {});
       });
       let lastSyntheticBlockTs = -Infinity;
+      let blockSpeculativeNavigations = false;
+      let kikuInitiatedReload = false;
       let reloadingOldDocument = false;
       let lastReloadStartTs = -Infinity;
       const reloadDocument = async (url: string, timeout: number) => {
@@ -2182,10 +2192,12 @@ export class KikuOracleEngine {
         lastReloadStartTs = performance.now();
         page.on("framenavigated", committed);
         try {
+          kikuInitiatedReload = true;
           const load = { waitUntil: "domcontentloaded" as const, timeout };
           if (page.url() !== url) await page.goto(requireHttpUrl(url).href, load);
           else await page.reload(load);
         } finally {
+          kikuInitiatedReload = false;
           page.off("framenavigated", committed);
           reloadingOldDocument = false;
         }
@@ -2242,6 +2254,13 @@ export class KikuOracleEngine {
         if (req.isNavigationRequest() && req.frame() === page.mainFrame() && !/^https?:/i.test(reqUrl)) {
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.abort("blockedbyclient");
+          return;
+        }
+        // A local 204 keeps the document alive even for external links on Firefox.
+        if (blockSpeculativeNavigations && !kikuInitiatedReload && req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+          lastSyntheticBlockTs = performance.now();
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.fulfill({ status: 204, body: "" });
           return;
         }
         if (loopbackOnly && /^https?:/i.test(reqUrl) && !isStrictLoopbackUrl(reqUrl)) {
@@ -2784,7 +2803,8 @@ export class KikuOracleEngine {
         }
         await Promise.all(page.workers().map(guardExistingWorker));
       };
-      return { page, blockWrites, observer, reloadDocument };
+      const setSpeculativeNavigationBlock = (active: boolean) => { blockSpeculativeNavigations = active; };
+      return { page, blockWrites, observer, reloadDocument, setSpeculativeNavigationBlock };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -3586,7 +3606,7 @@ export class KikuOracleEngine {
       const visitedNestedWidgetIds = new Set<string>(widgets.map((x) => x.id));
       const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
         const started = performance.now();
-        const timeout = Math.max(1, Math.ceil(remaining()));
+        const timeout = Math.max(1, Math.ceil(speculativeRemaining()));
         try {
           if (fresh || page.url() !== widgetUrl) await created.reloadDocument(widgetUrl, timeout);
           else await page.waitForLoadState("domcontentloaded", { timeout });
@@ -5030,11 +5050,14 @@ export class KikuOracleEngine {
         }
       }, origin).catch(() => null);
       let savedStorage: Awaited<ReturnType<typeof readStorage>> = null;
+      const closedTarget = (error: unknown) => page.isClosed() ||
+        (error instanceof Error && /Target page, context or browser has been closed|page has been closed/i.test(error.message));
+      const setSpeculativePhase = (active: boolean) => page.evaluate(value => { window.__kikuSpeculativePhase = value; }, active);
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
           const speculative = !isDeclaredWidget(widget);
-          if (speculative && speculativeRemaining() <= 150) break;
+          if (speculative && (page.isClosed() || speculativeRemaining() <= 150)) break;
           if (remaining() <= 0) {
             partialReasons.add("budget-exhausted");
             break;
@@ -5045,7 +5068,10 @@ export class KikuOracleEngine {
               if (!speculative) await visit.settle(true);
               break;
             }
-            if (speculative) savedStorage ??= await readStorage();
+            if (speculative) {
+              await setSpeculativePhase(true);
+              savedStorage ??= await readStorage();
+            }
             earlierClick = false;
             resetAfterCandidate = false;
           }
@@ -5109,8 +5135,10 @@ export class KikuOracleEngine {
             });
             openedDialog = !!result?.openedDialog;
           } catch (error) {
+            if (speculative && closedTarget(error)) break;
             if (await onWidgetDocument()) throw error;
           }
+          if (speculative && page.isClosed()) break;
           if (await onWidgetDocument()) {
             if (candidateTrigger) {
               resetAfterCandidate = await page.evaluate(({ sel, openedDialog, index }) => {
@@ -5910,7 +5938,7 @@ export class KikuOracleEngine {
           if (sequentialViewports) {
             speculativeReserveMs = (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250);
           }
-          if (speculativeRemaining() <= 150) return;
+          if (page.isClosed() || speculativeRemaining() <= 150) return;
           if (await onWidgetDocument()) {
             resetAfterCandidate = await page.evaluate(checkTargets =>
               Boolean(window.__kikuCrossTabDirty || (checkTargets && window.__kikuTargetsImpaired?.(-1))),
@@ -5918,21 +5946,38 @@ export class KikuOracleEngine {
           }
           const savedCookies = await context.cookies().catch(() => null);
           savedStorage = await readStorage();
+          // A refresh or reload can invalidate the previous session on the server.
+          const serverSetCookies = new Set<string>();
+          const headerReads: Promise<void>[] = [];
+          const onSpecResponse = (response: PageResponse) => {
+            headerReads.push(response.headersArray().then(headers => {
+              for (const header of headers) {
+                if (header.name.toLowerCase() !== "set-cookie") continue;
+                const name = header.value.split("=", 1)[0]?.trim();
+                if (name) serverSetCookies.add(name);
+              }
+            }).catch(() => {}));
+          };
+          page.on("response", onSpecResponse);
+          created.setSpeculativeNavigationBlock(true);
           try {
+            await setSpeculativePhase(true);
             await runPass("initial", speculativeWidgets);
           } catch (error) {
-            if (!(error instanceof DocumentChange) && !interruptedDocument(error)) throw error;
+            if (!closedTarget(error) && !(error instanceof DocumentChange) && !interruptedDocument(error)) throw error;
           } finally {
-            await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.min(200, remaining())) }).catch(() => {});
-            if (savedStorage) {
+            if (!page.isClosed()) {
+              await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.min(200, speculativeRemaining())) }).catch(() => {});
+            }
+            if (savedStorage && !page.isClosed()) {
               const leftOrigin = (() => {
                 try { return new URL(page.url()).origin !== savedStorage.origin; }
                 catch { return true; }
               })();
-              if (leftOrigin && remaining() > 50) {
-                await created.reloadDocument(widgetUrl, Math.max(1, Math.ceil(remaining()))).catch(() => {});
+              if (leftOrigin && speculativeRemaining() > estimateReload() + 150) {
+                await created.reloadDocument(widgetUrl, Math.max(1, Math.ceil(speculativeRemaining()))).catch(() => {});
               }
-              await page.evaluate(({ origin, local, session }) => {
+              if (!page.isClosed()) await page.evaluate(({ origin, local, session }) => {
                 if (location.origin !== origin) return;
                 const restore = (storage: Storage, entries: [string, string][]) => {
                   const original = new Map(entries);
@@ -5943,10 +5988,21 @@ export class KikuOracleEngine {
                 restore(sessionStorage, session);
               }, savedStorage).catch(() => {});
             }
+            if (!page.isClosed()) await setSpeculativePhase(false).catch(() => {});
+            created.setSpeculativeNavigationBlock(false);
             const currentCookies = savedCookies ? await context.cookies().catch(() => null) : null;
-            if (savedCookies && currentCookies && JSON.stringify(currentCookies) !== JSON.stringify(savedCookies)) {
-              await context.clearCookies().catch(() => {});
-              if (savedCookies.length) await context.addCookies(savedCookies).catch(() => {});
+            page.off("response", onSpecResponse);
+            await Promise.all(headerReads);
+            if (savedCookies && currentCookies) {
+              const scriptCookie = (c: typeof savedCookies[number]) => !c.httpOnly && !serverSetCookies.has(c.name);
+              const saved = savedCookies.filter(scriptCookie);
+              const current = currentCookies.filter(scriptCookie);
+              if (JSON.stringify(current) !== JSON.stringify(saved)) {
+                for (const { name, domain, path } of current) {
+                  await context.clearCookies({ name, domain, path }).catch(() => {});
+                }
+                if (saved.length) await context.addCookies(saved).catch(() => {});
+              }
             }
           }
         };
@@ -6719,6 +6775,7 @@ declare global {
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
+    __kikuSpeculativePhase?: boolean;
     __kikuTargetsImpaired?: (index: number) => boolean;
     __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
