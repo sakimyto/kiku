@@ -79,15 +79,16 @@ The npm package includes an [Agent Skill](skills/kiku/SKILL.md). Ask your agent 
 
 ### Agent verification harness (`init --harness` & `hook`)
 
-Install a project contract, `.mcp.json`, client rules, and lifecycle hooks for Claude Code (`.claude/settings.json`), Cursor (`.cursor/hooks.json`), and Codex CLI (`.codex/hooks.json`) in one command:
+`init --harness` installs checks for Claude Code, Cursor, and Codex CLI without adding a design contract unless you request one with `--contract`.
+In Codex CLI, enable hooks with `/hooks` or set `hooks = true` under `[features]`.
+The stop hook keeps each client’s existing URL. For new hooks, kiku checks the dev script and framework defaults.
+If the port or protocol is unclear, pass `--url`. Use `--no-url` to disable live checks.
+If the server is offline or Chromium is missing, static checks still run and the hook explains how to resume live checks.
 
 ```sh
 npx @sakimyto/kiku init --harness
-# Optional: enable loopback browser verification on agent stop
-npx @sakimyto/kiku init --harness claude --url http://localhost:3000
+npx @sakimyto/kiku init --harness claude --url http://localhost:3100
 ```
-
-`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, enforcing context-wide HTTP(S)/WebSocket/popup loopback boundaries), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), redirects JS `console.*`/`process.stdout` writes from loaded project contracts to stderr so CLI stdout emits single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and existing file permissions while refusing symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
 
 ## Why a UI State Oracle? (Measured Benchmark)
 
@@ -284,7 +285,7 @@ Please use issues for feedback. Maintainers implement fixes and features. We do 
 
 | Command | What it does |
 | --- | --- |
-| `init` | Scaffold a contract, with optional `--ci`, `--mcp` (writes `.mcp.json`), `--ai` rules, and `--harness [claude\|cursor\|codex\|all]` (`--url <loopback-url>`) lifecycle hooks. |
+| `init` | Scaffold a contract with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. `--harness [claude\|cursor\|codex\|all]` installs hooks. Add `--contract` to scaffold a contract or use `--url <loopback-url>` or `--no-url` to control live checks. |
 | `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
 | `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
 | `verify` | Probe live UI states across one URL, `--routes`, or automatic same-origin `--crawl` (`--max-routes N`), with optional `--cmd "npm run dev"` server lifecycle management, `--screenshots-dir <dir>` visual failure PNG capture, `--report-html <path>` embedded visual evidence, `--browser chromium\|firefox\|webkit`, and `--allow-redirects`. Fails on HTTP 4xx/5xx main documents. |

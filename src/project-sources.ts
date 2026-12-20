@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalPath, collectSources, isSourceDirectory, isWithin } from "./source-walker.ts";
 
@@ -7,6 +7,13 @@ interface ProjectSources {
   themeCssPath?: string;
   contractPath?: string;
   tokensJsonPath?: string;
+}
+
+export function findContainedContract(cwd: string): string | undefined {
+  const root = canonicalPath(cwd);
+  return ["ts", "mts", "js", "mjs", "json"]
+    .map(ext => resolve(cwd, "kiku.contract." + ext))
+    .find(file => isWithin(root, canonicalPath(file)) && statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
 export function resolveProjectSources({ cwd, target = ".", explicit = {}, containWithinCwd = false }: {
@@ -31,7 +38,9 @@ export function resolveProjectSources({ cwd, target = ".", explicit = {}, contai
   }
 
   const designMdPath = locate("designMdPath", "DESIGN.md");
-  const contractPath = locate("contractPath", "kiku.contract.ts", "kiku.contract.json");
+  const contractPath = containWithinCwd && explicit.contractPath === undefined
+    ? findContainedContract(cwd)
+    : locate("contractPath", "kiku.contract.ts", "kiku.contract.json");
   const tokensJsonPath = locate("tokensJsonPath", "tokens.json");
   let themeCssPath = locate("themeCssPath", "theme.css");
   if (!themeCssPath) {

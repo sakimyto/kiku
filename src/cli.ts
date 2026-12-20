@@ -6,6 +6,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -15,7 +16,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateAiRules, writeAiRulesFiles, type AiRulesTarget } from "./ai-rules.ts";
+import { generateAiRules, writeAiRulesFiles, type AiRulesTarget, type InitContractMode } from "./ai-rules.ts";
 import { analyzeProject, formatAnalyzePretty } from "./analyze.ts";
 import { applyStaticFixes } from "./autofix.ts";
 import { generateStandaloneBundle } from "./bundle.ts";
@@ -68,8 +69,8 @@ import {
   type OutputFormat,
 } from "./formatters.ts";
 import { generatePlaygroundHtml } from "./playground.ts";
-import { type KikuPresetName, scaffoldProject } from "./presets.ts";
-import { resolveProjectSources } from "./project-sources.ts";
+import { generateGithubCiWorkflow, type KikuPresetName, scaffoldProject } from "./presets.ts";
+import { findContainedContract, resolveProjectSources } from "./project-sources.ts";
 import { detectStack } from "./project-stack.ts";
 import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
@@ -662,6 +663,8 @@ const commands: Readonly<Record<string, CommandFlags>> = {
     force: bool,
     ai: [...aiTargets, "all"],
     harness: [...HARNESS_CLIENTS, "all"],
+    contract: bool,
+    "no-url": bool,
     url: value,
   },
   add: { format: ["html", "react", "vue"], out: value, "no-assets": bool, list: bool, "dry-run": bool, force: bool, layer: ["zero-js", "js-extension"], category: value },
@@ -771,7 +774,11 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     if (seen.has("--max-loops")) parsePositiveIntFlag(args, "--max-loops", "");
     if (seen.has("--budget")) parsePositiveIntFlag(args, "--budget", " in milliseconds");
   }
+  if (cmd === "init" && hasFlag(args, "--no-url") && !seen.has("--harness")) {
+    throw new Error("init --no-url requires --harness");
+  }
   if (cmd === "init" && seen.has("--url")) {
+    if (hasFlag(args, "--no-url")) throw new Error("--url and --no-url cannot be used together");
     if (!seen.has("--harness")) throw new Error("init --url requires --harness");
     validateLoopbackHarnessUrl(getFlag(args, "--url")!);
   }
@@ -852,7 +859,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku - Zero-test live UI state oracle & design-contract checker",
         "",
         "Commands:",
-        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--url <loopback-url>]  Scaffold a project contract and optional agent harness",
+        "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--contract] [--url <loopback-url> | --no-url]  Scaffold a contract or install hooks (--harness skips contract creation by default)",
         "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
@@ -957,8 +964,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const harnessTarget = valueFlagMatches(rest, "--harness").length
         ? (!harnessValue || harnessValue.startsWith("-") ? "all" : (harnessValue as HarnessTarget))
         : undefined;
-      const harnessUrlRaw = getFlag(rest, "--url");
-      const harnessUrl = harnessUrlRaw ? validateLoopbackHarnessUrl(harnessUrlRaw) : undefined;
+      const detectedStack = detectStack(dir);
+      const explicitUrl = getFlag(rest, "--url");
+      const disableUrl = hasFlag(rest, "--no-url");
       const includeMcp = hasFlag(rest, "--mcp") || Boolean(harnessTarget);
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
@@ -975,15 +983,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       };
       const aiTarget = explicitAiTarget ?? (harnessTarget ? harnessAiMap[harnessTarget] : undefined);
 
+      const harnessOptions = {
+        url: disableUrl ? undefined : explicitUrl ?? detectedStack?.confidentDevUrl ?? undefined,
+        preserveExistingUrl: !disableUrl && explicitUrl === undefined,
+        force,
+      };
       // Preflight harness config validation before writing any contract/MCP/AI files.
-      if (harnessTarget) {
-        planHarnessFiles(dir, harnessTarget, {
-          url: harnessUrl,
-          force,
-        });
-      }
+      if (harnessTarget) planHarnessFiles(dir, harnessTarget, harnessOptions);
 
-      const scaffolded = scaffoldProject(dir, {
+      const explicitContractRequested = hasFlag(rest, "--contract") || Boolean(preset) || Boolean(brand);
+      const discovered = harnessTarget && !explicitContractRequested
+        ? { contractPath: findContainedContract(dir), containmentRoot: dir }
+        : undefined;
+      const scaffolded = discovered ? undefined : scaffoldProject(dir, {
         preset,
         brand,
         highContrast,
@@ -991,9 +1003,32 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ci: includeCi,
         force,
       });
+      const contractPath = scaffolded?.contractPath ?? discovered?.contractPath ?? null;
+      const mode: InitContractMode = contractPath ? "contract" : "oracle-only";
+      const createdFiles = [...(scaffolded?.createdFiles ?? [])];
+      const skippedFiles = [...(scaffolded?.skippedFiles ?? [])];
 
-      const createdFiles = [...scaffolded.createdFiles];
-      const skippedFiles = [...scaffolded.skippedFiles];
+      function writeInitFile(file: string, content: string, overwrite = false) {
+        for (let cur = file; ; cur = dirname(cur)) {
+          const stat = lstatSync(cur, { throwIfNoEntry: false });
+          if (stat && (stat.isSymbolicLink() || (cur === file && stat.nlink > 1))) {
+            skippedFiles.push(file);
+            return;
+          }
+          if (cur === dir || dirname(cur) === cur) break;
+        }
+        mkdirSync(dirname(file), { recursive: true });
+        try {
+          writeFileSync(file, content, { flag: overwrite ? "w" : "wx" });
+          createdFiles.push(file);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+          skippedFiles.push(file);
+        }
+      }
+      if (discovered && includeCi) {
+        writeInitFile(join(dir, ".github", "workflows", "kiku.yml"), generateGithubCiWorkflow(), force);
+      }
 
       const mcpConfig = {
         mcpServers: {
@@ -1001,45 +1036,40 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         },
       };
       if (includeMcp) {
-        const file = join(dir, ".mcp.json");
-        try {
-          writeFileSync(file, JSON.stringify(mcpConfig, null, 2) + "\n", { flag: "wx" });
-          createdFiles.push(file);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-          skippedFiles.push(file);
-        }
+        writeInitFile(join(dir, ".mcp.json"), JSON.stringify(mcpConfig, null, 2) + "\n");
       }
 
       if (aiTarget) {
-        const loadedContract = await parseContractBoundary({
+        const sources = discovered ?? {
           designMdPath: existsSync(join(dir, "DESIGN.md")) ? join(dir, "DESIGN.md") : undefined,
           themeCssPath: existsSync(join(dir, "theme.css")) ? join(dir, "theme.css") : undefined,
-          contractPath: scaffolded.contractPath,
-        });
-        const aiRes = writeAiRulesFiles(dir, loadedContract, aiTarget, { force });
+          contractPath: scaffolded?.contractPath,
+        };
+        const loadedContract = await parseContractBoundary(mode === "oracle-only" ? {} : sources);
+        const aiRes = writeAiRulesFiles(dir, loadedContract, aiTarget, { force, mode });
         createdFiles.push(...aiRes.createdFiles);
         skippedFiles.push(...aiRes.skippedFiles);
       }
 
       const harnessRes = harnessTarget
-        ? writeHarnessFiles(dir, harnessTarget, {
-            url: harnessUrl,
-            force,
-          })
+        ? writeHarnessFiles(dir, harnessTarget, harnessOptions)
         : undefined;
+      const harnessUrl = harnessRes?.url;
       if (harnessRes) {
         createdFiles.push(...harnessRes.createdFiles);
         skippedFiles.push(...harnessRes.skippedFiles);
       }
 
-      const detectedStack = detectStack(dir);
-      const nextSteps = [
+      const nextSteps = mode === "contract" ? [
         "kiku add buttons modal (" + (detectedStack ? "detected format: " + detectedStack.format : "default format: react") + ")",
         "kiku check src --format pretty",
-        "npx playwright-core install chromium",
-        "kiku verify " + (detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl",
-      ];
+      ] : [];
+      nextSteps.push("npx playwright-core install chromium");
+      if (harnessTarget && !disableUrl && !harnessUrl && !detectedStack?.confidentDevUrl) {
+        nextSteps.push("Set the live stop URL with kiku init --harness " + harnessTarget + " --url http://localhost:<port>");
+      } else {
+        nextSteps.push("kiku verify " + (harnessUrl ?? detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl");
+      }
       if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
       if (harnessRes) {
         if (harnessRes.installedClients.length > 0) {
@@ -1060,14 +1090,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         JSON.stringify(
           {
             status: "initialized",
-            contractPath: scaffolded.contractPath,
+            contractPath,
             createdFiles,
             skippedFiles,
             ...(harnessRes ? { updatedFiles: harnessRes.updatedFiles } : {}),
             ...(preset ? { preset } : {}),
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
-            ...(harnessTarget ? { harness: harnessTarget } : {}),
+            ...(harnessTarget ? { harness: harnessTarget, mode } : {}),
             ...(harnessUrl ? { harnessUrl } : {}),
             ...(includeMcp ? { mcpConfig } : {}),
             ...(includeMcp && process.platform === "win32" ? {

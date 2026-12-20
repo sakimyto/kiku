@@ -128,6 +128,7 @@ describe("CLI onboarding", () => {
     expect(stack({ packageManager: "unknown@1" })?.packageManager).toBe("pnpm");
     expect(stack({ dependencies: { vite: "*" }, devDependencies: { vue: "*" }, peerDependencies: { next: "*" } })).toEqual({
       framework: "next", format: "react", packageJson: manifest, packageManager: "pnpm", devUrl: "http://localhost:3000",
+      confidentDevUrl: "http://localhost:3000",
     });
     const child = join(dir, "nested");
     mkdirSync(child);

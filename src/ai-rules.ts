@@ -5,16 +5,34 @@ import type { CompiledContract } from "./types.ts";
 
 export type AiRulesTarget = "agents" | "claude" | "cursor" | "copilot";
 
-/** Generate ready-to-drop AI coding rules markdown (or Cursor `.mdc`) from a compiled contract. */
-export function generateAiRules(contract: CompiledContract, target: AiRulesTarget): string {
+export type InitContractMode = "contract" | "oracle-only";
+
+export function generateAiRules(
+  contract: CompiledContract,
+  target: AiRulesTarget,
+  options: { readonly mode?: InitContractMode } = {}
+): string {
+  const oracleOnly = options.mode === "oracle-only";
+  const title = oracleOnly ? "Kiku UI Verification Rules" : "Kiku UI Contract Rules";
   const headerByTarget: Readonly<Record<AiRulesTarget, string>> = {
-    agents: "# AGENTS.md — Kiku UI Contract Rules",
-    claude: "# CLAUDE.md — Kiku UI Contract Rules",
-    cursor: "# Kiku UI Contract Rules",
-    copilot: "# GitHub Copilot Instructions — Kiku UI Contract Rules",
+    agents: `# AGENTS.md — ${title}`,
+    claude: `# CLAUDE.md — ${title}`,
+    cursor: `# ${title}`,
+    copilot: `# GitHub Copilot Instructions — ${title}`,
   };
 
-  const body = [
+  const body = oracleOnly ? [
+    headerByTarget[target],
+    "",
+    "Keep Tab and Shift+Tab inside modals. Escape closes the modal and returns focus to the opener.",
+    "Keep focus visible and unobscured, prevent overlay clipping, and meet WCAG AA contrast.",
+    "Never bypass checks with `data-kiku-ignore` or `unsafe-*`.",
+    "",
+    'Verify in a real browser with `kiku_verify` (MCP, `format: "changes"`). Repeat with only `{ recheck }`.',
+    "Or run `kiku verify <url> --block-mutations always --crawl` on a local build.",
+    "Treat `partial: true` (exit 3) as incomplete. Rerun before claiming a fix.",
+    "",
+  ].join("\n") : [
     headerByTarget[target],
     "",
     "Follow this project's compiled `kiku` UI contract. Do not guess styling tokens or z-index layers.",
@@ -44,7 +62,7 @@ export function generateAiRules(contract: CompiledContract, target: AiRulesTarge
   if (target === "cursor") {
     return [
       "---",
-      "description: Kiku UI design contract rules and WCAG/layout invariants",
+      oracleOnly ? "description: Kiku UI verification rules" : "description: Kiku UI design contract rules and WCAG/layout invariants",
       "globs:",
       '  - "**/*.tsx"',
       '  - "**/*.jsx"',
@@ -72,7 +90,7 @@ export function writeAiRulesFiles(
   dir: string,
   contract: CompiledContract,
   target: AiRulesTarget | "all" | "default",
-  options: { readonly force?: boolean } = {}
+  options: { readonly force?: boolean; readonly mode?: InitContractMode } = {}
 ): WriteAiRulesResult {
   const absDir = resolve(dir);
   const createdFiles: string[] = [];
@@ -104,7 +122,7 @@ export function writeAiRulesFiles(
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, generateAiRules(contract, kind), { flag: options.force ? "w" : "wx" });
+    writeFileSync(outPath, generateAiRules(contract, kind, options), { flag: options.force ? "w" : "wx" });
     createdFiles.push(outPath);
   }
 

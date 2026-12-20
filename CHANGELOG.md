@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+- `kiku init --harness` now verifies UI states without creating a design contract by default. Use `--contract` to scaffold one.
+- Detect local ports from `scripts.dev` and preserve each existing stop hook’s `--url` on reruns. Use `--no-url` to disable live checks.
+- Show interaction steps in hook feedback and keep the full `Recheck:` command when the error list is long.
 
 ## [0.1.16] - 2026-12-19
 
