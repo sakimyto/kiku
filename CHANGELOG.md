@@ -3,8 +3,9 @@
 ## [Unreleased]
 
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
-- Block top-level navigation and `window.close()` while trying unmarked buttons. A logout button can no longer end a crawl session by navigating to the logout URL.
-- Preserve session cookies that the server rotates during dialog checks. Restore script-set theme cookies before checking the next viewport.
+- Skip unmarked sign-out and account deletion buttons. Block delayed navigation, popups, tab closure and common logout requests during dialog discovery, including while another viewport runs.
+- Restore script-set theme and locale cookies even when the server echoes them. Keep server-rotated sessions across redirects and loopback checks.
+- Avoid reporting `FOCUS_TRAP_ESCAPE` when Tab stays in browser chrome for a native modal with no focusable controls.
 - Keep the original route and HTTP status for `--crawl`. Reopen the page if a form or an earlier navigation blocks a dialog trigger.
 - Finish form and tooltip checks across parallel viewports before trying unmarked buttons. Restore browser storage so theme switches do not affect later viewports.
 - Reserve time for later viewports before trying optional checks. Ignore fetch cancellations caused by a probe reload.

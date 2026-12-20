@@ -4867,12 +4867,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     });
     if (unreferenced) {
+      const sessionAction = /\\b(?:log\\s*[-_]?\\s*out|sign\\s*[-_]?\\s*out|unsubscribe|delete\\s*[-_]?\\s*account)\\b|ログアウト|サインアウト|退会/i;
       let candidates = 0;
       for (const el of queryScope("button")) {
         if (seen.has(el) || el.matches(modalTriggers) ||
             el.matches(':disabled, [command], [commandfor], [formaction], [type="reset" i], [role]:not([role="button"])') ||
             (el.form && el.type !== "button") ||
             hasComposedAncestor(el, 'dialog, [inert], [data-destructive], [aria-disabled="true"]')) continue;
+        const labelledBy = (el.getAttribute("aria-labelledby") || "").split(/\\s+/)
+          .map(id => id && triggerTarget(el, id)?.textContent).join(" ");
+        if ([labelledBy, el.getAttribute("aria-label"), el.textContent, el.title, el.id, el.name]
+            .some(label => label && sessionAction.test(label))) continue;
         tryAdd(el, "native-unannotated", "dialog", true);
         if (seen.has(el) && ++candidates === 4) break;
       }
