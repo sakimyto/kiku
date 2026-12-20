@@ -1015,7 +1015,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             skippedFiles.push(file);
             return;
           }
-          if (cur === dir) break;
+          if (cur === dir || dirname(cur) === cur) break;
         }
         mkdirSync(dirname(file), { recursive: true });
         try {
@@ -1065,7 +1065,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku check src --format pretty",
       ] : [];
       nextSteps.push("npx playwright-core install chromium");
-      if (harnessTarget && !disableUrl && !harnessUrl) {
+      if (harnessTarget && !disableUrl && !harnessUrl && !detectedStack?.confidentDevUrl) {
         nextSteps.push("Set the live stop URL with kiku init --harness " + harnessTarget + " --url http://localhost:<port>");
       } else {
         nextSteps.push("kiku verify " + (harnessUrl ?? detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl");

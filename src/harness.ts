@@ -193,7 +193,7 @@ export function isKikuHookCommand(command: unknown, client: HarnessClient, event
   return parseKikuHookCommand(command, client, event) !== null;
 }
 
-function existingStopUrl(config: Record<string, unknown>, client: HarnessClient): string | undefined {
+function existingStopHook(config: Record<string, unknown>, client: HarnessClient): { url?: string } | undefined {
   const hooks = ownProp(config, "hooks");
   if (!isPlainObject(hooks)) return;
   const rules = ownProp(hooks, client === "cursor" ? "stop" : "Stop");
@@ -204,8 +204,8 @@ function existingStopUrl(config: Record<string, unknown>, client: HarnessClient)
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       if (!isPlainObject(entry)) continue;
-      const url = parseKikuHookCommand(ownProp(entry, "command"), client, "stop")?.url;
-      if (url) return url;
+      const parsed = parseKikuHookCommand(ownProp(entry, "command"), client, "stop");
+      if (parsed) return parsed;
     }
   }
 }
@@ -518,7 +518,8 @@ function buildHarnessPlan(
         if (!isPlainObject(parsed)) {
           throw new Error("root must be a JSON object");
         }
-        if (options.preserveExistingUrl) url = existingStopUrl(parsed, client) ?? normalizedUrl;
+        const existing = options.preserveExistingUrl ? existingStopHook(parsed, client) : undefined;
+        if (existing) url = existing.url;
         merged = mergeHarnessConfig(client, relPath, parsed, {
           url,
           strictPolicy: options.strictPolicy,

@@ -433,6 +433,10 @@ describe("kiku init --harness & kiku hook", () => {
       expect(result.harnessUrl).toBeUndefined();
       expect(result.nextSteps.join(" ")).toContain("--url http://localhost:<port>");
       expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
+      const rerun = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd: dir });
+      expect(rerun.status).toBe(0);
+      expect(JSON.parse(rerun.stdout).harnessUrl).toBeUndefined();
+      expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
     });
   });
 
@@ -635,6 +639,10 @@ describe("kiku init --harness & kiku hook", () => {
       expect(result.harnessUrl).toBeUndefined();
       expect(result.nextSteps[0]).toContain("kiku add buttons modal");
       expect(existsSync(join(dir, "kiku.contract.ts"))).toBe(true);
+      expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
+      const rerun = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd: dir });
+      expect(rerun.status).toBe(0);
+      expect(JSON.parse(rerun.stdout).harnessUrl).toBeUndefined();
       expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
       writeFileSync(join(dir, "App.tsx"), 'export const App = () => <div className="z-50" />;');
       const proc = runCliProc(CLI_TS, ["hook", "claude", "post-edit"], {
