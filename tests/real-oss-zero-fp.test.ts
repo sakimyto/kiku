@@ -10,14 +10,16 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
       `${browser} ${name}`, run, 30000);
 
-  async function verify(body: string, targetSelector?: string) {
+  async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
         :focus{outline:3px solid blue} [hidden]{display:none!important}</style>
       <body><main>${body}</main></body></html>`;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
-      new Response(html, { headers: { "content-type": "text/html" } }) });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      await beforeResponse?.(new URL(req.url).pathname);
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    } });
     try {
       const result = await engine.verify({ browser, url: server.url.origin, viewports: ["375x812"],
         timeoutBudgetMs: 8000, ...(targetSelector ? { targetSelector } : {}) });
@@ -39,6 +41,13 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     ["menu child", '<div id="panel">Details<div role="menu">Actions</div></div>', "", true],
     ["hidden menu", '<div id="panel">Details<div hidden role="menu">Actions</div></div>', "", false],
     ["shadow menu", '<div id="panel">Details<div id="host"></div></div><script>host.attachShadow({mode:"open"}).innerHTML="<div role=menu>Actions</div>"</script>', "", true],
+    ["badge", '<div id="panel">Details<ul><li style="position:relative">Inbox<span style="position:absolute;right:0;top:0">3</span></li></ul></div>', "", false],
+    ["icon", '<div id="panel">Details<div style="position:relative">Item<svg width="12" height="12" style="position:absolute;right:0;top:0"></svg></div></div>', "", false],
+    ["grid", '<div id="panel">Details<div role="grid">Data</div></div>', "", false],
+    ["modal child", '<div id="panel">Details<div role="dialog" aria-modal="true">Dialog</div></div>', "", true],
+    ["fixed child", '<div id="panel">Details<div style="position:fixed">Popup</div></div>', "", true],
+    ["absolute dropdown", '<div id="panel">Details<div style="position:absolute;top:40px;left:0">Dropdown</div></div>', "", true],
+    ["overflowing dropdown", '<div id="panel">Details<div style="position:relative">Item<div style="position:absolute;top:40px">Dropdown</div></div></div>', "", true],
     ["hint", '<div id="panel">Details</div>', 'aria-haspopup="true"', true],
     ["removed hint", '<div id="panel">Details</div>', 'aria-haspopup="true"', true],
   ] as const) {
@@ -338,5 +347,185 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }</script>`);
     expect(violations.filter(v => v.code === "ELEMENT_OVERLAP").map(v => v.target.selector).sort())
       .toEqual(["#absolute", "#collapsed", "#deep", "#negative", "#negative4"]);
+  });
+
+  check("inert candidates do not reload a slow document", async () => {
+    let loads = 0;
+    const result = await verify("<dialog></dialog><button>B1</button><button>B2</button><button>B3</button><button>B4</button>",
+      undefined, async path => {
+        if (path === "/") { loads++; await Bun.sleep(300); }
+      });
+    expect(result.summary.statesExplored).toBe(5);
+    expect(loads).toBe(1);
+  });
+
+  check("a closed candidate dialog needs no reload", async () => {
+    let loads = 0;
+    const { violations } = await verify(`<button id="launch">Open</button><dialog id="d"><button onclick="d.close()">Close</button></dialog>
+      <button>Other</button><script>launch.onclick=()=>d.showModal()</script>`,
+      undefined, async path => { if (path === "/") loads++; });
+    expect(violations).toEqual([]);
+    expect(loads).toBe(1);
+  });
+
+  check("candidate mutations wait for tab hydration", async () => {
+    const { violations, summary } = await verify(`<div role="tablist">
+      <button role="tab" aria-selected="true">First</button><button role="tab">Second</button></div>
+      <dialog></dialog><button onclick="this.remove()">Dismiss</button><button>Other</button>
+      <script>fetch('/hydrate').then(() => {
+        const tabs = [...document.querySelectorAll('[role=tab]')];
+        for (const tab of tabs) tab.onkeydown=e=>{
+          if(e.key.startsWith("Arrow")) tabs[1-tabs.indexOf(tab)].focus();
+        }
+      })</script>`, undefined, async path => { if (path === "/hydrate") await Bun.sleep(1200); });
+    expect(summary.widgetsDiscovered).toBeGreaterThanOrEqual(4);
+    expect(violations.map(v => v.code)).not.toContain("KEYBOARD_NAV_BROKEN");
+  });
+
+  check("the last speculative overlay cannot cover form validation", async () => {
+    const { violations } = await verify(`<dialog></dialog><button onclick="cov.hidden=false">Menu</button>
+      <div id="cov" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
+      <form novalidate onsubmit="er.hidden=false;return false">
+      <input required aria-label="Name"><button type="submit">Save</button>
+      <p id="er" role="alert" hidden style="color:#eee">Name required</p></form>`);
+    expect(violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#er");
+  });
+
+  check("wrapped candidates survive removal of an earlier sibling on navigation", async () => {
+    const { violations } = await verify(`<div><button>Banner</button></div>
+      <div><button onclick="sessionStorage.dismissed=1;location.href='/next'">Go</button></div>
+      <div><button onclick="two.show()">Two</button></div><div><button onclick="three.show()">Three</button></div>
+      <dialog id="two" style="color:#ccc">Two</dialog><dialog id="three" style="color:#ccc">Three</dialog>
+      <script>if(sessionStorage.dismissed)document.querySelector("div").remove()</script>`);
+    expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort()).toEqual(["#three", "#two"]);
+  });
+
+  check("only partially visible text is clipped", async () => {
+    const { violations } = await verify(`<style>a{display:block;width:120px;height:48px;overflow:hidden;
+      text-indent:-9999px;background:#036;white-space:nowrap}</style>
+      <a href="/">Acme home</a><a href="/"><span>Acme home</span></a>
+      <a href="/" style="text-indent:100%">Acme home</a>
+      <a id="partial" style="text-indent:-12px">Acme home</a>
+      <a id="bold" style="text-indent:0"><b>Too wide to fit here</b></a>
+      <a id="lines" style="text-indent:0;white-space:normal"><span>One line</span><br><span>Two lines</span><br><span>Three lines</span></a>`);
+    expect(violations.filter(v => v.code === "TEXT_OVERFLOW_CLIP").map(v => v.target.selector).sort())
+      .toEqual(["#bold", "#lines", "#partial"]);
+  });
+
+  check("disabled controls exempt captions only", async () => {
+    const { violations } = await verify(`<style>span,a{color:#eee}</style>
+      <input type="hidden" disabled><span id="total">Total price 300</span>
+      <input disabled aria-label="a"><span id="upgrade">Upgrade to edit this</span>
+      <input disabled aria-label="a"><span id="edit" role="button" tabindex="0">Enable editing</span>
+      <label><input type="checkbox" disabled> Agree to <a href="/t" id="terms">terms</a></label>
+      <label><input type="checkbox" disabled><span class="checkable">Toggle</span></label>`);
+    expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort())
+      .toEqual(["#edit", "#terms", "#total", "#upgrade"]);
+  });
+
+  check("show() cleanup leaves the next popup reachable", async () => {
+    const { violations } = await verify(`<button data-modal-target="d" onclick="d.show()">Open</button>
+      <dialog id="d" style="position:fixed;inset:0;width:100%;height:100%;margin:0;z-index:5">Contents</dialog>
+      <button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Pop</button>
+      <div id="p" hidden>Options</div>`);
+    expect(violations.filter(v => v.code === "ESCAPE_NOT_CLOSED").map(v => v.target.selector)).toEqual(["#p"]);
+    expect(violations.map(v => v.code)).not.toContain("OVERLAY_OCCLUDED");
+  });
+
+  for (const scenario of ["role", "native", "aria"]) {
+    for (const acceptBaseline of [false, true]) {
+      check(`recheck ${scenario} dialog after repair with acceptBaseline=${acceptBaseline}`, async () => {
+        let fixed = false;
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
+          const native = scenario === "native";
+          const aria = scenario === "aria";
+          const markup = `<style>a,button{display:inline-block;min-height:48px;min-width:80px}</style>
+            <button id="open" ${aria ? 'aria-haspopup="dialog" aria-controls="d"' : ""}
+            ${!aria || fixed ? 'data-modal-target="d"' : ""}
+            onclick="${native ? fixed ? "d.show()" : "d.showModal()" : "d.hidden=false;inside.focus()"}">Open</button>
+            <a href="#">Outside</a>
+            ${native ? '<dialog id="d" oncancel="event.preventDefault()">' :
+              `<div id="d" role="dialog" hidden ${fixed || aria ? "" : 'aria-modal="true"'}>`}
+            <button id="inside">Inside</button>${native ? "</dialog>" : "</div>"}
+            <script>document.onkeydown=e=>{
+              if(e.key==='Escape' && ${fixed && !native}){d.hidden=true;document.querySelector('#open').focus()}
+              if(e.key==='Tab' && ${fixed && aria})e.preventDefault()
+            }</script>`;
+          return new Response(markup, { headers: { "content-type": "text/html" } });
+        }});
+        try {
+          const opts = { browser, url: server.url.origin, viewports: ["375x812"], timeoutBudgetMs: 8000 };
+          const baseline = await engine.verify(opts);
+          expect(baseline.partial).toBe(false);
+          const issue = baseline.violations.find(v => v.code === (scenario === "native" ? "ESCAPE_NOT_CLOSED" : "FOCUS_TRAP_ESCAPE"));
+          expect(issue).toBeDefined();
+          fixed = true;
+          const result = await engine.verify({ ...opts, acceptBaseline });
+          expect(result.partialReasons).toBeUndefined();
+          expect(result.partial).toBe(false);
+          expect(result.violations).toEqual([]);
+          expect(result.delta?.fixed).toContain(issue!.id);
+          expect((await engine.verify(opts)).delta?.fixed).toEqual([]);
+        } finally {
+          server.stop(true);
+        }
+      });
+    }
+  }
+
+  for (const [hint, code] of [
+    ['aria-haspopup="dialog" data-toggle="modal" data-target="#m"', "FOCUS_TRAP_ESCAPE"],
+    ['aria-expanded="false" data-modal-toggle="m"', "ESCAPE_NOT_CLOSED"],
+  ] as const) {
+    check(`ARIA keeps ${code} with modal attributes`, async () => {
+      const { violations } = await verify(`<button aria-controls="m" ${hint}
+        onclick="m.hidden=false;inside.focus();this.setAttribute('aria-expanded','true')">Open</button>
+        <a href="#">Outside</a><div hidden id="m" style="position:absolute"><button id="inside">Inside</button></div>`);
+      expect(violations.map(v => v.code)).toContain(code);
+    });
+  }
+
+  check("destructive library triggers need an explicit dialog declaration", async () => {
+    const { summary } = await verify(`<button data-scope="dialog" data-part="trigger" data-destructive>Delete</button>
+      <div data-role="dialog"><button data-slot="trigger" data-destructive>Erase</button></div>`);
+    expect(summary.widgetsDiscovered).toBe(0);
+  });
+
+  for (const [tag, attrs, focusable] of [
+    ["a", "", false], ["span", "", false], ["a", 'href="#"', true], ["button", "", true],
+  ] as const) {
+    check(`focus return requires a focusable opener ${tag} ${attrs}`, async () => {
+      const { violations } = await verify(`<${tag} ${attrs} data-custom-open="m"
+        onclick="m.hidden=false;inside.focus();return false">Open</${tag}>
+        <div id="m" role="dialog" aria-modal="true" hidden><button id="inside">Inside</button></div>
+        <a href="#" id="away">Outside</a>
+        <script>document.onkeydown=e=>{
+          if(e.key==='Tab') e.preventDefault();
+          if(e.key==='Escape'){m.hidden=true;away.focus()}
+        }</script>`);
+      expect(violations.some(v => v.code === "FOCUS_NOT_RESTORED")).toBe(focusable);
+    });
+  }
+
+  check("anchor offsets allow heading leading but preserve real text collisions", async () => {
+    const { violations } = await verify(`<style>section{position:relative;margin-bottom:30px}
+      h2,h3,p{margin:0}h2{font-size:24px;margin-top:-60px;padding-top:80px}h3{font-size:19px}</style>
+      <h2 id="stack">Stack</h2><h3 id="heading">Buttons stack</h3>
+      ${["top","bottom","short","transform","absolute"].map(id =>
+        `<section><p>First</p><p id="${id}">Second</p></section>`).join("")}
+      <script>
+      const r=document.createRange();
+      for(const el of document.querySelectorAll('h2,h3,p')){
+        r.selectNodeContents(el);
+        el.style.lineHeight=(r.getBoundingClientRect().height-(el.tagName==='P'?1:4))+'px';
+      }
+      document.getElementById("top").style.marginTop="-3px";
+      document.getElementById("bottom").previousSibling.style.marginBottom="-3px";
+      short.style.lineHeight=short.previousSibling.style.lineHeight='5px';
+      transform.style.transform='translateY(-6px)';
+      absolute.style.cssText='position:absolute;top:3px';
+      </script>`);
+    expect(violations.filter(v => v.code === "ELEMENT_OVERLAP").map(v => v.target.selector).sort())
+      .toEqual(["#absolute", "#bottom", "#short", "#top", "#transform"]);
   });
 }
