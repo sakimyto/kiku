@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -36,6 +36,7 @@ import {
   validateLoopbackHarnessUrl,
   writeHarnessFiles,
 } from "../src/harness.ts";
+import { detectStack } from "../src/project-stack.ts";
 import { runStaticCheck } from "../src/static-check.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -406,6 +407,176 @@ describe("kiku init --harness & kiku hook", () => {
       }
     });
   });
+
+  test("dev URL honors numeric port overrides and declines ambiguous scripts", async () => {
+    await withTempWorkspace((dir) => {
+      const stack = (scripts: Record<string, string>) => {
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { vite: "*" }, scripts }));
+        return detectStack(dir);
+      };
+      for (const dev of ["vite -p 4173", "vite -p=4173", "vite --port 4173", "vite --port=4173",
+        "PORT=4173 vite", "PORT=4173 vite --port 4173"]) {
+        expect(stack({ dev, start: "vite --port 8888" })).toMatchObject({
+          devUrl: "http://localhost:4173", confidentDevUrl: "http://localhost:4173",
+        });
+      }
+      expect(stack({ start: "vite --port 65535" })?.confidentDevUrl).toBe("http://localhost:65535");
+      expect(stack({ dev: "vite --host" })?.confidentDevUrl).toBe("http://localhost:5173");
+      for (const dev of ["vite -p 0", "vite --port=0", "vite --port 65536", "vite --port=123x", "vite -p",
+        "vite --https", "vite --experimental-https -p 4100", "vite --port $PORT", "PORT=$PORT vite",
+        "vite -p ${APP_PORT}", "PORT=3100 vite --port 4173"]) {
+        expect(stack({ dev })?.confidentDevUrl).toBeNull();
+      }
+      const init = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd: dir });
+      expect(init.status).toBe(0);
+      const result = JSON.parse(init.stdout);
+      expect(result.harnessUrl).toBeUndefined();
+      expect(result.nextSteps.join(" ")).toContain("--url http://localhost:<port>");
+      expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
+    });
+  });
+
+  test("init preserves each managed stop URL on rerun and respects explicit overrides", async () => {
+    await withTempWorkspace((dir) => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "*" }, scripts: { dev: "next dev -p 3100" } }));
+      const init = (...args: string[]) => {
+        const proc = runCliProc(CLI_TS, ["init", "--harness", ...args], { cwd: dir });
+        expect(proc.status).toBe(0);
+        return JSON.parse(proc.stdout);
+      };
+      const custom = "https://127.0.0.1:4443/app?a=1&b=2";
+      init("claude", "--url", custom);
+      expect(init("claude").harnessUrl).toBe(custom);
+      init("cursor", "--url", "http://localhost:9000");
+      expect(init("all").harnessUrl).toBe("http://localhost:3100");
+      const files = [".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json"];
+      const read = (file: string) => readFileSync(join(dir, file), "utf8");
+      expect(read(files[0]!)).toContain(custom);
+      expect(read(files[1]!)).toContain("http://localhost:9000");
+      expect(read(files[2]!)).toContain("http://localhost:3100");
+      init("all", "--url", custom);
+      const rerun = init("all");
+      expect(rerun.harnessUrl).toBe(custom);
+      expect(rerun.updatedFiles).toEqual([]);
+      for (const file of files) expect(read(file)).toContain(custom);
+      expect(init("all", "--no-url").harnessUrl).toBeUndefined();
+      for (const file of files) expect(read(file)).not.toContain("--url");
+    });
+  });
+
+  test("init rejects --no-url without --harness before writing", async () => {
+    await withTempWorkspace((dir) => {
+      const init = runCliProc(CLI_TS, ["init", "--no-url"], { cwd: dir });
+      expect(init.status).toBe(2);
+      expect(init.stderr).toContain("init --no-url requires --harness");
+      expect(existsSync(join(dir, "kiku.contract.ts"))).toBe(false);
+    });
+  });
+
+  for (const kind of ["ancestor", "symlink", "hardlink"]) {
+    test("init --harness --ci --force skips a linked workflow: " + kind, async () => {
+      await withTempWorkspace((dir) => {
+        const cwd = join(dir, "project");
+        const workflows = join(cwd, ".github/workflows");
+        const workflow = join(workflows, "kiku.yml");
+        const outside = join(dir, "kiku.yml");
+        mkdirSync(cwd);
+        writeFileSync(outside, "original");
+        if (kind === "ancestor") {
+          symlinkSync(dir, join(cwd, ".github"), "dir");
+        } else {
+          mkdirSync(workflows, { recursive: true });
+          if (kind === "hardlink") linkSync(outside, workflow);
+          else symlinkSync(outside, workflow, "file");
+        }
+        const init = runCliProc(CLI_TS, ["init", "--harness", "claude", "--ci", "--force"], { cwd });
+        expect(init.status).toBe(0);
+        expect(readFileSync(outside, "utf8")).toBe("original");
+        expect(existsSync(join(dir, "workflows"))).toBe(false);
+        expect(JSON.parse(init.stdout).skippedFiles).toContain(join(realpathSync(cwd), ".github/workflows/kiku.yml"));
+      });
+    });
+  }
+
+  test("init --harness ignores an outside symlinked contract", async () => {
+    await withTempWorkspace((dir) => {
+      const cwd = join(dir, "project");
+      mkdirSync(cwd);
+      const external = join(dir, "outside.ts");
+      writeFileSync(external, 'throw new Error("outside contract executed");');
+      symlinkSync(external, join(cwd, "kiku.contract.ts"), "file");
+      const init = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd });
+      expect(init.status).toBe(0);
+      expect(JSON.parse(init.stdout)).toMatchObject({ contractPath: null, mode: "oracle-only" });
+    });
+  });
+
+  test("init --harness avoids theme discovery with multiple Tailwind entries", async () => {
+    await withTempWorkspace((dir) => {
+      mkdirSync(join(dir, "src"));
+      for (const name of ["a.css", "b.css"]) writeFileSync(join(dir, "src", name), '@import "tailwindcss";');
+      const init = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd: dir });
+      expect(init.status).toBe(0);
+      expect(JSON.parse(init.stdout).contractPath).toBeNull();
+    });
+  });
+
+  test("init --harness recognizes contained JavaScript and module contracts", async () => {
+    await withTempWorkspace((dir) => {
+      for (const ext of ["mts", "js", "mjs"]) {
+        const file = join(dir, "kiku.contract." + ext);
+        writeFileSync(file, 'export default { layers: ["custom"] };');
+        const init = runCliProc(CLI_TS, ["init", "--harness", "claude", "--force"], { cwd: dir });
+        expect(init.status).toBe(0);
+        expect(JSON.parse(init.stdout)).toMatchObject({ contractPath: realpathSync(file), mode: "contract" });
+        expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toContain("layer-custom");
+        rmSync(file);
+      }
+    });
+  });
+
+  test("verbose live feedback reserves the full Recheck command and hidden count", () => {
+    const url = "http://localhost:3100";
+    const feedback = formatHookFeedback([], Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), code: "FOCUS_TRAP_ESCAPE" as const, severity: "error" as const,
+      invariantId: "focus-moves-inside-panel-on-open" as const, viewport: "375x812",
+      statePath: ["click(#account)", "press(Tab)".repeat(15)],
+      target: { selector: "#panel".repeat(20), role: "dialog", textPreview: null, sourceHint: null, classes: [] },
+      measured: {}, occurrences: 1, fixHint: { cause: "cause ".repeat(40), suggestedActions: ["action ".repeat(25)] },
+    })), { cwd: ROOT, url });
+    expect(feedback.length).toBeLessThanOrEqual(MAX_HOOK_FEEDBACK_CHARS);
+    expect(feedback).toEndWith('Recheck: kiku verify "http://localhost:3100" --block-mutations always --format compact');
+    const shown = feedback.match(/- \[live\]/g)?.length ?? 0;
+    expect(shown).toBeGreaterThan(0);
+    expect(feedback).toContain("...and " + (6 - shown) + " more error(s).");
+    expect(feedback).toMatch(/\[steps: .{1,60}\]/);
+  });
+
+  for (const [message, missing] of [
+    ["browserType.launch: Failed to launch /node_modules/playwright-core/browser", false],
+    ["Target page, context or browser has been closed", false],
+    ["Failed to launch Chromium", false],
+    ["browserType.launch: Executable doesn't exist", true],
+    ["Cannot find package 'playwright-core'", true],
+  ] as const) {
+    test("stop keeps static errors when the browser fails: " + message, async () => {
+      await withTempWorkspace(async (dir) => {
+        writeFileSync(join(dir, "App.tsx"), 'export const App = () => <div className="hidden block" />;');
+        const { KikuOracleEngine } = await import("../src/oracle.ts");
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+        const verify = spyOn(KikuOracleEngine.prototype, "verify").mockRejectedValue(new Error(message));
+        try {
+          const result = await evaluateAgentHook({ client: "claude", event: "stop", cwd: dir, payload: {}, url: server.url.origin });
+          expect(result.blocked).toBe(true);
+          expect(result.staticErrorCount).toBeGreaterThan(0);
+          expect(result.stderrNote).toContain(missing ? "npx playwright-core install chromium" : message);
+        } finally {
+          verify.mockRestore();
+          server.stop(true);
+        }
+      });
+    });
+  }
 
   test("init --harness keeps standard Tailwind and blocks conflicting utilities without a contract", async () => {
     await withTempWorkspace(async (dir) => {
