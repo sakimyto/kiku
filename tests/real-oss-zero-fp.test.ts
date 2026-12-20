@@ -554,17 +554,30 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   const desktop = "1280x800";
   const mobile = "375x812";
-  for (const crawl of [false, true]) {
-    check(`unmarked logout leaves ${crawl ? "authenticated crawl" : "default viewports"} signed in`, async () => {
+  const cover = '<div id="cov" hidden style="position:fixed;inset:0;z-index:10">Signing out</div>';
+  for (const [name, crawl, delay, buttons] of [
+    ...[false, true].map(crawl => [
+      `unmarked logout leaves ${crawl ? "authenticated crawl" : "default viewports"} signed in`, crawl, 0,
+      `<button type="button" onclick="location.href='/logout'">Log out</button>`,
+    ] as const),
+    ["delayed logout during document reload", true, 400,
+      `<button type="button" onclick="cov.hidden=false;setTimeout(()=>location.href='/logout',250)">Session</button>
+       ${cover}<button type="button">Next</button>`],
+    ["delayed logout while the next viewport runs", true, 800,
+      `<button type="button" onclick="cov.hidden=false">Help</button>${cover}
+       <button type="button" onclick="setTimeout(()=>location.href='/logout',600)">Timer</button>`],
+  ] as const) {
+    check(name, async () => {
       let logouts = 0;
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
         const path = new URL(req.url).pathname;
+        if (path === "/" && delay) await Bun.sleep(delay);
         if (path === "/logout") logouts++;
         const signedIn = !logouts && (!crawl || req.headers.get("cookie")?.includes("sid=test"));
         const body = path === "/a"
           ? (signedIn ? '<p id="real" style="color:#ccc">Faint</p>' : "Sign in")
           : crawl || signedIn ? `${crawl ? '<a href="/a">Page A</a>' : ""}
-            <button type="button" onclick="location.href='/logout'">Log out</button><dialog>Help</dialog>`
+            ${buttons}<dialog>Help</dialog>`
           : '<style>@media(max-width:640px){#loggedout{color:#ccc}}</style><p id="loggedout">Signed out</p>';
         const headers = new Headers({ "content-type": "text/html" });
         if (!crawl && !req.headers.has("cookie")) headers.set("set-cookie", "sid=test; Path=/");
@@ -577,6 +590,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
           httpOnly: true, secure: false, sameSite: "Lax",
         }] }));
         const cli = Bun.spawn(["bun", "src/cli.ts", "verify", server.url.href, "--browser", browser,
+          ...(delay ? ["--budget", "10000"] : []),
           ...(crawl ? ["--crawl", "--storage-state", state] : [])]);
         const report = JSON.parse(await new Response(cli.stdout).text());
         expect({ logouts, exit: await cli.exited }).toEqual({ logouts: 0, exit: crawl ? 1 : 0 });
@@ -595,6 +609,63 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }
     });
   }
+
+  const frame = "const f=document.body.appendChild(document.createElement('iframe'));f.contentWindow.";
+  for (const [label, action] of [
+    ["Account", "fetch('/logout').then(()=>location.href='/login')"],
+    ["Log out", "fetch('/logout').then(()=>location.href='/login')"],
+    ["Log out", "fetch('/custom-end-session')"],
+    ["Sign out", "fetch('/custom')"],
+    ["Account", "window.open('/logout')"],
+    ["Account", frame + "open('/logout')"],
+    ["Account", frame + "close()"],
+    ["Account", "new Image().src='/sign-out'"],
+    ["Account", "fetch('/api?action=logout')"],
+    ["Account", "const x=new XMLHttpRequest();x.open('GET','/logout');x.send()"],
+  ]) {
+    check(`session action ${label} ${action} preserves the next modal`, async () => {
+      const hits: string[] = [];
+      const { violations } = await verify(`<button type="button" onclick="${action}">${label}</button>
+        <button id="launch">Help</button><dialog id="d"><p id="faint" style="color:#ccc">Faint</p></dialog>
+        <script>launch.onclick=()=>d.showModal()</script>`, undefined, async path => {
+        if (["/logout", "/sign-out", "/custom-end-session", "/custom", "/login", "/api"].includes(path)) hits.push(path);
+      });
+      expect(hits).toEqual([]);
+      expect(violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#faint");
+    });
+  }
+
+  for (const native of [true, false]) {
+    check(`zero focusables in ${native ? "showModal()" : "a non-inert ARIA modal"}`, async () => {
+      const { summary, violations } = await verify(`<button onclick="${native ? "d.showModal()" : "d.hidden=false;d.focus()"}">Open</button>
+        <a href="#">Outside</a>${native ? '<dialog id="d"><p>Plain modal notice</p></dialog>' :
+          '<div id="d" role="dialog" aria-modal="true" hidden tabindex="-1"><p>Plain notice</p></div><dialog></dialog>'}`);
+      expect(summary.statesExplored).toBeGreaterThan(0);
+      expect(violations.some(v => v.code === "FOCUS_TRAP_ESCAPE")).toBe(!native);
+    });
+  }
+
+  check("echoed locale does not hide a mobile contrast failure", async () => {
+    let echoes = 0;
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const locale = req.headers.get("cookie")?.match(/NEXT_LOCALE=([^;]+)/)?.[1];
+      if (new URL(req.url).pathname === "/rsc") {
+        if (locale === "de") echoes++;
+        return new Response("ok", { headers: { "set-cookie": `NEXT_LOCALE=${locale}; Path=/` } });
+      }
+      return new Response(`<!doctype html><style>button{min-height:48px}@media(max-width:640px){#real{color:#ccc}}</style>
+        <button onclick="document.cookie='NEXT_LOCALE=de; path=/';fetch('/rsc')">German</button><dialog>Help</dialog>
+        ${locale === "de" ? "" : '<p id="real">Faint</p>'}`, { headers: { "content-type": "text/html" } });
+    } });
+    try {
+      const result = await engine.verify({ browser, url: server.url.href, timeoutBudgetMs: 8000 });
+      expect(result.partial).toBe(false);
+      expect(echoes).toBe(2);
+      expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#real");
+    } finally {
+      server.stop(true);
+    }
+  });
 
   for (const external of [false, true]) {
     check(`unmarked navigation preserves mobile budget for ${external ? "external SSO" : "another port"}`, async () => {
@@ -621,42 +692,51 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     });
   }
 
-  for (const via of ["refresh", "reload"]) {
-    for (const httpOnly of [true, false]) {
-      check(`server rotation via ${via} survives theme cleanup httpOnly=${httpOnly}`, async () => {
-        let generation = 0;
-        let rejected = 0;
-        let leakedTheme = false;
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
-          const path = new URL(req.url).pathname;
-          if (path === "/leak") leakedTheme = true;
-          if (path !== "/" && path !== "/refresh") return new Response(null, { status: 204 });
-          const sid = req.headers.get("cookie")?.match(/(?:^|; )sid=(\d+)/)?.[1];
-          const headers = new Headers({ "content-type": "text/html" });
-          if (sid !== String(generation) && (sid || generation)) {
-            rejected++;
-            return new Response('<p id="loggedout" style="color:#ccc">Signed out</p>', { headers });
-          }
-          if (path === "/refresh" || (via === "reload" && sid)) generation++;
-          headers.set("set-cookie", `sid=${generation}; Path=/${httpOnly ? "; HttpOnly" : ""}`);
-          if (path === "/refresh") return new Response("ok", { headers });
-          return new Response(`<!doctype html><style>button{min-height:48px;min-width:80px}</style>
-            <button onclick="if(document.cookie.includes('theme=dark'))fetch('/leak');document.cookie='theme=dark';
-              ${via === "refresh" ? "fetch('/refresh')" : "cov.hidden=false"}">Theme</button>
-            <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
-            <button onclick="d.show()">Open</button><dialog id="d">Help</dialog>`, { headers });
-        } });
-        try {
-          const result = await engine.verify({ browser, url: server.url.href, timeoutBudgetMs: 8000 });
-          expect(result.partial).toBe(false);
-          expect(result.violations.filter(v => v.severity === "error")).toEqual([]);
-          expect({ rejected, leakedTheme }).toEqual({ rejected: 0, leakedTheme: false });
-          expect(generation).toBeGreaterThanOrEqual(2);
-        } finally {
-          server.stop(true);
+  for (const [via, httpOnly, status, loopbackOnly] of [
+    ["reload", true, 200, false],
+    ["reload", false, 200, false],
+    ["refresh", true, 200, false],
+    ["refresh", false, 200, false],
+    ["refresh", false, 200, true],
+    ["refresh", false, 302, false],
+    ["refresh", false, 302, true],
+  ] as const) {
+    check(`server rotation via ${via} survives theme cleanup httpOnly=${httpOnly} status=${status} loopbackOnly=${loopbackOnly}`, async () => {
+      let generation = 0;
+      let rejected = 0;
+      let leakedTheme = false;
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/leak") leakedTheme = true;
+        if (path !== "/" && path !== "/refresh") return new Response(null, { status: 204 });
+        const sid = req.headers.get("cookie")?.match(/(?:^|; )sid=(\d+)/)?.[1];
+        const headers = new Headers({ "content-type": "text/html" });
+        if (sid !== String(generation) && (sid || generation)) {
+          rejected++;
+          return new Response('<p id="loggedout" style="color:#ccc">Signed out</p>', { headers });
         }
-      });
-    }
+        if (path === "/refresh" || (via === "reload" && sid)) generation++;
+        headers.set("set-cookie", `sid=${generation}; Path=/${httpOnly ? "; HttpOnly" : ""}`);
+        if (path === "/refresh") {
+          if (status === 302) headers.set("location", "/done");
+          return new Response("ok", { status, headers });
+        }
+        return new Response(`<!doctype html><style>button{min-height:48px;min-width:80px}</style>
+          <button onclick="if(document.cookie.includes('theme=dark'))fetch('/leak');document.cookie='theme=dark';
+            ${via === "refresh" ? "fetch('/refresh')" : "cov.hidden=false"}">Theme</button>
+          <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
+          <button onclick="d.show()">Open</button><dialog id="d">Help</dialog>`, { headers });
+      } });
+      try {
+        const result = await engine.verify({ browser, url: server.url.href, timeoutBudgetMs: 8000, loopbackOnly });
+        expect(result.partial).toBe(false);
+        expect(result.violations.filter(v => v.severity === "error")).toEqual([]);
+        expect({ rejected, leakedTheme }).toEqual({ rejected: 0, leakedTheme: false });
+        expect(generation).toBeGreaterThanOrEqual(2);
+      } finally {
+        server.stop(true);
+      }
+    });
   }
 
   for (const viewports of [[desktop], [desktop, mobile]]) {
@@ -670,6 +750,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         expect(result.partial).toBe(false);
         expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort())
           .toEqual(["#faint", "#first"]);
+        expect(result.violations.map(v => v.code)).not.toContain("FOCUS_TRAP_ESCAPE");
       });
     }
   }
