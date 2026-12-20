@@ -5052,7 +5052,8 @@ export class KikuOracleEngine {
       let savedStorage: Awaited<ReturnType<typeof readStorage>> = null;
       const closedTarget = (error: unknown) => page.isClosed() ||
         (error instanceof Error && /Target page, context or browser has been closed|page has been closed/i.test(error.message));
-      const setSpeculativePhase = (active: boolean) => page.evaluate(value => { window.__kikuSpeculativePhase = value; }, active);
+      const setSpeculativePhase = (active: boolean) =>
+        page.evaluate(value => { window.__kikuSpeculativePhase = value; }, active).catch(() => {});
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
@@ -5958,7 +5959,7 @@ export class KikuOracleEngine {
               }
             }).catch(() => {}));
           };
-          page.on("response", onSpecResponse);
+          context.on("response", onSpecResponse);
           created.setSpeculativeNavigationBlock(true);
           try {
             await setSpeculativePhase(true);
@@ -5988,10 +5989,10 @@ export class KikuOracleEngine {
                 restore(sessionStorage, session);
               }, savedStorage).catch(() => {});
             }
-            if (!page.isClosed()) await setSpeculativePhase(false).catch(() => {});
+            if (!page.isClosed()) await setSpeculativePhase(false);
             created.setSpeculativeNavigationBlock(false);
             const currentCookies = savedCookies ? await context.cookies().catch(() => null) : null;
-            page.off("response", onSpecResponse);
+            context.off("response", onSpecResponse);
             await Promise.all(headerReads);
             if (savedCookies && currentCookies) {
               const scriptCookie = (c: typeof savedCookies[number]) => !c.httpOnly && !serverSetCookies.has(c.name);
