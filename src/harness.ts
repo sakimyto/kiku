@@ -809,12 +809,9 @@ export async function isLoopbackServerReachable(url: string, timeoutMs = 500): P
   });
 }
 
-function isUnreachableOrMissingBrowserError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
+function isNavigationError(err: Error): boolean {
   const msg = err.message;
   return (
-    msg.includes("playwright-core") ||
-    (msg.includes("Playwright") && msg.includes("executable")) ||
     msg.includes("ECONNREFUSED") ||
     msg.includes("ERR_CONNECTION_REFUSED") ||
     msg.includes("ERR_CONNECTION_RESET") ||
@@ -846,7 +843,8 @@ function formatLiveErrorLine(v: OracleViolation): string {
   const action = v.fixHint.suggestedActions[0]
     ? ` -> ${truncateInline(v.fixHint.suggestedActions[0], 100)}`
     : "";
-  return `- [live] ${v.code} (${v.viewport}) ${truncateInline(where, 60)}: ${truncateInline(v.fixHint.cause, 120)}${action}`;
+  const steps = v.statePath.length ? ` [steps: ${truncateInline(v.statePath.join(" -> "), 90)}]` : "";
+  return `- [live] ${v.code} (${v.viewport})${steps} ${truncateInline(where, 60)}: ${truncateInline(v.fixHint.cause, 120)}${action}`;
 }
 
 export function formatHookFeedback(
@@ -1076,7 +1074,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
   if (options.event === "stop" && validatedUrl) {
     const reachable = await isLoopbackServerReachable(validatedUrl);
     if (!reachable) {
-      stderrNote = `kiku hook: local server ${validatedUrl} is not reachable; skipped live browser probe.`;
+      stderrNote = `kiku hook: local server ${validatedUrl} is not reachable; start your dev server to run live UI state checks.`;
     } else {
       const { KikuOracleEngine } = await import("./oracle.ts");
       const engine = new KikuOracleEngine({ browser: options.browser });
@@ -1093,9 +1091,14 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
         });
         liveErrors = report.violations.filter((v) => v.severity === "error");
       } catch (err) {
-        if (isUnreachableOrMissingBrowserError(err)) {
-          const shortMsg = err instanceof Error ? truncateInline(err.message, 120) : String(err);
-          stderrNote = `kiku hook: live browser probe skipped (${shortMsg}).`;
+        if (!(err instanceof Error)) throw err;
+        const msg = err.message;
+        if (msg.includes("playwright-core") || (msg.includes("Playwright") && msg.includes("executable"))) {
+          const browser = options.browser ?? "chromium";
+          const name = { chromium: "Chromium", firefox: "Firefox", webkit: "WebKit" }[browser];
+          stderrNote = `kiku hook: live browser probe skipped (${name} not installed; run "npx playwright-core install ${browser}").`;
+        } else if (isNavigationError(err)) {
+          stderrNote = `kiku hook: live browser probe skipped (${truncateInline(msg, 120)}).`;
         } else {
           throw err;
         }

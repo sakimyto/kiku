@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -406,7 +407,100 @@ describe("kiku init --harness & kiku hook", () => {
     });
   });
 
-  test("init --harness scaffolds contract, .mcp.json, rules, and hook configs with backwards-compatible key ordering", async () => {
+  test("init --harness keeps standard Tailwind and blocks conflicting utilities without a contract", async () => {
+    await withTempWorkspace(async (dir) => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "*" } }));
+      mkdirSync(join(dir, "src"));
+      const app = join(dir, "src", "App.tsx");
+      const source = 'export const App = () => <header className="fixed inset-x-0 top-0 z-50 bg-[#0f172a] text-white p-[13px]"><button className="px-4 py-2 bg-blue-600 rounded-md">Checkout</button></header>;';
+      writeFileSync(app, source);
+      const init = runCliProc(CLI_TS, ["init", "--harness", "claude"], { cwd: dir });
+      expect(init.status).toBe(0);
+      const result = JSON.parse(init.stdout);
+      expect(result.contractPath).toBeNull();
+      expect(result.harnessUrl).toBe("http://localhost:3000");
+      expect(result.nextSteps.slice(0, 2)).toEqual([
+        "npx playwright-core install chromium", "kiku verify http://localhost:3000 --crawl",
+      ]);
+      expect(result.nextSteps.join(" ")).not.toContain("kiku add");
+      for (const file of ["kiku.contract.ts", "DESIGN.md", "theme.css"]) {
+        expect(existsSync(join(dir, file))).toBe(false);
+      }
+      const rules = readFileSync(join(dir, "CLAUDE.md"), "utf8");
+      expect(rules).toContain("# CLAUDE.md — Kiku UI Verification Rules");
+      expect(rules).not.toMatch(/layer-|<kiku-dialog>|RAW_ZINDEX|bg-surface-|text-ink-|border-border-|kiku\(role|z-\*|#hex/);
+      expect(rules).toContain("kiku_verify");
+      expect(rules).toContain("partial: true");
+      const settings = JSON.parse(readFileSync(join(dir, ".claude/settings.json"), "utf8"));
+      expect(settings.hooks.Stop[0].hooks[0].command).toContain('--url "http://localhost:3000"');
+
+      const payload = { tool_input: { file_path: app } };
+      const input = JSON.stringify(payload);
+      for (const event of ["post-edit", "stop"] as const) {
+        const hook = await evaluateAgentHook({ client: "claude", event, cwd: dir, payload });
+        expect(hook).toMatchObject({ blocked: false, staticErrorCount: 0, filesChecked: 1 });
+        const proc = runCliProc(CLI_TS, ["hook", "claude", event], { cwd: dir, input });
+        expect(proc.status).toBe(0);
+        expect(proc.stdout).toBe("{}\n");
+      }
+      writeFileSync(app, source.replace("px-4", "hidden block px-4"));
+      const broken = runCliProc(CLI_TS, ["hook", "claude", "post-edit"], { cwd: dir, input });
+      expect(JSON.parse(broken.stdout).decision).toBe("block");
+      expect(JSON.parse(broken.stdout).reason).toContain("CONFLICTING_UTILITY");
+    });
+  });
+
+  test("init --harness --contract opts into layer policy and --no-url disables detected live checks", async () => {
+    await withTempWorkspace((dir) => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "*" } }));
+      const args = ["init", "--harness", "claude", "--no-url"];
+      const invalid = runCliProc(CLI_TS, [...args, "--url", "http://localhost:3100"], { cwd: dir });
+      expect(invalid.status).toBe(2);
+      expect(invalid.stderr).toContain("--url and --no-url");
+      expect(existsSync(join(dir, ".mcp.json"))).toBe(false);
+      const init = runCliProc(CLI_TS, [...args, "--contract"], { cwd: dir });
+      expect(init.status).toBe(0);
+      const result = JSON.parse(init.stdout);
+      expect(result.harnessUrl).toBeUndefined();
+      expect(result.nextSteps[0]).toContain("kiku add buttons modal");
+      expect(existsSync(join(dir, "kiku.contract.ts"))).toBe(true);
+      expect(readFileSync(join(dir, ".claude/settings.json"), "utf8")).not.toContain("--url");
+      writeFileSync(join(dir, "App.tsx"), 'export const App = () => <div className="z-50" />;');
+      const proc = runCliProc(CLI_TS, ["hook", "claude", "post-edit"], {
+        cwd: dir, input: JSON.stringify({ tool_input: { file_path: "App.tsx" } }),
+      });
+      expect(JSON.parse(proc.stdout).decision).toBe("block");
+      expect(JSON.parse(proc.stdout).reason).toContain("RAW_ZINDEX_FORBIDDEN");
+    });
+  });
+
+  test("init --harness preserves existing JSON and TS contracts even with --force", async () => {
+    await withTempWorkspace((dir) => {
+      for (const ext of ["json", "ts"]) {
+        const path = join(dir, "kiku.contract." + ext);
+        const content = (ext === "ts" ? "export default " : "") + JSON.stringify({ layers: ["custom"] });
+        writeFileSync(path, content);
+        const init = runCliProc(CLI_TS, ["init", "--harness", "claude", "--force"], { cwd: dir });
+        expect(init.status).toBe(0);
+        expect(realpathSync(JSON.parse(init.stdout).contractPath)).toBe(realpathSync(path));
+        expect(readFileSync(path, "utf8")).toBe(content);
+        expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toContain("layer-custom");
+        expect(existsSync(join(dir, "kiku.contract.ts"))).toBe(ext === "ts");
+      }
+    });
+  });
+
+  test("formatHookFeedback shows the steps that let focus escape", () => {
+    const feedback = formatHookFeedback([], [{
+      id: "dialog", code: "FOCUS_TRAP_ESCAPE", severity: "error", invariantId: "focus-moves-inside-panel-on-open",
+      viewport: "375x812", statePath: ["click(#account)", "press(Tab)"],
+      target: { selector: "#panel", role: "dialog", textPreview: null, sourceHint: null, classes: [] },
+      measured: {}, occurrences: 1, fixHint: { cause: "Focus escaped", suggestedActions: [] },
+    }], { cwd: ROOT });
+    expect(feedback).toContain("[steps: click(#account) -> press(Tab)]");
+  });
+
+  test("init --harness installs .mcp.json, rules, and hook configs with backwards-compatible key ordering", async () => {
     await withTempWorkspace((dir) => {
       const bare = runCliProc(CLI_TS, ["init", "app-all", "--harness"], { cwd: dir });
       expect(bare.status).toBe(0);
@@ -414,6 +508,8 @@ describe("kiku init --harness & kiku hook", () => {
       const parsed = JSON.parse(bare.stdout);
       expect(Object.keys(parsed).slice(0, 4)).toEqual(["status", "contractPath", "createdFiles", "skippedFiles"]);
       expect(parsed.harness).toBe("all");
+      expect(parsed.contractPath).toBeNull();
+      expect(parsed.harnessUrl).toBeUndefined();
       expect(parsed.mcpConfig.mcpServers.kiku.args).toContain("mcp");
       expect(parsed.nextSteps.join("\n")).toContain("/hooks");
       expect(existsSync(join(dir, "app-all", ".mcp.json"))).toBe(true);
@@ -432,6 +528,7 @@ describe("kiku init --harness & kiku hook", () => {
       expect(single.status).toBe(0);
       const singleJson = JSON.parse(single.stdout);
       expect(singleJson.harness).toBe("claude");
+      expect(singleJson.nextSteps[1]).toBe("kiku verify http://localhost:3100 --crawl");
       expect(singleJson.harnessUrl).toBe("http://localhost:3100");
       expect(existsSync(join(dir, "app-claude", ".claude", "settings.json"))).toBe(true);
       expect(existsSync(join(dir, "app-claude", ".cursor", "hooks.json"))).toBe(false);
@@ -440,7 +537,7 @@ describe("kiku init --harness & kiku hook", () => {
       // Failed Cursor preflight in init --harness writes zero contract/mcp/rules/hook files cleanly.
       mkdirSync(join(dir, "atomic-abort", ".cursor"), { recursive: true });
       writeFileSync(join(dir, "atomic-abort", ".cursor", "hooks.json"), JSON.stringify({ version: 2, hooks: {} }));
-      const aborted = runCliProc(CLI_TS, ["init", "atomic-abort", "--harness"], { cwd: dir });
+      const aborted = runCliProc(CLI_TS, ["init", "atomic-abort", "--harness", "--contract"], { cwd: dir });
       expect(aborted.status).toBe(2);
       expect(aborted.stderr).toContain("Unsupported Cursor hooks version");
       expect(existsSync(join(dir, "atomic-abort", "kiku.contract.ts"))).toBe(false);
@@ -1998,13 +2095,22 @@ describe("kiku init --harness & kiku hook", () => {
         fetch: () => new Response("<main><h1>Ready</h1></main>", { headers: { "content-type": "text/html" } }),
       });
       try {
-        const stopMissingPw = runCliProc(distPkgCli, ["hook", "claude", "stop", "--url", `http://127.0.0.1:${liveServer.port}`], {
+        const args = ["hook", "claude", "stop", "--url", `http://127.0.0.1:${liveServer.port}`];
+        const input = JSON.stringify({ stop_hook_active: false });
+        const missingPeer = runCliProc(distPkgCli, args, { cwd: projectDir, input });
+        const missingBrowser = spawnSync("node", [DIST_CLI, ...args], {
           cwd: projectDir,
-          input: JSON.stringify({ stop_hook_active: false }),
+          input,
+          encoding: "utf8",
+          env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: join(tmp, "empty-cache") },
         });
-        expect(stopMissingPw.status).toBe(0);
-        expect(JSON.parse(stopMissingPw.stdout.trim())).toEqual({});
-        expect(stopMissingPw.stderr).toContain("playwright-core");
+        for (const result of [missingPeer, missingBrowser]) {
+          expect(result.status).toBe(0);
+          expect(result.stdout).toBe("{}\n");
+          expect(result.stderr.trim()).toBe(
+            'kiku hook: live browser probe skipped (Chromium not installed; run "npx playwright-core install chromium").'
+          );
+        }
       } finally {
         await liveServer.stop(true);
       }
@@ -2217,6 +2323,7 @@ describe("kiku init --harness & kiku hook", () => {
         const blockedJson = JSON.parse(brokenStop.stdout.trim());
         expect(blockedJson.decision).toBe("block");
         expect(blockedJson.reason).toContain("FOCUS_TRAP_ESCAPE");
+        expect(blockedJson.reason).toContain("[steps: ");
         expect(blockedJson.reason.length).toBeLessThanOrEqual(MAX_HOOK_FEEDBACK_CHARS);
 
         currentHtml = fixedHtml;
@@ -2239,8 +2346,8 @@ describe("kiku init --harness & kiku hook", () => {
       });
       expect(performance.now() - deadStart).toBeLessThan(5000);
       expect(offlineStop.status).toBe(0);
-      expect(JSON.parse(offlineStop.stdout.trim())).toEqual({});
-      expect(offlineStop.stderr).toContain("not reachable");
+      expect(offlineStop.stdout).toBe("{}\n");
+      expect(offlineStop.stderr.trim()).toBe("kiku hook: local server " + url + " is not reachable; start your dev server to run live UI state checks.");
 
       // If a loopback port accepts TCP then resets before responding (RouteNavigationError), still skip with 0% FP.
       const resetServer = createServer((socket) => socket.destroy());

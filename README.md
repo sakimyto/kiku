@@ -79,15 +79,14 @@ The npm package includes an [Agent Skill](skills/kiku/SKILL.md). Ask your agent 
 
 ### Agent verification harness (`init --harness` & `hook`)
 
-Install a project contract, `.mcp.json`, client rules, and lifecycle hooks for Claude Code (`.claude/settings.json`), Cursor (`.cursor/hooks.json`), and Codex CLI (`.codex/hooks.json`) in one command:
+`init --harness` installs checks for Claude Code, Cursor, and Codex CLI without adding a design contract unless you request one with `--contract`.
+The stop hook uses the detected local dev URL unless you override it with `--url` or disable live checks with `--no-url`.
+If the server is offline or Chromium is missing, static checks still run and the hook explains how to resume live checks.
 
 ```sh
 npx @sakimyto/kiku init --harness
-# Optional: enable loopback browser verification on agent stop
-npx @sakimyto/kiku init --harness claude --url http://localhost:3000
+npx @sakimyto/kiku init --harness claude --url http://localhost:3100
 ```
-
-`kiku hook <claude|cursor|codex> <post-edit|stop>` runs read-only checks inside the workspace on edited UI files (`post-edit`) and optional loopback-only browser checks (`stop --url`, enforcing context-wide HTTP(S)/WebSocket/popup loopback boundaries), enforces loop guards (`stop_hook_active`, Cursor `status !== "completed"` / `loop_count` limit), redirects JS `console.*`/`process.stdout` writes from loaded project contracts to stderr so CLI stdout emits single-line JSON, and skips with 0% false positives when no loopback server is listening. Reruns preserve unrelated settings, custom/chained hooks, and existing file permissions while refusing symlinked or hardlinked hook files. For Codex CLI, enable hooks via `/hooks` or `[features]` `hooks` in config.
 
 ## Why a UI State Oracle? (Measured Benchmark)
 

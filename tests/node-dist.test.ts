@@ -43,6 +43,31 @@ describe("Node.js dist build and zero-browser core boundary", () => {
     }
   }, 20000);
 
+  test("Node init --harness detects Vite, supports CI without a contract and removes the URL on request", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "kiku-vite-"));
+    try {
+      writeFileSync(join(cwd, "package.json"), JSON.stringify({ devDependencies: { vite: "*", react: "*" } }));
+      const init = (...flags: string[]) => {
+        const result = spawnSync("node", [DIST_CLI, "init", "--harness", "claude", ...flags], { cwd, encoding: "utf8" });
+        expect(result.status).toBe(0);
+        return JSON.parse(result.stdout);
+      };
+      const result = init("--ci");
+      expect(result.contractPath).toBeNull();
+      expect(result.harnessUrl).toBe("http://localhost:5173");
+      expect(existsSync(join(cwd, ".github/workflows/kiku.yml"))).toBe(true);
+      const stop = () => JSON.parse(readFileSync(join(cwd, ".claude/settings.json"), "utf8")).hooks.Stop[0].hooks[0].command;
+      expect(stop()).toContain('--url "http://localhost:5173"');
+      expect(init("--url", "http://localhost:4100").nextSteps[1]).toBe("kiku verify http://localhost:4100 --crawl");
+      expect(stop()).toContain('--url "http://localhost:4100"');
+      expect(init("--no-url").harnessUrl).toBeUndefined();
+      expect(stop()).not.toContain("--url");
+      expect(existsSync(join(cwd, "kiku.contract.ts"))).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("Node CLI prints the package version and emits scoped MCP config and contracts", () => {
     const help = spawnSync("node", [DIST_CLI, "--help"], { cwd: ROOT, encoding: "utf8" });
     expect(help.stdout).toContain("--version");
