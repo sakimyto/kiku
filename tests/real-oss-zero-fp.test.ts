@@ -10,7 +10,15 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
       `${browser} ${name}`, run, 30000);
 
-  async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>) {
+  async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, budget = 8000) {
+    const result = await scan(body, targetSelector, beforeResponse, budget);
+    expect(result.partialReasons).toBeUndefined();
+    expect(result.partial).toBe(false);
+    if (targetSelector) expect(result.summary.statesExplored).toBeGreaterThan(0);
+    return result;
+  }
+
+  async function scan(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, timeoutBudgetMs = 8000) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
@@ -21,16 +29,124 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
     try {
-      const result = await engine.verify({ browser, url: server.url.origin, viewports: ["375x812"],
-        timeoutBudgetMs: 8000, ...(targetSelector ? { targetSelector } : {}) });
-      expect(result.partialReasons).toBeUndefined();
-      expect(result.partial).toBe(false);
-      if (targetSelector) expect(result.summary.statesExplored).toBeGreaterThan(0);
-      return result;
+      return await engine.verify({ browser, url: server.url.origin, viewports: ["375x812"],
+        timeoutBudgetMs, ...(targetSelector ? { targetSelector } : {}) });
     } finally {
       server.stop(true);
     }
   }
+
+  const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
+    Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
+
+  check("optional candidates allow a slow startup fetch", async () => {
+    await verify(`${dialogButtons("", 1)}<p id="o"></p>
+      <script>fetch('/h').then(()=>{o.textContent='hi'}).catch(()=>{})</script>`,
+      undefined, async path => { if (path === "/h") await Bun.sleep(1500); }, 2000);
+  });
+
+  check("optional candidates leave time for declared widgets from startup fetch", async () => {
+    const { summary, violations } = await verify(`${dialogButtons("", 1)}
+      <template id="late"><button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Toggle</button>
+      <div id="p" hidden>Options</div></template>
+      <script>fetch('/h').then(()=>document.querySelector('main').append(late.content.cloneNode(true)))</script>`,
+      undefined, async path => { if (path === "/h") await Bun.sleep(850); }, 4000);
+    expect(summary.widgetsDiscovered).toBe(2);
+    expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#p");
+  });
+
+  for (const budget of [2000, 5000, 15000]) {
+    for (const declared of [false, true]) {
+      check(`optional candidates tolerate polling with declared=${declared} budget=${budget}`, async () => {
+        const popup = declared ? `<button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Open</button>
+          <div id="p" hidden>Options</div>` : "";
+        const result = await verify(`${popup}${dialogButtons("", declared ? 1 : 2)}
+          <script>const poll=()=>fetch('/h').catch(()=>{});poll();setInterval(poll,50)</script>`,
+          undefined, async path => { if (path === "/h") await Bun.sleep(150); }, budget);
+        expect(result.summary.widgetsDiscovered).toBeGreaterThanOrEqual(2);
+        if (declared) expect(result.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#p");
+      });
+    }
+  }
+
+  for (const [tabs, delay] of [[true, 1200], [true, 300], [false, 300]] as const) {
+    check(`optional candidates with uncaught fetch tabs=${tabs} delay=${delay}`, async () => {
+      const { violations } = await verify(`${tabs ? `<div role="tablist">
+        <button role="tab" aria-selected="true">First</button><button role="tab">Second</button></div>` : ""}
+        ${dialogButtons('onclick="this.dataset.x=1"')}
+        <script>fetch('/h').then(() => {
+          const tabs=[...document.querySelectorAll('[role=tab]')];
+          for(const tab of tabs) tab.onkeydown=e=>{
+            if(e.key.startsWith('Arrow')) tabs[1-tabs.indexOf(tab)].focus();
+          }
+        })</script>`, undefined, async path => { if (path === "/h") await Bun.sleep(delay); });
+      expect(violations).toEqual([]);
+    });
+  }
+
+  for (const [delay, attrs, clock] of [
+    [400, 'onclick="this.dataset.x=1"', false],
+    [1200, 'onclick="this.dataset.x=1"', false],
+    [300, 'onfocus="this.dataset.focus=1"', false],
+    [200, "", true],
+  ] as const) {
+    check(`optional candidates need one load with harmless mutations at ${delay}ms`, async () => {
+      let loads = 0;
+      const { violations, summary } = await verify(`${dialogButtons(attrs, 4)}
+        ${clock ? '<span id="clock"></span><script>setInterval(()=>clock.textContent=Date.now(),50)</script>' : ""}`,
+        undefined, async path => { if (path === "/") { loads++; await Bun.sleep(delay); } }, delay === 1200 ? 5000 : 2000);
+      expect(loads).toBe(1);
+      expect(summary.passed).toBe(true);
+      expect(summary.statesExplored).toBe(5);
+      expect(violations).toEqual([]);
+    });
+  }
+
+  for (const slowFirst of [false, true]) {
+    check(`optional candidates stop quietly when a reload cannot finish slowFirst=${slowFirst}`, async () => {
+      let loads = 0;
+      await verify(`<dialog></dialog><button onclick="next.disabled=true">Disable</button>
+        <button id="next">Next</button>`, undefined, async path => {
+        if (path === "/") await Bun.sleep(++loads === 1 ? (slowFirst ? 1100 : 0) : 2500);
+      }, 2000);
+      expect(loads).toBe(slowFirst ? 1 : 2);
+    });
+  }
+
+  for (const throws of [false, true]) {
+    check(`optional candidates restore during fetch with new document error=${throws}`, async () => {
+      let loads = 0;
+      const result = await scan(`<button onclick="fetch('/h').then(()=>{});cov.hidden=false">Cover</button>
+        <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
+        <button onclick="d.show()">Next</button><dialog id="d" style="color:#ccc">Faint</dialog>
+        <script>if (sessionStorage.loaded && ${throws}) throw new TypeError('null.classList');
+          sessionStorage.loaded=1</script>`, undefined, async path => {
+          if (path === "/") loads++;
+          if (path === "/h") await Bun.sleep(1200);
+        });
+      expect(loads).toBe(2);
+      expect(result.partialReasons).toEqual(throws ? ["page-error"] : undefined);
+      expect(result.partial).toBe(throws);
+      expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#d");
+    });
+  }
+
+  for (const hint of ['data-modal-toggle="m"', 'data-bs-toggle="modal" data-bs-target="#m"']) {
+    check(`modal Escape for static panel with ${hint}`, async () => {
+      const { violations } = await verify(`<button aria-expanded="false" aria-controls="m" ${hint}
+        onclick="m.hidden=false;inside.focus();this.setAttribute('aria-expanded','true')">Open</button>
+        <a href="#">Outside</a><div id="m" hidden><button id="inside">Inside</button></div>`);
+      expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#m");
+    });
+  }
+
+  check("popup scrollport excludes clipped text below the fold", async () => {
+    const { violations } = await verify(`<style>#p{height:60px;overflow:auto}.clip{width:50px;overflow:hidden;white-space:nowrap}</style>
+      <button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Open</button>
+      <div id="p" hidden><div id="visible" class="clip">Clipped visible text</div>
+      <div style="height:100px"></div><div id="below" class="clip">Clipped hidden text</div></div>`);
+    expect(violations.filter(v => v.code === "TEXT_OVERFLOW_CLIP").map(v => v.target.selector)).toEqual(["#visible"]);
+  });
 
   for (const [name, panel, hint, overlay] of [
     ["block", '<div id="panel">Details</div>', "", false],
