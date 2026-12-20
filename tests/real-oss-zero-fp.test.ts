@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import * as playwright from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
@@ -19,12 +19,13 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   }
 
   async function scan(body: string, {
-    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"],
+    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false,
   }: {
     targetSelector?: string;
     beforeResponse?: (path: string) => Promise<void>;
     timeoutBudgetMs?: number;
     viewports?: string[];
+    loopbackOnly?: boolean;
   }) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
@@ -36,7 +37,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
     try {
-      return await engine.verify({ browser, url: server.url.origin, viewports,
+      return await engine.verify({ browser, url: server.url.origin, viewports, loopbackOnly,
         timeoutBudgetMs, ...(targetSelector ? { targetSelector } : {}) });
     } finally {
       server.stop(true);
@@ -553,6 +554,138 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   const desktop = "1280x800";
   const mobile = "375x812";
+  for (const crawl of [false, true]) {
+    check(`unmarked logout leaves ${crawl ? "authenticated crawl" : "default viewports"} signed in`, async () => {
+      let logouts = 0;
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/logout") logouts++;
+        const signedIn = !logouts && (!crawl || req.headers.get("cookie")?.includes("sid=test"));
+        const body = path === "/a"
+          ? (signedIn ? '<p id="real" style="color:#ccc">Faint</p>' : "Sign in")
+          : crawl || signedIn ? `${crawl ? '<a href="/a">Page A</a>' : ""}
+            <button type="button" onclick="location.href='/logout'">Log out</button><dialog>Help</dialog>`
+          : '<style>@media(max-width:640px){#loggedout{color:#ccc}}</style><p id="loggedout">Signed out</p>';
+        const headers = new Headers({ "content-type": "text/html" });
+        if (!crawl && !req.headers.has("cookie")) headers.set("set-cookie", "sid=test; Path=/");
+        return new Response(`<!doctype html><style>button,a{display:inline-block;min-height:48px}</style>${body}`, { headers });
+      } });
+      const state = `${process.cwd()}/.kiku-state-${crypto.randomUUID()}.json`;
+      try {
+        if (crawl) await Bun.write(state, JSON.stringify({ origins: [], cookies: [{
+          name: "sid", value: "test", domain: server.url.hostname, path: "/", expires: -1,
+          httpOnly: true, secure: false, sameSite: "Lax",
+        }] }));
+        const cli = Bun.spawn(["bun", "src/cli.ts", "verify", server.url.href, "--browser", browser,
+          ...(crawl ? ["--crawl", "--storage-state", state] : [])]);
+        const report = JSON.parse(await new Response(cli.stdout).text());
+        expect({ logouts, exit: await cli.exited }).toEqual({ logouts: 0, exit: crawl ? 1 : 0 });
+        if (crawl) {
+          expect(report.routes[1].route).toBe("/a");
+          expect(report.routes[1].report).toMatchObject({ partial: false,
+            violations: expect.arrayContaining([expect.objectContaining({
+              code: "COMPUTED_CONTRAST_FAIL", target: expect.objectContaining({ selector: "#real" }),
+            })]) });
+        } else {
+          expect(report).toMatchObject({ partial: false, violations: [] });
+        }
+      } finally {
+        server.stop(true);
+        if (crawl) rmSync(state, { force: true });
+      }
+    });
+  }
+
+  for (const external of [false, true]) {
+    check(`unmarked navigation preserves mobile budget for ${external ? "external SSO" : "another port"}`, async () => {
+      let hits = 0;
+      const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+        hits++;
+        return new Response("Sign in");
+      } });
+      try {
+        const url = external ? "https://sso.example.com/login" : other.url.href;
+        const result = await scan(`<dialog>Help</dialog><button onclick="location.href='${url}'">Sign in</button>
+          <style>@media(max-width:640px){#p{color:#ccc}}</style>
+          <button aria-expanded="false" aria-controls="p" onclick="p.hidden=!p.hidden;this.setAttribute('aria-expanded',!p.hidden)">More</button>
+          <div id="p" hidden>Panel text</div>`, {
+          viewports: [desktop, mobile], timeoutBudgetMs: 2000, loopbackOnly: true,
+          beforeResponse: async path => { if (path === "/") await Bun.sleep(550); },
+        });
+        expect(result.partial).toBe(false);
+        expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector)).toEqual(["#p"]);
+        expect(hits).toBe(0);
+      } finally {
+        other.stop(true);
+      }
+    });
+  }
+
+  for (const via of ["refresh", "reload"]) {
+    for (const httpOnly of [true, false]) {
+      check(`server rotation via ${via} survives theme cleanup httpOnly=${httpOnly}`, async () => {
+        let generation = 0;
+        let rejected = 0;
+        let leakedTheme = false;
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+          const path = new URL(req.url).pathname;
+          if (path === "/leak") leakedTheme = true;
+          if (path !== "/" && path !== "/refresh") return new Response(null, { status: 204 });
+          const sid = req.headers.get("cookie")?.match(/(?:^|; )sid=(\d+)/)?.[1];
+          const headers = new Headers({ "content-type": "text/html" });
+          if (sid !== String(generation) && (sid || generation)) {
+            rejected++;
+            return new Response('<p id="loggedout" style="color:#ccc">Signed out</p>', { headers });
+          }
+          if (path === "/refresh" || (via === "reload" && sid)) generation++;
+          headers.set("set-cookie", `sid=${generation}; Path=/${httpOnly ? "; HttpOnly" : ""}`);
+          if (path === "/refresh") return new Response("ok", { headers });
+          return new Response(`<!doctype html><style>button{min-height:48px;min-width:80px}</style>
+            <button onclick="if(document.cookie.includes('theme=dark'))fetch('/leak');document.cookie='theme=dark';
+              ${via === "refresh" ? "fetch('/refresh')" : "cov.hidden=false"}">Theme</button>
+            <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
+            <button onclick="d.show()">Open</button><dialog id="d">Help</dialog>`, { headers });
+        } });
+        try {
+          const result = await engine.verify({ browser, url: server.url.href, timeoutBudgetMs: 8000 });
+          expect(result.partial).toBe(false);
+          expect(result.violations.filter(v => v.severity === "error")).toEqual([]);
+          expect({ rejected, leakedTheme }).toEqual({ rejected: 0, leakedTheme: false });
+          expect(generation).toBeGreaterThanOrEqual(2);
+        } finally {
+          server.stop(true);
+        }
+      });
+    }
+  }
+
+  for (const viewports of [[desktop], [desktop, mobile]]) {
+    for (const opener of ['<button onclick="d.showModal()">Open</button><dialog>Help</dialog>',
+      '<button id="openBtn">Open</button><script>openBtn.onclick=()=>d.showModal()</script>']) {
+      check(`window.close preserves findings and the next modal at ${viewports} inline=${opener.includes(" onclick")}`, async () => {
+        const result = await scan(`<p id="first" style="color:#ccc">First</p>
+          <button onclick="window.close()">Close window</button>
+          ${opener}<dialog id="d"><p id="faint" style="color:#ccc">Faint</p></dialog>`,
+          { viewports });
+        expect(result.partial).toBe(false);
+        expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort())
+          .toEqual(["#faint", "#first"]);
+      });
+    }
+  }
+
+  check("candidate identity survives a covering button and a disappearing banner", async () => {
+    let loads = 0;
+    const { violations } = await verify(`<button id="banner">Banner</button>
+      <button onclick="sessionStorage.dismissed=1;cov.hidden=false">Cover</button>
+      <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
+      <button onclick="two.show()">Two</button><button onclick="three.show()">Three</button>
+      <dialog id="two" style="color:#ccc">Two</dialog><dialog id="three" style="color:#ccc">Three</dialog>
+      <script>if(sessionStorage.dismissed)banner.remove()</script>`, undefined, async path => { if (path === "/") loads++; });
+    expect(loads).toBeGreaterThan(1);
+    expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort()).toEqual(["#three", "#two"]);
+  });
+
   for (const [action, status] of [
     ["location.href='/settings'", 200],
     ["location.href='/settings'", 404],
