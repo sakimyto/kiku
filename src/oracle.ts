@@ -3654,7 +3654,9 @@ export class KikuOracleEngine {
         }, { sel: w.triggerSelector, remember });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
-        const before = overlay ? await triggerState(w.adapter === "native-unannotated" || w.adapter === "declarative-modal") : undefined;
+        const speculative = w.adapter === "native-unannotated";
+        const inferredDialog = speculative || w.adapter === "declarative-modal";
+        const before = overlay ? await triggerState(inferredDialog) : undefined;
         const wasInitiallyOpen =
           w.kind === "combobox"
             ? await page.evaluate(
@@ -3817,7 +3819,7 @@ export class KikuOracleEngine {
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
               const isNativeClickable =
                 el.tagName === "BUTTON" ||
-                el.tagName === "A" ||
+                el.matches("a[href]") ||
                 el.tagName === "SUMMARY" ||
                 (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
               if (!isNativeClickable) return false;
@@ -3981,7 +3983,7 @@ export class KikuOracleEngine {
               await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
               if (!(await onWidgetDocument())) return;
               const delivery = await readDelivery();
-              if (!delivery?.canRetry || delivery.click) return;
+              if (!delivery?.canRetry || delivery.click || speculative) return;
               if (!delivery.pointer) {
                 await page.evaluate(() => window.__kikuClickDelivery?.target.click()).catch(() => {});
               } else if (overlay) {
@@ -4009,6 +4011,7 @@ export class KikuOracleEngine {
         try {
           await click();
         } catch (error) {
+          if (speculative) return;
           if (!overlay) {
             if (checkTabArrow && await onWidgetDocument()) partialReasons.add("trigger-click-failed");
             return;
@@ -4417,14 +4420,15 @@ export class KikuOracleEngine {
           const notePanelCheck = (
             action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
+            role = panelRole,
           ) => {
             // Keep the existing dialog keys compatible with saved snapshots.
-            const key = (panelRole === "dialog" ? "" : "overlay:") + createHash("sha256").update(JSON.stringify([
+            const key = (role === "dialog" ? "" : "overlay:") + createHash("sha256").update(JSON.stringify([
               activeBrowser, vp.label, inspection.panelTrigger, inspection.panelSelector, action,
-              ...(panelRole === "dialog" ? [] : [panelRole]),
+              ...(role === "dialog" ? [] : [role]),
               ...(action === "parent" ? [parentOverlay?.panelSelector] : []),
             ])).digest("hex").slice(0, 32);
-            if (options.trackActions) {
+            if (options.trackActions && role === panelRole) {
               const labels = {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
                 "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
@@ -4432,10 +4436,16 @@ export class KikuOracleEngine {
                 "listbox-reopen": "Listbox keyboard reopen",
               };
               describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
-                JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, panelRole]));
+                JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, role]));
             }
             observation.panelChecks.set(key, failed || observation.panelChecks.get(key) === true);
           };
+          // A verified in-flow panel retires its previous popover obligations.
+          if (inspection.inFlowDisclosure && w.kind === "popover") {
+            notePanelCheck("escape", false, "popover");
+            notePanelCheck("return", false, "popover");
+            if (parentOverlay) notePanelCheck("parent", false, "popover");
+          }
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
             if (w.kind === "combobox") {
@@ -4561,7 +4571,7 @@ export class KikuOracleEngine {
               );
             }
 
-            if (w.isModal || inspection.controlledModal) {
+            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -4666,7 +4676,7 @@ export class KikuOracleEngine {
 
           // Close via Escape with staged fallback cleanup
           if (
-            panelRole === "dialog" ||
+            (panelRole === "dialog" && !(inferredDialog && inspection.nonModalNativeDialog)) ||
             panelRole === "popover" ||
             panelRole === "menu" ||
             (panelRole === "combobox" && !wasInitiallyOpen)
@@ -4927,6 +4937,7 @@ export class KikuOracleEngine {
         }
       }
       const deferredGroups = new Set<DiscoveredWidgetDto>();
+      let resetAfterCandidate = false;
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
@@ -4934,12 +4945,13 @@ export class KikuOracleEngine {
             partialReasons.add("budget-exhausted");
             break;
           }
-          if (replay || !(await onWidgetDocument())) {
-            if (!(await restoreWidgetDocument(replay))) {
+          if (replay || resetAfterCandidate || !(await onWidgetDocument())) {
+            if (!(await restoreWidgetDocument(replay || resetAfterCandidate))) {
               await visit.settle(true);
               break;
             }
             earlierClick = false;
+            resetAfterCandidate = false;
           }
           const probeStarted = performance.now();
           const queueReplay = (action?: PanelAction) => {
@@ -4962,6 +4974,7 @@ export class KikuOracleEngine {
           let action: PanelAction | undefined;
           try {
             const match = await resolveWidget(widget, pass);
+            if (widget.adapter === "native-unannotated" && !match?.complete) continue;
             if (pass === "initial" && match && !match.complete) {
               // Waiting on each returning page would spend the budget of unrelated, ready widgets.
               deferredGroups.add(widget);
@@ -4973,6 +4986,21 @@ export class KikuOracleEngine {
               continue;
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
+            if (widget.adapter === "native-unannotated") {
+              await page.evaluate(sel => {
+                const focus = document.activeElement;
+                let changed = false;
+                const observer = new MutationObserver(() => { changed = true; });
+                const options = { subtree: true, attributes: true, childList: true, characterData: true };
+                observer.observe(document, options);
+                const root = window.__kikuProbe.queryComposed(sel)?.getRootNode();
+                if (root && root !== document) observer.observe(root, options);
+                window.__kikuCandidateChanged = () => {
+                  observer.disconnect();
+                  return changed || focus !== document.activeElement;
+                };
+              }, match.target.triggerSelector);
+            }
             await probeWidget(match.target, [], 1, {
               id: widget.id, panelChecks,
               record: (...args) => { pending.push(args); },
@@ -4995,6 +5023,13 @@ export class KikuOracleEngine {
             if (await onWidgetDocument()) throw error;
           }
           if (await onWidgetDocument()) {
+            if (widget.adapter === "native-unannotated") {
+              resetAfterCandidate = await page.evaluate(() => {
+                const changed = window.__kikuCandidateChanged?.();
+                delete window.__kikuCandidateChanged;
+                return Boolean(changed);
+              });
+            }
             publish();
             earlierClick = true;
           } else if (!replay && (earlierClick || (action && pending.length))) {
@@ -6529,6 +6564,7 @@ declare global {
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
+    __kikuCandidateChanged?: () => boolean;
     __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
@@ -6579,6 +6615,8 @@ declare global {
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
+        actualModal?: boolean;
+        nonModalNativeDialog?: boolean;
         inFlowDisclosure?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
