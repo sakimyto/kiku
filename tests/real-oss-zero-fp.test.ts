@@ -551,6 +551,142 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(result.partial).toBe(false);
   });
 
+  const desktop = "1280x800";
+  const mobile = "375x812";
+  for (const [action, status] of [
+    ["location.href='/settings'", 200],
+    ["location.href='/settings'", 404],
+    ["history.pushState({}, '', '/settings')", 200],
+  ] as const) {
+    for (const form of ["", "<form></form>"]) {
+      check(`crawl preserves route after ${action} status=${status} form=${!!form}`, async () => {
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+          const home = new URL(req.url).pathname === "/";
+          const body = home ? `${form}<a href="/settings">Account settings</a>
+            <button onclick="${action}">Settings</button><dialog>Help</dialog>`
+            : '<p id="settings" style="color:#ccc">Faint settings text</p>';
+          return new Response(`<!doctype html><style>button,a{display:inline-block;min-height:48px}</style>${body}`,
+            { status: home ? 200 : status, headers: { "content-type": "text/html" } });
+        } });
+        try {
+          const cli = Bun.spawn(["bun", "src/cli.ts", "verify", server.url.href, "--browser", browser, "--crawl"]);
+          const report = JSON.parse(await new Response(cli.stdout).text());
+          expect(report.routes[0].report).toMatchObject({ finalUrl: server.url.href, httpStatus: 200, partial: false });
+          expect(report.routes.map((r: { route: string }) => r.route)).toEqual(["/", "/settings"]);
+          expect(report.routes[1].report.httpStatus).toBe(status);
+          expect(report.routes[1].report.violations.map((v: { code: string }) => v.code))
+            .toContain(status === 404 ? "HTTP_STATUS_ERROR" : "COMPUTED_CONTRAST_FAIL");
+          expect(await cli.exited).toBe(1);
+        } finally {
+          server.stop(true);
+        }
+      });
+    }
+  }
+
+  for (const sync of ["storage", "BroadcastChannel"]) {
+    const theme = `<button onclick="setTheme('dark')">Dark mode</button>
+      <script>
+        const apply = theme => document.documentElement.className = theme;
+        ${sync === "storage" ? `
+          function setTheme(t){apply(t);localStorage.setItem('theme',t)}
+          addEventListener('storage',e=>{if(e.key==='theme')apply(e.newValue||'light')});
+        ` : `
+          const channel = new BroadcastChannel('theme');
+          function setTheme(t){apply(t);channel.postMessage(t)}
+          channel.onmessage = e => apply(e.data);
+        `}
+      </script>`;
+    check(`cross-tab ${sync} cannot darken a mobile-only dialog`, async () => {
+      const result = await scan(`<style>.dark dialog{background:#111}</style>
+        <button id="launch" type="button">Open</button>
+        <dialog id="d"><p id="account" style="color:#ccc">Account</p></dialog>
+        ${theme}
+        <script>
+          if(innerWidth>640) launch.remove();
+          else {
+            document.querySelector('[onclick]').remove();
+            launch.onclick=()=>d.showModal();
+          }
+        </script>`, { viewports: [desktop, mobile] });
+      expect(result.partial).toBe(false);
+      expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#account");
+    });
+    for (const viewports of [[desktop, mobile], [mobile, desktop]]) {
+      for (const color of ["#333", "#ccc"]) {
+        for (const target of ["er", "tt"]) {
+          check(`cross-tab ${sync} preserves #${target} ${color} at ${viewports}`, async () => {
+            const body = target === "er" ? validationForm(color) : `
+              <dialog>Help</dialog><style>.dark body{background:#111;color:white}
+              #tt{display:none} #b:hover+#tt,#b:focus-visible+#tt{display:block}</style>
+              <button id="b" type="button" aria-describedby="tt">Info</button>
+              <div id="tt" role="tooltip" style="color:${color}">Help text here</div>`;
+            const result = await scan(theme + body, { viewports });
+            expect(result.partial).toBe(false);
+            expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector))
+              .toEqual(color === "#ccc" ? [`#${target}`] : []);
+          });
+        }
+      }
+    }
+  }
+
+  for (const delay of [400, 1200]) {
+    check(`unchanged storage leaves slow viewports loaded at ${delay}ms`, async () => {
+      let loads = 0;
+      const result = await scan(`<dialog>Help</dialog><button>Alpha</button><button onclick="this.dataset.x=1">Beta</button>
+        <script>sessionStorage.setItem("theme","light")</script>`, {
+        viewports: [desktop, mobile], timeoutBudgetMs: 5000,
+        beforeResponse: async path => { if (path === "/") { loads++; await Bun.sleep(delay); } },
+      });
+      expect(result.partial).toBe(false);
+      expect(loads).toBe(2);
+      expect(result.summary.statesExplored).toBe(6);
+    });
+  }
+
+  check("cookie theme cannot darken another viewport", async () => {
+    const result = await scan(`<dialog>Help</dialog><style>.dark body{background:#111;color:white}</style>
+      <button onclick="${toggleTheme};document.cookie='theme=dark'">Dark mode</button>
+      <p style="color:#333">Account</p>
+      <script>if(/theme=dark/.test(document.cookie))document.documentElement.classList.add('dark')</script>`,
+      { viewports: [desktop, mobile] });
+    expect(result.partial).toBe(false);
+    expect(result.violations).toEqual([]);
+  });
+
+  const blockingForm = (submit: string) => `
+    <form novalidate onsubmit="event.preventDefault();${submit}">
+      <label>Name <input required style="height:48px"></label><button>Submit</button>
+    </form>
+    <dialog id="em">Please fill in all fields <button onclick="em.close()">OK</button></dialog>`;
+  for (const color of ["#111", "#ccc"]) {
+    check(`form modal leaves mobile disclosure budget for ${color}`, async () => {
+      const result = await scan(`${blockingForm("em.showModal()")}
+        <style>@media(max-width:640px){#p{color:${color}}}</style>
+        <button type="button">Alpha</button><button type="button">Beta</button>
+        <button aria-expanded="false" aria-controls="p" onclick="p.hidden=!p.hidden;this.setAttribute('aria-expanded',!p.hidden)">More</button>
+        <div id="p" hidden>Panel text</div>`, { viewports: [desktop, mobile], timeoutBudgetMs: 2000 });
+      expect(result.partial).toBe(false);
+      expect(result.violations.filter(v => v.severity === "error").map(v => [v.code, v.target.selector]))
+        .toEqual(color === "#ccc" ? [["COMPUTED_CONTRAST_FAIL", "#p"]] : []);
+    });
+  }
+
+  for (const submit of ["em.showModal()", "cover.hidden=false", "launch.hidden=true", ""]) {
+    check(`recover dialog opener after ${submit || "declared navigation"}`, async () => {
+      const before = submit ? blockingForm(submit) :
+        '<button aria-haspopup="menu" onclick="location.href=\'/other\'">Go</button>';
+      const result = await verify(`${before}
+        <div id="cover" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
+        <button id="launch" type="button">Open</button><script>launch.onclick=()=>d2.showModal()</script>
+        <dialog id="d2"><p id="faint" style="color:#ccc">Faint modal text</p>
+        <button onclick="d2.close()">Close</button></dialog>`);
+      expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#faint");
+      if (!submit) expect(new URL(result.finalUrl!).pathname).toBe("/other");
+    });
+  }
+
   check("speculative clicks leave time for validation on a slow server", async () => {
     let loads = 0;
     const result = await scan(`${validationForm("#ccc")}<button onclick="cov.hidden=false">Menu</button>
