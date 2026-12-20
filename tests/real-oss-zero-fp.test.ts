@@ -11,14 +11,21 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       `${browser} ${name}`, run, 30000);
 
   async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, budget = 8000) {
-    const result = await scan(body, targetSelector, beforeResponse, budget);
+    const result = await scan(body, { targetSelector, beforeResponse, timeoutBudgetMs: budget });
     expect(result.partialReasons).toBeUndefined();
     expect(result.partial).toBe(false);
     if (targetSelector) expect(result.summary.statesExplored).toBeGreaterThan(0);
     return result;
   }
 
-  async function scan(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, timeoutBudgetMs = 8000) {
+  async function scan(body: string, {
+    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"],
+  }: {
+    targetSelector?: string;
+    beforeResponse?: (path: string) => Promise<void>;
+    timeoutBudgetMs?: number;
+    viewports?: string[];
+  }) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
@@ -29,7 +36,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
     try {
-      return await engine.verify({ browser, url: server.url.origin, viewports: ["375x812"],
+      return await engine.verify({ browser, url: server.url.origin, viewports,
         timeoutBudgetMs, ...(targetSelector ? { targetSelector } : {}) });
     } finally {
       server.stop(true);
@@ -120,10 +127,10 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         <div id="cov" hidden style="position:fixed;inset:0;z-index:10"></div>
         <button onclick="d.show()">Next</button><dialog id="d" style="color:#ccc">Faint</dialog>
         <script>if (sessionStorage.loaded && ${throws}) throw new TypeError('null.classList');
-          sessionStorage.loaded=1</script>`, undefined, async path => {
+          sessionStorage.loaded=1</script>`, { beforeResponse: async path => {
           if (path === "/") loads++;
           if (path === "/h") await Bun.sleep(1200);
-        });
+        } });
       expect(loads).toBe(2);
       expect(result.partialReasons).toEqual(throws ? ["page-error"] : undefined);
       expect(result.partial).toBe(throws);
@@ -496,6 +503,69 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       })</script>`, undefined, async path => { if (path === "/hydrate") await Bun.sleep(1200); });
     expect(summary.widgetsDiscovered).toBeGreaterThanOrEqual(4);
     expect(violations.map(v => v.code)).not.toContain("KEYBOARD_NAV_BROKEN");
+  });
+
+  for (const kind of ["JS", "CSS"]) {
+    check(`speculative clicks preserve ${kind} tooltip checks on desktop`, async () => {
+      const events = kind === "JS" ? `onfocus="tt.hidden=false" onblur="tt.hidden=true"
+        onmouseenter="tt.hidden=false" onmouseleave="tt.hidden=true"` : "";
+      const result = await scan(`<dialog>Help</dialog>
+        ${kind === "CSS" ? "<style>#tt{display:none} #b:hover+#tt,#b:focus-visible+#tt{display:block}</style>" : ""}
+        <button id="b" type="button" aria-describedby="tt" ${events}>Info</button>
+        <div id="tt" role="tooltip" ${kind === "JS" ? "hidden" : ""} style="color:#ccc">Help text here</div>`,
+        { viewports: ["1280x800"] });
+      const codes = result.violations.filter(v => v.target.selector === "#tt").map(v => v.code);
+      expect(codes).toContain("COMPUTED_CONTRAST_FAIL");
+      if (kind === "JS") expect(codes).toContain("ESCAPE_NOT_CLOSED");
+      expect(result.partial).toBe(false);
+    });
+  }
+
+  const validationForm = (color: string) => `<dialog>Help</dialog>
+    <style>.dark body{background:#111;color:white}</style>
+    <form novalidate onsubmit="event.preventDefault();er.hidden=false">
+      <label>Name <input id="nm" required style="height:48px"></label><button>Submit</button>
+      <p id="er" hidden style="color:${color}">Required field error</p>
+    </form>`;
+  const toggleTheme = "document.documentElement.classList.toggle('dark')";
+  for (const [label, click] of [
+    ["Toggle theme", toggleTheme],
+    ["Check", "er.hidden=false"],
+    ["Use demo account", "nm.value='demo'"],
+  ]) {
+    check(`speculative clicks preserve empty-submit contrast before ${label}`, async () => {
+      const result = await scan(`${validationForm("#ccc")}<button onclick="${click}">${label}</button>`,
+        { viewports: ["1280x800"] });
+      expect(result.violations.some(v => v.code === "COMPUTED_CONTRAST_FAIL" && v.target.selector === "#er")).toBe(true);
+      expect(result.partial).toBe(false);
+    });
+  }
+
+  check("speculative clicks cannot darken the form or the next viewport", async () => {
+    const result = await scan(`${validationForm("#333")}
+      <button onclick="${toggleTheme};localStorage.setItem('theme','dark')">Toggle theme</button>
+      <p style="color:#333">Account settings</p>
+      <script>if(localStorage.theme==='dark')document.documentElement.classList.add('dark')</script>`,
+      { viewports: ["375x812", "1280x800"] });
+    expect(result.violations).toEqual([]);
+    expect(result.partial).toBe(false);
+  });
+
+  check("speculative clicks leave time for validation on a slow server", async () => {
+    let loads = 0;
+    const result = await scan(`${validationForm("#ccc")}<button onclick="cov.hidden=false">Menu</button>
+      <div id="cov" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>`, {
+      viewports: ["1280x800"], timeoutBudgetMs: 2000,
+      beforeResponse: async path => {
+        if (path === "/") {
+          loads++;
+          await Bun.sleep(900);
+        }
+      },
+    });
+    expect(result.violations.some(v => v.code === "COMPUTED_CONTRAST_FAIL" && v.target.selector === "#er")).toBe(true);
+    expect(result.partial).toBe(false);
+    expect(loads).toBe(1);
   });
 
   check("the last speculative overlay cannot cover form validation", async () => {
