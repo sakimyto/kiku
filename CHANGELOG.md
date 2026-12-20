@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
-- Finish tab checks before trying unmarked buttons. Avoid reloads after inert clicks and clear leftover overlays before form validation.
+- Finish declared widget checks before trying unmarked buttons. Skip optional checks when time runs low. Reload only when a click blocks a later check, and ignore fetch cancellations caused by that reload.
+- Keep Escape checks for modal toggles that also use `aria-expanded`. Exclude text outside an open popup’s scrollport from clipping reports.
 - Respect non-modal `dialog.show()` behavior. Let `delta` confirm repairs when a dialog becomes non-modal or a popover becomes an in-flow disclosure.
 - Keep Escape checks for nested popups while ignoring decorative badges and inline grids in disclosures.
 - Detect clipped inline text without flagging fully displaced replacement text or adjacent heading line boxes. Check contrast for links in disabled labels and text beside disabled inputs.

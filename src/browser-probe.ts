@@ -576,7 +576,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let inFixed = st.position === "fixed";
     let inAbs = st.position === "absolute";
     let anc = el === stopAtRoot ? null : composedParentOf(el);
-    while (anc && anc !== stopAtRoot && anc !== document.body && anc !== document.documentElement) {
+    while (anc && anc !== document.body && anc !== document.documentElement) {
       if (clipLeft >= clipRight || clipTop >= clipBottom) break;
       const ast = getComputedStyle(anc);
       const isFixedCB =
@@ -599,6 +599,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         inFixed = ast.position === "fixed";
         inAbs = ast.position === "absolute";
       }
+      if (anc === stopAtRoot) break;
       anc = composedParentOf(anc);
     }
     return { clipLeft, clipTop, clipRight, clipBottom };
@@ -4716,7 +4717,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // An opener can remove its popup hint when it mounts the panel.
       if (adapter === "aria-generic" && kind === "popover") {
         const hp = el.getAttribute("aria-haspopup");
-        if ((hp && hp !== "false") || el.matches("[commandfor], [popovertarget]")) popupHints.add(el);
+        if ((hp && hp !== "false") || el.matches("[commandfor], [popovertarget], " + modalTriggers)) popupHints.add(el);
         else popupHints.delete(el);
       }
       const id = identifyWidget(el);
@@ -14000,6 +14001,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     formProbeSubmitElements = [];
   }
 
+  function snapshotProbeTargets(selectors) {
+    const available = el => el?.isConnected && isVisible(el) && isComposedVisible(el) &&
+      !hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"]');
+    const cover = el => {
+      const r = el.getBoundingClientRect();
+      const hit = deepElementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return composedContains(el, hit) ? null : hit;
+    };
+    const targets = selectors.map(sel => {
+      const el = queryComposedSelector(sel);
+      return available(el) ? { el, before: cover(el) } : null;
+    });
+    return index => targets.slice(index + 1).some(target => {
+      if (!target) return false;
+      if (!available(target.el)) return true;
+      const after = cover(target.el);
+      return after && after !== target.before;
+    });
+  }
+
   function discoverTestableForms(isMobile, contrastOpts) {
     clearFormProbeState();
     const out = [];
@@ -14326,6 +14347,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     setHoverProbeInstant,
     evalHoverContrast,
     clearHoverProbeAttrs,
+    snapshotProbeTargets,
     discoverTestableForms,
     armFormSubmitNavigationBlock,
     inspectSubmittedForm,

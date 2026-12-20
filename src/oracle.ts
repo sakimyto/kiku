@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, openSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, BrowserContext, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
+import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
@@ -92,6 +92,8 @@ interface DiscoveredWidgetDto {
   textPreview: string | null;
 }
 
+const isDeclaredWidget = (widget: DiscoveredWidgetDto) => widget.adapter !== "native-unannotated";
+
 async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, inputReserveMs = 0, separateVisit }: {
   original: DiscoveredWidgetDto[]; target?: string; maxMs: number; inputMsPerWidget: number; inputReserveMs?: number; separateVisit: boolean;
 }) {
@@ -116,10 +118,11 @@ async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, 
     // passive discovery to browser input before the next recurring tick.
     const reserve = window.__kikuInputReserveMs ?? (widgets.length ? inputReserveMs : 0);
     const observingMs = remaining - reserve - widgets.length * inputMsPerWidget;
-    // An unrelated long-poll must not delay probes after startup has produced widgets.
-    const awaitingGet = load.gets.length > 0 && (!widgets.length || load.pendingTimerGet);
+    // An unmarked button does not establish that the app has mounted its widgets.
+    const hasDeclared = widgets.some(w => w.adapter !== "native-unannotated");
+    const awaitingGet = load.gets.length > 0 && (!hasDeclared || load.pendingTimerGet);
     if (observingMs <= 0 || (!awaitingGet && timer >= observingMs)) {
-      cutOffActivePoll = widgets.length > 0 && (
+      cutOffActivePoll = hasDeclared && (
         (load.nextRecurringTimerMs ?? Infinity) < remaining || load.pendingTimerGet
       );
       break;
@@ -2155,8 +2158,29 @@ export class KikuOracleEngine {
         if (probeBlockingActive) void guardExistingWorker(worker).catch(() => {});
       });
       let lastSyntheticBlockTs = -Infinity;
+      let reloadingOldDocument = false;
+      let lastReloadStartTs = -Infinity;
+      const reloadDocument = async (url: string, timeout: number) => {
+        const committed = (frame: Frame) => {
+          if (frame === page.mainFrame()) reloadingOldDocument = false;
+        };
+        reloadingOldDocument = true;
+        lastReloadStartTs = performance.now();
+        page.on("framenavigated", committed);
+        try {
+          const load = { waitUntil: "domcontentloaded" as const, timeout };
+          if (page.url() !== url) await page.goto(requireHttpUrl(url).href, load);
+          else await page.reload(load);
+        } finally {
+          page.off("framenavigated", committed);
+          reloadingOldDocument = false;
+        }
+      };
       page.on("pageerror", error => {
-        if (observer) return;
+        if (observer || reloadingOldDocument) return;
+        // Firefox and WebKit can deliver the old document's fetch rejection after commit.
+        if (performance.now() - lastReloadStartTs < 1000 &&
+            /AbortError|NetworkError when attempting to fetch|Load failed|Failed to fetch|Fetch is aborted|The operation was aborted|cancelled/i.test(`${error.name}: ${error.message}`)) return;
         const fromBlocked204 = performance.now() - lastSyntheticBlockTs < 1000
           && /unexpected end of json input|json\.parse|json parse error|end of data|unexpected token|did not match the expected pattern/i.test(error.message);
         if (!fromBlocked204) pageErrors.add(error.message);
@@ -2746,7 +2770,7 @@ export class KikuOracleEngine {
         }
         await Promise.all(page.workers().map(guardExistingWorker));
       };
-      return { page, blockWrites, observer };
+      return { page, blockWrites, observer, reloadDocument };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -3277,7 +3301,8 @@ export class KikuOracleEngine {
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
-          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
+          const seal = recovery || widgets.some(w => w.adapter !== "native-unannotated");
+          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(seal) };
         },
         { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
       );
@@ -3295,7 +3320,8 @@ export class KikuOracleEngine {
       const unfinished = hasPendingTimer(initial.loading) || initial.loading.gets.length > 0;
       // Keep an untouched startup document while normal input probes run. If there
       // are no ready widgets, the current page already serves that purpose.
-      if (unfinished && !widgets.length) {
+      const declaredInitial = initial.widgets.filter(isDeclaredWidget);
+      if (unfinished && !declaredInitial.length) {
         try {
           const startup = await page.evaluate(discoverLateWidgets, {
             original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, inputReserveMs, separateVisit: false,
@@ -3543,10 +3569,8 @@ export class KikuOracleEngine {
       const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
         const started = performance.now();
         const timeout = Math.max(1, Math.ceil(budgetMs - (started - probeStart)));
-        const load = { waitUntil: "domcontentloaded" as const, timeout };
         try {
-          if (page.url() !== widgetUrl) await page.goto(requireHttpUrl(widgetUrl).href, load);
-          else if (fresh) await page.reload(load);
+          if (fresh || page.url() !== widgetUrl) await created.reloadDocument(widgetUrl, timeout);
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (!widgetPath(page.url())) return false;
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
@@ -3615,8 +3639,9 @@ export class KikuOracleEngine {
         activeTriggers: ReadonlySet<string> = new Set()
       ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
-        if (performance.now() - probeStart >= budgetMs) {
-          partialReasons.add("budget-exhausted");
+        const speculative = !isDeclaredWidget(w);
+        if (remaining() <= 0) {
+          if (!speculative) partialReasons.add("budget-exhausted");
           return;
         }
         const currentAncestors = new Set(activeTriggers);
@@ -3654,7 +3679,6 @@ export class KikuOracleEngine {
         }, { sel: w.triggerSelector, remember });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
-        const speculative = w.adapter === "native-unannotated";
         const inferredDialog = speculative || w.adapter === "declarative-modal";
         const before = overlay ? await triggerState(inferredDialog) : undefined;
         const wasInitiallyOpen =
@@ -4967,16 +4991,42 @@ export class KikuOracleEngine {
       }
       const deferredGroups = new Set<DiscoveredWidgetDto>();
       let resetAfterCandidate = false;
+      let hasPostCandidateProbes = false;
+      let snapshotDocumentId: number | undefined;
+      const estimateReload = () => Math.max(restoreCostMs, documentLoadMs, 100);
+      const snapshotCandidateTargets = async () => {
+        const current = restored;
+        const selectors = speculativeWidgets.map(w => current
+          ? findRestoredWidget(w, current.widgets)?.target?.triggerSelector ?? ""
+          : w.triggerSelector);
+        hasPostCandidateProbes = await page.evaluate(({ selectors, forms, tips, mobile, co }) => {
+          const probe = window.__kikuProbe;
+          const submits = forms ? probe.discoverTestableForms(mobile, co).map(f => f.submitSelector) : [];
+          const triggers = tips ? probe.discoverTestableTooltips().map(t => t.triggerSelector) : [];
+          window.__kikuTargetsImpaired = probe.snapshotProbeTargets([...selectors, ...submits, ...triggers]);
+          if (forms) probe.clearFormProbeState();
+          if (tips) probe.clearTooltipProbeState();
+          return submits.length + triggers.length > 0;
+        }, {
+          selectors, forms: isPrimary && !options.targetSelector && mode !== "component",
+          tips: isDesktopPrimary && !options.targetSelector && mode !== "component",
+          mobile: isMobile, co: contrastOpts,
+        });
+        snapshotDocumentId = widgetDocumentId;
+      };
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
-          if (performance.now() - probeStart >= budgetMs) {
+          const speculative = !isDeclaredWidget(widget);
+          if (speculative && remaining() <= 150) break;
+          if (remaining() <= 0) {
             partialReasons.add("budget-exhausted");
             break;
           }
           if (replay || resetAfterCandidate || !(await onWidgetDocument())) {
+            if (speculative && remaining() <= estimateReload() + 150) break;
             if (!(await restoreWidgetDocument(replay || resetAfterCandidate))) {
-              await visit.settle(true);
+              if (!speculative) await visit.settle(true);
               break;
             }
             earlierClick = false;
@@ -5005,7 +5055,7 @@ export class KikuOracleEngine {
           let openedDialog = false;
           try {
             const match = await resolveWidget(widget, pass);
-            if (widget.adapter === "native-unannotated" && !match?.complete) continue;
+            if (speculative && (!match?.complete || !match.target)) continue;
             if (pass === "initial" && match && !match.complete) {
               // Waiting on each returning page would spend the budget of unrelated, ready widgets.
               deferredGroups.add(widget);
@@ -5017,22 +5067,10 @@ export class KikuOracleEngine {
               continue;
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
-            if (widget.adapter === "native-unannotated") {
+            if (speculative) {
+              if (snapshotDocumentId !== widgetDocumentId) await snapshotCandidateTargets();
+              if (remaining() <= 150) break;
               candidateTrigger = match.target.triggerSelector;
-              await page.evaluate(sel => {
-                let changed = false;
-                const observer = new MutationObserver(records => {
-                  changed ||= records.some(m => m.type !== "attributes" || !m.attributeName?.startsWith("data-kiku-"));
-                });
-                const options = { subtree: true, attributes: true, childList: true, characterData: true };
-                observer.observe(document, options);
-                const root = window.__kikuProbe.queryComposed(sel)?.getRootNode();
-                if (root && root !== document) observer.observe(root, options);
-                window.__kikuCandidateChanged = () => {
-                  observer.disconnect();
-                  return changed;
-                };
-              }, match.target.triggerSelector);
             }
             const result = await probeWidget(match.target, [], 1, {
               id: widget.id, panelChecks,
@@ -5058,15 +5096,14 @@ export class KikuOracleEngine {
           }
           if (await onWidgetDocument()) {
             if (candidateTrigger) {
-              resetAfterCandidate = await page.evaluate(({ sel, openedDialog }) => {
-                const changed = window.__kikuCandidateChanged?.();
-                delete window.__kikuCandidateChanged;
-                return openedDialog ? window.__kikuProbe.isStillOpen(sel, "native-unannotated", "dialog") : !!changed;
-              }, { sel: candidateTrigger, openedDialog });
+              resetAfterCandidate = await page.evaluate(({ sel, openedDialog, index }) => {
+                return openedDialog ? window.__kikuProbe.isStillOpen(sel, "native-unannotated", "dialog")
+                  : window.__kikuTargetsImpaired!(index);
+              }, { sel: candidateTrigger, openedDialog, index: speculativeWidgets.indexOf(widget) });
             }
             publish();
             earlierClick = true;
-          } else if (!candidateTrigger && !replay && (earlierClick || (action && pending.length))) {
+          } else if (!speculative && !replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
           } else if (pending.length > 0) {
             await visit.settle(true);
@@ -5076,8 +5113,8 @@ export class KikuOracleEngine {
       // Reloading after a speculative click would invalidate pending tab checks.
       const speculativeWidgets: DiscoveredWidgetDto[] = [];
       const inspectDeclaredWidgets = async (batch: DiscoveredWidgetDto[]) => {
-        speculativeWidgets.push(...batch.filter(w => w.adapter === "native-unannotated"));
-        await runPass("initial", batch.filter(w => w.adapter !== "native-unannotated"));
+        speculativeWidgets.push(...batch.filter(w => !isDeclaredWidget(w)));
+        await runPass("initial", batch.filter(isDeclaredWidget));
         await runPass("render", deferredGroups);
         deferredGroups.clear();
       };
@@ -5094,7 +5131,7 @@ export class KikuOracleEngine {
       }
 
       function startCleanObservation() {
-        if (observation || !initial.widgets.length) return;
+        if (observation || !declaredInitial.length) return;
         if (remaining() <= 0) {
           partialReasons.add("budget-exhausted");
           return;
@@ -5111,7 +5148,7 @@ export class KikuOracleEngine {
           observerPage = observer;
           if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
           const startup = await observer.evaluate(discoverLateWidgets, {
-            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
+            original: declaredInitial, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
           if (differentRoute(widgetUrl, observer.url())) await visit.settle(true);
@@ -5200,7 +5237,7 @@ export class KikuOracleEngine {
               if (await onWidgetDocument()) throw error;
             }
           }
-          if (unvisited.size) partialReasons.add(remaining() <= 0 ? "budget-exhausted" : "startup-incomplete");
+          if ([...unvisited].some(isDeclaredWidget)) partialReasons.add(remaining() <= 0 ? "budget-exhausted" : "startup-incomplete");
         }
         await confirmTabs();
         if (retry.size) {
@@ -5224,9 +5261,9 @@ export class KikuOracleEngine {
         }
         if (speculativeWidgets.length) {
           await runPass("initial", speculativeWidgets);
-          if ((resetAfterCandidate || !(await onWidgetDocument())) && remaining() > 0) {
-            if (!(await restoreWidgetDocument(true))) await visit.settle(true);
-            resetAfterCandidate = false;
+          if (hasPostCandidateProbes && remaining() > estimateReload() + 250 &&
+              (resetAfterCandidate || !(await onWidgetDocument()))) {
+            await restoreWidgetDocument(true);
           }
         }
         if (widgets.length === 0) await visit.settle();
@@ -6608,7 +6645,7 @@ declare global {
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
-    __kikuCandidateChanged?: () => boolean;
+    __kikuTargetsImpaired?: (index: number) => boolean;
     __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
@@ -6756,6 +6793,7 @@ declare global {
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => RawFinding | null;
       clearHoverProbeAttrs: () => void;
+      snapshotProbeTargets: (selectors: string[]) => (index: number) => boolean;
       discoverTestableForms: (
         isMobile: boolean,
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
