@@ -3,7 +3,7 @@ import { accessSync, closeSync, constants, existsSync, lstatSync, openSync, stat
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
-import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
+import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
@@ -2079,7 +2079,6 @@ export class KikuOracleEngine {
         };
       }
     });
-    let cookiesChanged = false;
 
     const rawViolations: OracleViolation[] = [];
     const observedChecks = new Map<string, boolean>();
@@ -2806,8 +2805,9 @@ export class KikuOracleEngine {
         if (key) sample.checks.set(key, true);
         recordFinding(sample.findings, finding, viewport, path);
       };
-      let deadline = probeStart + budgetMs;
-      const remaining = () => deadline - performance.now();
+      const remaining = () => probeStart + budgetMs - performance.now();
+      let speculativeReserveMs = 0;
+      const speculativeRemaining = () => remaining() - speculativeReserveMs;
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
@@ -5028,19 +5028,19 @@ export class KikuOracleEngine {
         } catch {
           return null;
         }
-      }, origin);
+      }, origin).catch(() => null);
       let savedStorage: Awaited<ReturnType<typeof readStorage>> = null;
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
           const speculative = !isDeclaredWidget(widget);
-          if (speculative && remaining() <= 150) break;
+          if (speculative && speculativeRemaining() <= 150) break;
           if (remaining() <= 0) {
             partialReasons.add("budget-exhausted");
             break;
           }
           if (replay || resetAfterCandidate || !(await onWidgetDocument())) {
-            if (speculative && remaining() <= estimateReload() + 150) break;
+            if (speculative && speculativeRemaining() <= estimateReload() + 150) break;
             if (!(await restoreWidgetDocument(replay || resetAfterCandidate))) {
               if (!speculative) await visit.settle(true);
               break;
@@ -5086,7 +5086,7 @@ export class KikuOracleEngine {
             if (!match.complete) partialReasons.add("widget-unavailable");
             if (speculative && widget !== speculativeWidgets.at(-1)) {
               if (snapshotDocumentId !== widgetDocumentId) await snapshotCandidateTargets();
-              if (remaining() <= 150) break;
+              if (speculativeRemaining() <= 150) break;
               candidateTrigger = match.target.triggerSelector;
             }
             const result = await probeWidget(match.target, [], 1, {
@@ -5908,22 +5908,28 @@ export class KikuOracleEngine {
         // Phase 2e runs after every parallel viewport has finished its declared checks.
         return async () => {
           if (sequentialViewports) {
-            deadline -= (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250);
+            speculativeReserveMs = (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250);
           }
-          if (remaining() <= 150) return;
+          if (speculativeRemaining() <= 150) return;
           if (await onWidgetDocument()) {
-            resetAfterCandidate = (!sequentialViewports && cookiesChanged) || await page.evaluate(checkTargets =>
+            resetAfterCandidate = await page.evaluate(checkTargets =>
               Boolean(window.__kikuCrossTabDirty || (checkTargets && window.__kikuTargetsImpaired?.(-1))),
-              snapshotDocumentId === widgetDocumentId);
+              snapshotDocumentId === widgetDocumentId).catch(() => false);
           }
           const savedCookies = await context.cookies().catch(() => null);
-          savedStorage = await readStorage().catch(() => null);
+          savedStorage = await readStorage();
           try {
             await runPass("initial", speculativeWidgets);
+          } catch (error) {
+            if (!(error instanceof DocumentChange) && !interruptedDocument(error)) throw error;
           } finally {
             await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.min(200, remaining())) }).catch(() => {});
             if (savedStorage) {
-              if (new URL(page.url()).origin !== savedStorage.origin) {
+              const leftOrigin = (() => {
+                try { return new URL(page.url()).origin !== savedStorage.origin; }
+                catch { return true; }
+              })();
+              if (leftOrigin && remaining() > 50) {
                 await created.reloadDocument(widgetUrl, Math.max(1, Math.ceil(remaining()))).catch(() => {});
               }
               await page.evaluate(({ origin, local, session }) => {
@@ -5937,10 +5943,10 @@ export class KikuOracleEngine {
                 restore(sessionStorage, session);
               }, savedStorage).catch(() => {});
             }
-            if (savedCookies && JSON.stringify(await context.cookies()) !== JSON.stringify(savedCookies)) {
-              cookiesChanged = true;
-              await context.clearCookies();
-              if (savedCookies.length) await context.addCookies(savedCookies);
+            const currentCookies = savedCookies ? await context.cookies().catch(() => null) : null;
+            if (savedCookies && currentCookies && JSON.stringify(currentCookies) !== JSON.stringify(savedCookies)) {
+              await context.clearCookies().catch(() => {});
+              if (savedCookies.length) await context.addCookies(savedCookies).catch(() => {});
             }
           }
         };
@@ -6016,19 +6022,22 @@ export class KikuOracleEngine {
         await clean?.close();
       }
       return async () => {
-        await probeCandidates?.();
-        rawViolations.push(...sample.findings);
-        for (const [key, failed] of sample.checks) {
-          observedChecks.set(key, failed);
-          const detail = sample.actions.get(key);
-          if (detail) actions.set(key, detail);
+        try {
+          await probeCandidates?.();
+        } finally {
+          rawViolations.push(...sample.findings);
+          for (const [key, failed] of sample.checks) {
+            observedChecks.set(key, failed);
+            const detail = sample.actions.get(key);
+            if (detail) actions.set(key, detail);
+          }
+          for (const reason of sample.partialReasons) partialReasons.add(reason);
+          totalStatesExplored += sample.totalStatesExplored;
+          maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
+          totalSuppressed += sample.totalSuppressed;
+          totalSkippedComplexBg += sample.totalSkippedComplexBg;
+          totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
         }
-        for (const reason of sample.partialReasons) partialReasons.add(reason);
-        totalStatesExplored += sample.totalStatesExplored;
-        maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
-        totalSuppressed += sample.totalSuppressed;
-        totalSkippedComplexBg += sample.totalSkippedComplexBg;
-        totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
       };
     };
 
