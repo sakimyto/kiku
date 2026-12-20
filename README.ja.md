@@ -80,7 +80,9 @@ npm パッケージには [Agent Skill](skills/kiku/SKILL.md) が同梱されて
 ### AI エージェント用検証ハーネス（`init --harness` / `hook`）
 
 `init --harness` は Claude Code・Cursor・Codex CLI に検証フックを設定し、`--contract` を指定するとデザイン契約も作成します。
-完了時のブラウザ検査には自動検出したローカル開発 URL を使い、`--url` で変更、`--no-url` で検査を無効にできます。
+Codex CLI では `/hooks` または `[features]` の `hooks = true` でフックを有効にしてください。
+再実行時はクライアントごとに既存の URL を保持します。新規設定時は開発スクリプトとフレームワークの既定値から URL を判定します。
+ポートやプロトコルが不明な場合は `--url` で指定してください。`--no-url` でブラウザ検査を無効にできます。
 サーバー停止中や Chromium 未導入時も静的検査は実行し、ブラウザ検査を再開する方法を表示します。
 
 ```sh
@@ -283,7 +285,7 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 
 | コマンド | 用途 |
 | --- | --- |
-| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` で `.mcp.json` 生成・`--ai`・`--harness [claude\|cursor\|codex\|all]`・`--url <loopback-url>` 対応） |
+| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` での `.mcp.json` 生成・`--ai` 対応）。`--harness [claude\|cursor\|codex\|all]` でフックを導入し、`--contract` で契約も作成。`--url <loopback-url>`・`--no-url` でブラウザ検査を設定。 |
 | `add` | 100 種類のゼロ依存検証済みコンポーネントを出力する（`--format html\|react\|vue`・`--out`・`--list`・`--dry-run`・`--force`） |
 | `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
 | `verify` | 画面・`--routes`・または `--crawl`（`--max-routes N`）で動的 UI 状態を実ブラウザ検査する（`--cmd "npm run dev"` 自動起動・`--screenshots-dir` 失敗証跡 PNG 保存・`--report-html` 証跡埋め込み・`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |

@@ -6,6 +6,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -69,7 +70,7 @@ import {
 } from "./formatters.ts";
 import { generatePlaygroundHtml } from "./playground.ts";
 import { generateGithubCiWorkflow, type KikuPresetName, scaffoldProject } from "./presets.ts";
-import { resolveProjectSources } from "./project-sources.ts";
+import { findContainedContract, resolveProjectSources } from "./project-sources.ts";
 import { detectStack } from "./project-stack.ts";
 import { generateAuditReportHtml } from "./report-html.ts";
 import { generateContractJsonSchema, generateDtcgJsonSchema } from "./schema.ts";
@@ -773,6 +774,9 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     if (seen.has("--max-loops")) parsePositiveIntFlag(args, "--max-loops", "");
     if (seen.has("--budget")) parsePositiveIntFlag(args, "--budget", " in milliseconds");
   }
+  if (cmd === "init" && hasFlag(args, "--no-url") && !seen.has("--harness")) {
+    throw new Error("init --no-url requires --harness");
+  }
   if (cmd === "init" && seen.has("--url")) {
     if (hasFlag(args, "--no-url")) throw new Error("--url and --no-url cannot be used together");
     if (!seen.has("--harness")) throw new Error("init --url requires --harness");
@@ -961,10 +965,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ? (!harnessValue || harnessValue.startsWith("-") ? "all" : (harnessValue as HarnessTarget))
         : undefined;
       const detectedStack = detectStack(dir);
-      const harnessUrlRaw = getFlag(rest, "--url") ?? (harnessTarget ? detectedStack?.devUrl : undefined);
-      const harnessUrl = !hasFlag(rest, "--no-url") && harnessUrlRaw
-        ? validateLoopbackHarnessUrl(harnessUrlRaw)
-        : undefined;
+      const explicitUrl = getFlag(rest, "--url");
+      const disableUrl = hasFlag(rest, "--no-url");
       const includeMcp = hasFlag(rest, "--mcp") || Boolean(harnessTarget);
       const includeCi = hasFlag(rest, "--ci");
       const force = hasFlag(rest, "--force");
@@ -981,17 +983,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       };
       const aiTarget = explicitAiTarget ?? (harnessTarget ? harnessAiMap[harnessTarget] : undefined);
 
+      const harnessOptions = {
+        url: disableUrl ? undefined : explicitUrl ?? detectedStack?.confidentDevUrl ?? undefined,
+        preserveExistingUrl: !disableUrl && explicitUrl === undefined,
+        force,
+      };
       // Preflight harness config validation before writing any contract/MCP/AI files.
-      if (harnessTarget) {
-        planHarnessFiles(dir, harnessTarget, {
-          url: harnessUrl,
-          force,
-        });
-      }
+      if (harnessTarget) planHarnessFiles(dir, harnessTarget, harnessOptions);
 
       const explicitContractRequested = hasFlag(rest, "--contract") || Boolean(preset) || Boolean(brand);
       const discovered = harnessTarget && !explicitContractRequested
-        ? resolveProjectSources({ cwd: dir, target: ".", containWithinCwd: true })
+        ? { contractPath: findContainedContract(dir), containmentRoot: dir }
         : undefined;
       const scaffolded = discovered ? undefined : scaffoldProject(dir, {
         preset,
@@ -1007,6 +1009,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const skippedFiles = [...(scaffolded?.skippedFiles ?? [])];
 
       function writeInitFile(file: string, content: string, overwrite = false) {
+        for (let cur = file; ; cur = dirname(cur)) {
+          const stat = lstatSync(cur, { throwIfNoEntry: false });
+          if (stat && (stat.isSymbolicLink() || (cur === file && stat.nlink > 1))) {
+            skippedFiles.push(file);
+            return;
+          }
+          if (cur === dir) break;
+        }
         mkdirSync(dirname(file), { recursive: true });
         try {
           writeFileSync(file, content, { flag: overwrite ? "w" : "wx" });
@@ -1030,7 +1040,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       if (aiTarget) {
-        const sources = discovered ? { ...discovered, containmentRoot: dir } : {
+        const sources = discovered ?? {
           designMdPath: existsSync(join(dir, "DESIGN.md")) ? join(dir, "DESIGN.md") : undefined,
           themeCssPath: existsSync(join(dir, "theme.css")) ? join(dir, "theme.css") : undefined,
           contractPath: scaffolded?.contractPath,
@@ -1042,11 +1052,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       const harnessRes = harnessTarget
-        ? writeHarnessFiles(dir, harnessTarget, {
-            url: harnessUrl,
-            force,
-          })
+        ? writeHarnessFiles(dir, harnessTarget, harnessOptions)
         : undefined;
+      const harnessUrl = harnessRes?.url;
       if (harnessRes) {
         createdFiles.push(...harnessRes.createdFiles);
         skippedFiles.push(...harnessRes.skippedFiles);
@@ -1056,10 +1064,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku add buttons modal (" + (detectedStack ? "detected format: " + detectedStack.format : "default format: react") + ")",
         "kiku check src --format pretty",
       ] : [];
-      nextSteps.push(
-        "npx playwright-core install chromium",
-        "kiku verify " + (harnessUrl ?? detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl",
-      );
+      nextSteps.push("npx playwright-core install chromium");
+      if (harnessTarget && !disableUrl && !harnessUrl) {
+        nextSteps.push("Set the live stop URL with kiku init --harness " + harnessTarget + " --url http://localhost:<port>");
+      } else {
+        nextSteps.push("kiku verify " + (harnessUrl ?? detectedStack?.devUrl ?? "http://localhost:3000") + " --crawl");
+      }
       if (includeMcp) nextSteps.push("Restart your MCP client so it loads .mcp.json");
       if (harnessRes) {
         if (harnessRes.installedClients.length > 0) {
@@ -1087,7 +1097,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             ...(preset ? { preset } : {}),
             ...(brand ? { brand } : {}),
             ...(aiTarget ? { ai: aiTarget } : {}),
-            ...(harnessTarget ? { harness: harnessTarget } : {}),
+            ...(harnessTarget ? { harness: harnessTarget, mode } : {}),
             ...(harnessUrl ? { harnessUrl } : {}),
             ...(includeMcp ? { mcpConfig } : {}),
             ...(includeMcp && process.platform === "win32" ? {

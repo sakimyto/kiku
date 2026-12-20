@@ -9,6 +9,7 @@ export type DetectedStack = {
   packageJson: string;
   packageManager: "npm" | "pnpm" | "yarn" | "bun";
   devUrl: string | null;
+  confidentDevUrl: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -24,6 +25,24 @@ function detectPackageManager(cwd: string, field: unknown): DetectedStack["packa
   return "npm";
 }
 
+function devServerPort(script: unknown, fallback: number): number | null {
+  if (script === undefined) return fallback;
+  if (typeof script !== "string" || /\$(?:PORT\b|\{)|--(?:experimental-)?https\b/i.test(script)) return null;
+
+  let port: number | undefined;
+  const args = script.split(/[\s;&|]+/);
+  for (const [i, arg] of args.entries()) {
+    const match = /^(?:(?:-p|--port)(?:=(.*))?|PORT=(.*))$/.exec(arg);
+    if (!match) continue;
+    const value = match[1] ?? match[2] ?? args[i + 1];
+    if (!value || !/^(?:\d+|"\d+"|'\d+')$/.test(value)) return null;
+    const n = Number(value.replace(/["']/g, ""));
+    if (n < 1 || n > 65535 || (port !== undefined && port !== n)) return null;
+    port = n;
+  }
+  return port ?? fallback;
+}
+
 export function detectStack(cwd: string): DetectedStack | null {
   const packageJson = resolve(cwd, "package.json");
   let manifest: unknown;
@@ -37,8 +56,13 @@ export function detectStack(cwd: string): DetectedStack | null {
   const { dependencies, devDependencies, peerDependencies, packageManager: declared } = manifest;
   const names = new Set([dependencies, devDependencies, peerDependencies].filter(isRecord).flatMap(deps => Object.keys(deps)));
   const packageManager = detectPackageManager(cwd, declared);
-  const stack = (framework: DetectedStack["framework"], format: ComponentCodeFormat, port?: number): DetectedStack =>
-    ({ framework, format, packageJson, packageManager, devUrl: port === undefined ? null : "http://localhost:" + port });
+  const scripts = isRecord(manifest.scripts) ? manifest.scripts : {};
+  const stack = (framework: DetectedStack["framework"], format: ComponentCodeFormat, port?: number): DetectedStack => {
+    const detected = port === undefined ? null : devServerPort(scripts.dev ?? scripts.start, port);
+    const confidentDevUrl = detected === null ? null : "http://localhost:" + detected;
+    const devUrl = confidentDevUrl ?? (port === undefined ? null : "http://localhost:" + port);
+    return { framework, format, packageJson, packageManager, devUrl, confidentDevUrl };
+  };
 
   if (names.has("next")) return stack("next", "react", 3000);
   if (names.has("nuxt")) return stack("nuxt", "vue", 3000);

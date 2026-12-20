@@ -32,6 +32,7 @@ const NORMALIZED_LOOPBACK_URL_RE =
   /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/[A-Za-z0-9._/@:+-]*)?(?:\?[A-Za-z0-9._/@:+&=-]*)?$/;
 
 export interface WriteHarnessOptions {
+  readonly preserveExistingUrl?: boolean;
   readonly url?: string;
   readonly strictPolicy?: boolean;
   readonly force?: boolean;
@@ -171,23 +172,42 @@ export function buildHarnessHookCommand(
 }
 
 /** Identify whether a configured hook command is an unmodified kiku-managed hook command. */
-export function isKikuHookCommand(command: unknown, client: HarnessClient, event: HookEvent): boolean {
-  if (typeof command !== "string") return false;
+function parseKikuHookCommand(command: unknown, client: HarnessClient, event: HookEvent): { url?: string } | null {
+  if (typeof command !== "string") return null;
   const trimmed = command.trim();
-  if (/[;|`$<>()\r\n\\]/.test(trimmed)) return false;
+  if (/[;|`$<>()\r\n\\]/.test(trimmed)) return null;
   const prefix = "(?:npx\\s+(?:-y\\s+)?(?:-p\\s+@sakimyto\\/kiku\\s+-p\\s+playwright-core\\s+kiku|@sakimyto\\/kiku|kiku)|kiku)";
   const urlPart = event === "stop" ? '(?:\\s+--url\\s+(?:"([^"\\s\']+)"|([^\\s"\'&]+)))?' : "";
   const match = new RegExp(`^${prefix}\\s+hook\\s+${client}\\s+${event}${urlPart}(?:\\s+--strict-policy)?$`).exec(trimmed);
-  if (!match) return false;
+  if (!match) return null;
   const rawUrl = match[1] ?? match[2];
-  if (rawUrl !== undefined) {
-    try {
-      validateLoopbackHarnessUrl(rawUrl);
-    } catch {
-      return false;
+  if (rawUrl === undefined) return {};
+  try {
+    return { url: validateLoopbackHarnessUrl(rawUrl) };
+  } catch {
+    return null;
+  }
+}
+
+export function isKikuHookCommand(command: unknown, client: HarnessClient, event: HookEvent): boolean {
+  return parseKikuHookCommand(command, client, event) !== null;
+}
+
+function existingStopUrl(config: Record<string, unknown>, client: HarnessClient): string | undefined {
+  const hooks = ownProp(config, "hooks");
+  if (!isPlainObject(hooks)) return;
+  const rules = ownProp(hooks, client === "cursor" ? "stop" : "Stop");
+  if (!Array.isArray(rules)) return;
+  for (const rule of rules) {
+    if (!isPlainObject(rule)) continue;
+    const entries = client === "cursor" ? [rule] : ownProp(rule, "hooks");
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!isPlainObject(entry)) continue;
+      const url = parseKikuHookCommand(ownProp(entry, "command"), client, "stop")?.url;
+      if (url) return url;
     }
   }
-  return true;
 }
 
 function matcherCoversRequired(existingMatcher: unknown, requiredMatcher: string): boolean {
@@ -448,6 +468,7 @@ function buildHarnessPlan(
   };
 
   const actions: PlannedHarnessAction[] = [];
+  const installedUrls = new Set<string | undefined>();
   const installedClients: HarnessClient[] = [];
   const refusedClients: HarnessClient[] = [];
   const createdFiles: string[] = [];
@@ -491,13 +512,15 @@ function buildHarnessPlan(
 
       const existingRaw = readFileSync(outPath, "utf8");
       let merged: Record<string, unknown>;
+      let url = normalizedUrl;
       try {
         const parsed: unknown = JSON.parse(existingRaw);
         if (!isPlainObject(parsed)) {
           throw new Error("root must be a JSON object");
         }
+        if (options.preserveExistingUrl) url = existingStopUrl(parsed, client) ?? normalizedUrl;
         merged = mergeHarnessConfig(client, relPath, parsed, {
-          url: normalizedUrl,
+          url,
           strictPolicy: options.strictPolicy,
         });
       } catch (err) {
@@ -506,13 +529,14 @@ function buildHarnessPlan(
           throw new Error(`Cannot safely merge kiku hooks into ${relPath}: ${msg}. Re-run with --force to replace.`);
         }
         merged = mergeHarnessConfig(client, relPath, {}, {
-          url: normalizedUrl,
+          url,
           strictPolicy: options.strictPolicy,
         });
       }
 
       const nextRaw = JSON.stringify(merged, null, 2) + "\n";
       installedClients.push(client);
+      installedUrls.add(url);
       if (nextRaw === existingRaw) {
         actions.push({ client, outPath, status: "unchanged" });
         skippedFiles.push(outPath);
@@ -530,9 +554,11 @@ function buildHarnessPlan(
     const nextRaw = JSON.stringify(merged, null, 2) + "\n";
     actions.push({ client, outPath, status: "create", content: nextRaw });
     installedClients.push(client);
+    installedUrls.add(normalizedUrl);
     createdFiles.push(outPath);
   }
 
+  const url = installedUrls.size === 1 ? [...installedUrls][0] : normalizedUrl;
   return {
     absDir,
     actions,
@@ -543,7 +569,7 @@ function buildHarnessPlan(
       createdFiles,
       updatedFiles,
       skippedFiles,
-      ...(normalizedUrl ? { url: normalizedUrl } : {}),
+      ...(url ? { url } : {}),
     },
   };
 }
@@ -843,7 +869,7 @@ function formatLiveErrorLine(v: OracleViolation): string {
   const action = v.fixHint.suggestedActions[0]
     ? ` -> ${truncateInline(v.fixHint.suggestedActions[0], 100)}`
     : "";
-  const steps = v.statePath.length ? ` [steps: ${truncateInline(v.statePath.join(" -> "), 90)}]` : "";
+  const steps = v.statePath.length ? ` [steps: ${truncateInline(v.statePath.join(" -> "), 60)}]` : "";
   return `- [live] ${v.code} (${v.viewport})${steps} ${truncateInline(where, 60)}: ${truncateInline(v.fixHint.cause, 120)}${action}`;
 }
 
@@ -878,24 +904,23 @@ export function formatHookFeedback(
     }
   }
 
-  const lines: string[] = [
-    `kiku verification failed (${sortedStatic.length} static, ${sortedLive.length} live error(s)):`,
+  const header = `kiku verification failed (${sortedStatic.length} static, ${sortedLive.length} live error(s)):`;
+  const footer = sortedLive.length > 0 && options.url
+    ? `Recheck: kiku verify "${options.url}" --block-mutations always --format compact`
+    : "Recheck: npx @sakimyto/kiku check --format pretty";
+  const lines = [
     ...sortedStatic.slice(0, takeStatic).map((d) => formatStaticErrorLine(d, options.cwd)),
     ...sortedLive.slice(0, takeLive).map((v) => formatLiveErrorLine(v)),
   ];
-
-  const hidden = sortedStatic.length - takeStatic + (sortedLive.length - takeLive);
-  if (hidden > 0) lines.push(`...and ${hidden} more error(s).`);
-
-  lines.push(
-    sortedLive.length > 0 && options.url
-      ? `Recheck: kiku verify "${options.url}" --block-mutations always --format compact`
-      : "Recheck: npx @sakimyto/kiku check --format pretty"
-  );
-
-  const joined = lines.join("\n");
-  if (joined.length <= maxChars) return joined;
-  return joined.slice(0, Math.max(0, maxChars - 3)) + "...";
+  while (true) {
+    const hidden = sortedStatic.length + sortedLive.length - lines.length;
+    const summary = hidden ? `...and ${hidden} more error(s).\n` : "";
+    const tail = summary + footer;
+    const body = [header, ...lines].join("\n");
+    if (body.length + 1 + tail.length <= maxChars) return body + "\n" + tail;
+    if (!lines.length) return tail.length <= maxChars ? tail : footer.slice(0, maxChars);
+    lines.pop();
+  }
 }
 
 function checkStopLoopGuard(
@@ -1093,11 +1118,12 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
       } catch (err) {
         if (!(err instanceof Error)) throw err;
         const msg = err.message;
-        if (msg.includes("playwright-core") || (msg.includes("Playwright") && msg.includes("executable"))) {
+        if (/Cannot find (?:module|package) ['"]playwright-core['"]|ERR_MODULE_NOT_FOUND.*playwright-core/i.test(msg) ||
+            /Executable doesn't exist|download new browsers|npx playwright(?:-core)? install/i.test(msg)) {
           const browser = options.browser ?? "chromium";
           const name = { chromium: "Chromium", firefox: "Firefox", webkit: "WebKit" }[browser];
           stderrNote = `kiku hook: live browser probe skipped (${name} not installed; run "npx playwright-core install ${browser}").`;
-        } else if (isNavigationError(err)) {
+        } else if (isNavigationError(err) || /browserType\.launch|Failed to launch|Target page, context or browser has been closed/i.test(msg)) {
           stderrNote = `kiku hook: live browser probe skipped (${truncateInline(msg, 120)}).`;
         } else {
           throw err;
