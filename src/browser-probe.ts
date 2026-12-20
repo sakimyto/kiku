@@ -14002,23 +14002,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function snapshotProbeTargets(selectors) {
-    const available = el => el?.isConnected && isVisible(el) && isComposedVisible(el) &&
-      !hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"]');
+    const activeModals = () => collectShadowRoots(document, false).flatMap(root =>
+      Array.from(root.querySelectorAll("dialog:modal")));
+    const available = (el, modals) => el?.isConnected && isVisible(el) && isComposedVisible(el) &&
+      !hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"]') &&
+      modals.every(modal => composedContains(modal, el));
     const cover = el => {
       const r = el.getBoundingClientRect();
       const hit = deepElementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return composedContains(el, hit) ? null : hit;
     };
+    const initialModals = activeModals();
     const targets = selectors.map(sel => {
       const el = queryComposedSelector(sel);
-      return available(el) ? { el, before: cover(el) } : null;
+      return available(el, initialModals) ? { el, before: cover(el) } : null;
     });
-    return index => targets.slice(index + 1).some(target => {
-      if (!target) return false;
-      if (!available(target.el)) return true;
-      const after = cover(target.el);
-      return after && after !== target.before;
-    });
+    return index => {
+      const modals = activeModals();
+      return targets.slice(index + 1).some(target => {
+        if (!target) return false;
+        if (!available(target.el, modals)) return true;
+        const after = cover(target.el);
+        return after && after !== target.before;
+      });
+    };
   }
 
   function discoverTestableForms(isMobile, contrastOpts) {
