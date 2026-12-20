@@ -2088,7 +2088,9 @@ export class KikuOracleEngine {
       }
 
       const noteCookie = (name: string, value: string | null) => {
-        const owner = window.top || window;
+        let owner: Window = window;
+        try { if (window.top && window.top.location.origin === window.location.origin) owner = window.top; }
+        catch {}
         (owner.__kikuScriptCookieLog ??= []).push([name, value]);
         void owner.__kikuNoteScriptCookie?.(name, value);
       };
@@ -2105,8 +2107,11 @@ export class KikuOracleEngine {
             const separator = pair.indexOf("=");
             const name = separator < 0 ? "" : pair.slice(0, separator).trim();
             const cookies: string = get.call(this);
-            const current = cookies.split(/;\s*/).find(item => item.startsWith(name + "="));
-            noteCookie(name, current?.slice(name.length + 1) ?? null);
+            const items = cookies ? cookies.split(/;\s*/) : [];
+            const current = name === ""
+              ? items.find(item => item.length > 0 && !item.includes("="))
+              : items.find(item => item.startsWith(name + "="))?.slice(name.length + 1);
+            noteCookie(name, current ?? null);
           },
         });
       }
@@ -2115,8 +2120,9 @@ export class KikuOracleEngine {
         CookieStore.prototype.set = async function(...args: [string, string] | [CookieInit]) {
           await Reflect.apply(set, this, args);
           if (!inSpeculativePhase()) return;
-          if (args.length === 2) noteCookie(args[0], args[1]);
-          else noteCookie(args[0].name, args[0].value);
+          const name = args.length === 2 ? args[0] : args[0].name;
+          const current = await this.get(name).catch(() => null);
+          noteCookie(name, current?.value ?? null);
         };
         CookieStore.prototype.delete = async function(input: string | CookieStoreDeleteOptions) {
           await Reflect.apply(remove, this, [input]);
