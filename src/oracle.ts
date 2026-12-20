@@ -2364,10 +2364,10 @@ export class KikuOracleEngine {
           await route.abort("blockedbyclient");
           return;
         }
+        const nonSessionResource = ["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType());
         // A local 204 keeps the document alive even for external links on Firefox.
         if (blockSpeculativeNavigations && !isKikuReloadRequest(req) &&
-            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) ||
-             (!["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType()) && isSessionAction(reqUrl)))) {
+            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) || (!nonSessionResource && isSessionAction(reqUrl)))) {
           lastSyntheticBlockTs = performance.now();
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.fulfill({ status: 204, body: "" });
@@ -2432,7 +2432,12 @@ export class KikuOracleEngine {
             return;
           }
           if (loopbackOnly && /^https?:/i.test(reqUrl)) {
-            await handleLoopbackFetch(route, req, method, reqUrl, url => blockSpeculativeNavigations && isSessionAction(url));
+            const guardRedirect = !nonSessionResource && !isKikuReloadRequest(req);
+            await handleLoopbackFetch(route, req, method, reqUrl, guardRedirect ? url => {
+              if (!blockSpeculativeNavigations || !isSessionAction(url)) return false;
+              lastSyntheticBlockTs = performance.now();
+              return true;
+            } : undefined);
             return;
           }
           await route.continue();
