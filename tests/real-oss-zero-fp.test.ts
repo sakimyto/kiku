@@ -604,6 +604,93 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     });
   }
 
+  // Valid 1x1 solid #111111 PNG so both <img> decoding and dark CSS background contrast succeed when loaded.
+  const darkPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+    "base64",
+  );
+  for (const [assetName, lazy] of [
+    ["sign-out.png", false],
+    ["logout.png", true],
+    ["user.png", false],
+  ] as const) {
+    check(`image optimizer query url for ${assetName} lazy=${lazy} is not blocked as logout`, async () => {
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/_next/image") {
+          return new Response(darkPng, { headers: { "content-type": "image/png" } });
+        }
+        const imgUrl = `/_next/image?url=${encodeURIComponent("/" + assetName)}&w=48&q=75`;
+        const heroUrl = `/_next/image?url=${encodeURIComponent("/" + assetName.replace(".png", "-hero.png"))}&w=400&q=75`;
+        return new Response(`<!doctype html><style>button,a{display:inline-block;min-height:48px;min-width:80px}
+          #hero{background:#fff url('${heroUrl}') repeat;color:#fff;padding:12px}</style>
+          ${lazy ? "" : `<button type="button" onclick="cov.hidden=false">Cover</button>${cover}`}
+          <button id="account" type="button">Profile</button>
+          <dialog id="d"><div id="hero">White on dark image</div>
+            <a href="#one">One</a><a href="#two"><img src="${imgUrl}" width="48" height="48" alt="Icon" ${lazy ? 'loading="lazy"' : ""}></a>
+            <button type="button" onclick="d.close()">Close</button></dialog>
+          <script>account.addEventListener("click",()=>d.showModal())</script>`,
+          { headers: { "content-type": "text/html" } });
+      } });
+      try {
+        const result = await engine.verify({ browser, url: server.url.href, viewports: [desktop, mobile], timeoutBudgetMs: 8000 });
+        expect(result.partialReasons).toBeUndefined();
+        expect(result.partial).toBe(false);
+        expect(result.violations.filter(v => v.code === "BROKEN_MEDIA" || v.code === "COMPUTED_CONTRAST_FAIL")).toEqual([]);
+      } finally {
+        server.stop(true);
+      }
+    });
+  }
+
+  check("startup data fetch, iframe and worker under /unsubscribe/ survive dialog reload", async () => {
+    let loads = 0;
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/unsubscribe/options") {
+        return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+      }
+      if (path === "/unsubscribe/embed") {
+        return new Response("<!doctype html><p id='emb'>ready</p>", { headers: { "content-type": "text/html" } });
+      }
+      if (path === "/unsubscribe/worker") {
+        return new Response("postMessage('ready');", { headers: { "content-type": "text/javascript" } });
+      }
+      loads++;
+      return new Response(`<!doctype html><style>button{min-height:48px;min-width:80px}dialog{background:white}#faint{color:#ccc}</style>
+        <button type="button" onclick="cov.hidden=false">Cover</button>${cover}
+        <button id="launch" type="button">Details</button>
+        <iframe id="fr" src="/unsubscribe/embed"></iframe>
+        <dialog id="d"><p id="faint">Faint</p><button type="button" onclick="d.close()">Close</button></dialog>
+        <script>
+          const ready = Promise.all([
+            fetch('/api/unsubscribe/options').then(r => { if (r.status !== 200) throw new Error('bad status ' + r.status); return r.json(); }),
+            new Promise((resolve, reject) => {
+              fr.addEventListener('load', () => {
+                if (!fr.contentDocument?.getElementById('emb')) reject(new Error('blank iframe'));
+                else resolve(true);
+              });
+            }),
+            new Promise((resolve, reject) => {
+              const w = new Worker('/unsubscribe/worker');
+              w.onmessage = () => resolve(true);
+              w.onerror = () => reject(new Error('worker blocked'));
+            }),
+          ]);
+          ready.then(() => { launch.onclick = () => d.showModal(); });
+        </script>`, { headers: { "content-type": "text/html" } });
+    } });
+    try {
+      const result = await engine.verify({ browser, url: new URL("/unsubscribe/", server.url).href, viewports: [mobile], timeoutBudgetMs: 8000 });
+      expect(loads).toBeGreaterThan(1);
+      expect(result.partialReasons).toBeUndefined();
+      expect(result.partial).toBe(false);
+      expect(result.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector)).toEqual(["#faint"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   for (const [name, crawl, delay, buttons] of [
     ["iframe logout during authenticated crawl", true, 0,
       `<button onclick="document.getElementById('f').src='/logout'">Account</button><iframe id="f" hidden></iframe>`],
