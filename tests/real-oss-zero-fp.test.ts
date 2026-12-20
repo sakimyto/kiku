@@ -35,6 +35,10 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     ["definition", '<dd id="panel">Details</dd>', 'aria-haspopup="false"', false],
     ["wrapper", '<section style="position:fixed"><div id="panel">Details</div></section>', "", true],
     ["dialog", '<div role="dialog" id="panel">Details</div>', "", true],
+    ["floating child", '<div id="panel">Details<span style="position:absolute">Actions</span></div>', "", true],
+    ["menu child", '<div id="panel">Details<div role="menu">Actions</div></div>', "", true],
+    ["hidden menu", '<div id="panel">Details<div hidden role="menu">Actions</div></div>', "", false],
+    ["shadow menu", '<div id="panel">Details<div id="host"></div></div><script>host.attachShadow({mode:"open"}).innerHTML="<div role=menu>Actions</div>"</script>', "", true],
     ["hint", '<div id="panel">Details</div>', 'aria-haspopup="true"', true],
     ["removed hint", '<div id="panel">Details</div>', 'aria-haspopup="true"', true],
   ] as const) {
@@ -143,4 +147,196 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       else expect(violations).toEqual([]);
     });
   }
+
+  for (const hint of ["", 'data-modal-target="d"']) {
+    check(`non-modal show() needs neither containment nor Escape (${hint || "anonymous"})`, async () => {
+      const { summary, violations } = await verify(`<button ${hint} onclick="d.show()">Show</button>
+        <a href="#">Outside</a><dialog id="d"><button onclick="d.close()">Close</button></dialog>`);
+      expect(summary.widgetsDiscovered).toBe(1);
+      expect(violations.filter(v => /^(FOCUS_|ESCAPE_)/.test(v.code))).toEqual([]);
+    });
+    check(`non-modal role dialog still needs Escape (${hint || "anonymous"})`, async () => {
+      const { violations } = await verify(`<button ${hint} onclick="d.hidden=false;inside.focus()">Show</button>
+        <a href="#">Outside</a><div role="dialog" hidden id="d"><button id="inside">Close</button></div><dialog></dialog>`);
+      expect(violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+      expect(violations.map(v => v.code)).not.toContain("FOCUS_TRAP_ESCAPE");
+    });
+  }
+
+  for (const [fault, code] of [
+    ["entry", "FOCUS_NOT_MOVED_IN"],
+    ["trap", "FOCUS_TRAP_ESCAPE"],
+    ["return", "FOCUS_NOT_RESTORED"],
+  ] as const) {
+    check(`showModal() retains its ${fault} check`, async () => {
+      const { violations } = await verify(`<button id="launch">Show</button><a href="#" id="away">Outside</a>
+        <dialog id="d"><button id="inside">Close</button></dialog>
+        <script>
+          document.getElementById('launch').onclick=()=>{d.showModal();if('${fault}'==='entry')inside.blur()};
+          d.onkeydown=e=>{
+            if(e.key==='Tab' && '${fault}'==='trap'){e.preventDefault();d.close();away.focus()}
+            if(e.key==='Escape' && '${fault}'==='return'){e.preventDefault();d.close();away.focus()}
+          };
+        </script>`);
+      expect(violations.map(v => v.code)).toContain(code);
+    });
+  }
+
+  for (const fault of ["none", "entry", "escape", "return"]) {
+    check(`custom MicroModal link with ${fault} fault`, async () => {
+      const { summary, violations } = await verify(`<a data-custom-open="other">Unrelated</a><div id="other"></div>
+        <a id="launch" tabindex="0" data-custom-open="modal-1">Demo Modal</a>
+        <div class="modal" id="modal-1" aria-hidden="true" hidden><div id="inner" role="dialog" aria-modal="true">
+          <button id="inside">Close</button></div></div><a id="away" href="#">Outside</a>
+        <script>const m=document.querySelector('.modal');
+          const launch=document.getElementById('launch'),inside=document.getElementById('inside'),away=document.getElementById('away');
+          launch.onclick=()=>{m.hidden=false;m.removeAttribute('aria-hidden');${fault === "entry" ? "away.focus()" : "inside.focus()"}};
+          document.onkeydown=e=>{
+            if(e.key==='Tab' && '${fault}'!=='escape') { e.preventDefault();inside.focus() }
+            if(e.key==='Escape' && '${fault}'!=='escape'){m.hidden=true;${fault === "return" ? "away" : "launch"}.focus()}
+          }</script>`);
+      expect(summary.widgetsDiscovered).toBe(1);
+      const codes = violations.map(v => v.code);
+      if (fault === "none") expect(codes.filter(c => /^(FOCUS_|ESCAPE_)/.test(c))).toEqual([]);
+      if (fault === "entry") expect(codes).toContain("FOCUS_NOT_MOVED_IN");
+      if (fault === "escape") {
+        expect(codes).toContain("FOCUS_TRAP_ESCAPE");
+        expect(codes).toContain("ESCAPE_NOT_CLOSED");
+      }
+      if (fault === "return") expect(codes).toContain("FOCUS_NOT_RESTORED");
+    });
+  }
+
+  check("a modal wrapper with only is-open still needs Escape", async () => {
+    const { violations } = await verify(`<a data-custom-open="m" onclick="m.hidden=false;m.classList.add('is-open')">Demo</a>
+      <div hidden id="m" class="modal"><button>Close</button></div>`);
+    expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#m");
+  });
+
+  check("lazy dialog link survives a missing mount point", async () => {
+    const { violations } = await verify(`<a href="#" aria-haspopup="dialog" data-toggle="modal" data-target="#m"
+      onclick="document.body.insertAdjacentHTML('beforeend','<dialog id=m>Lazy</dialog>');m.showModal();m.oncancel=e=>e.preventDefault();return false">Launch</a>`);
+    expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#m");
+  });
+
+  check("explicit dialogs survive destructive markers while speculative openers stay out", async () => {
+    const { summary, violations } = await verify(`<button data-destructive aria-haspopup="dialog" aria-controls="d"
+      onclick="d.hidden=false">Launch</button><div id="d" role="dialog" hidden>Contents</div>
+      <div data-destructive><button data-modal-toggle="d">Delete</button><button aria-expanded="false">Erase</button>
+      <button>Remove</button></div><dialog></dialog>`);
+    expect(summary.widgetsDiscovered).toBe(1);
+    expect(violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+  });
+
+  check("a toggle inside its Flowbite modal is not an opener", async () => {
+    const { summary } = await verify(`<div id="m" role="dialog"><button data-modal-toggle="m">Close</button></div>`);
+    expect(summary.widgetsDiscovered).toBe(0);
+  });
+
+  check("declared popovers run before a speculative click can delete them", async () => {
+    const { violations } = await verify(`<button onclick="document.getElementById('toggle')?.remove()">Other</button><dialog></dialog>
+      <button id="toggle" aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Open</button>
+      <div id="p" hidden>Options</div>`);
+    expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#p");
+  });
+
+  check("a speculative overlay cannot obstruct the next candidate", async () => {
+    const { violations } = await verify(`<button onclick="cover.hidden=false">Other</button>
+      <div id="cover" hidden style="position:fixed;inset:0;z-index:10"></div>
+      <button onclick="d.show()">Next</button><dialog id="d" style="color:#ccc">Faint</dialog>`);
+    expect(violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#d");
+  });
+
+  check("an obstructed speculative button leaves the scan complete", async () => {
+    await verify(`<button>Covered</button><dialog></dialog><div style="position:fixed;inset:0"></div>`);
+  });
+
+  check("candidate identity survives navigation and a disappearing banner", async () => {
+    const { violations } = await verify(`<button id="banner">Banner</button>
+      <button onclick="sessionStorage.dismissed=1;location.href='/next'">Navigate</button>
+      <button onclick="two.show()">Two</button><button onclick="three.show()">Three</button>
+      <dialog id="two" style="color:#ccc">Two</dialog><dialog id="three" style="color:#ccc">Three</dialog>
+      <script>if(sessionStorage.dismissed)banner.remove()</script>`);
+    expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector).sort()).toEqual(["#three", "#two"]);
+  });
+
+  for (const acceptBaseline of [false, true]) {
+    check(`disclosure completes old popover checks with acceptBaseline=${acceptBaseline}`, async () => {
+      let position = "absolute";
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+        `<button aria-expanded="false" aria-controls="p" onclick="p.hidden=false;this.setAttribute('aria-expanded','true')">Show</button>
+        <div hidden id="p" style="position:${position}">Details</div>`, { headers: { "content-type": "text/html" } }) });
+      try {
+        const opts = { browser, url: server.url.origin, viewports: ["375x812"], timeoutBudgetMs: 8000 };
+        const baseline = await engine.verify(opts);
+        const id = baseline.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.id;
+        expect(id).toBeDefined();
+        position = "static";
+        const result = await engine.verify({ ...opts, acceptBaseline });
+        expect(result.partialReasons).toBeUndefined();
+        expect(result.partial).toBe(false);
+        expect(result.delta?.fixed).toContain(id!);
+        expect((await engine.verify(opts)).delta?.fixed).toEqual([]);
+      } finally {
+        server.stop(true);
+      }
+    });
+  }
+
+  check("only enabled checkbox labels require contrast", async () => {
+    const labels = `<label><input type="checkbox" disabled><span style="color:#bbb">Toggle</span></label>
+      <label><input type="checkbox"><span id="active" style="color:#bbb">Toggle</span></label>
+      <label for="inactive" style="color:#bbb">External</label><input id="inactive" disabled>`;
+    for (const body of [labels, `<button aria-controls="p" aria-expanded="false" onclick="p.hidden=false">Show</button><div id="p" hidden>${labels}</div>`]) {
+      const { violations } = await verify(body);
+      expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector)).toEqual(["#active"]);
+    }
+  });
+
+  check("inline text clips on either edge and across lines without counting slider tracks", async () => {
+    const { violations } = await verify(`<style>.clip{overflow:hidden;width:90px;white-space:nowrap}</style>
+      <div class="clip" id="mixed">Hi <b>very long bold clipped text</b></div>
+      <div class="clip" id="nested"><span style="display:contents"><b>only bold clipped text</b></span></div>
+      <a class="clip" id="wrapped" style="display:block;white-space:normal;height:20px;min-height:0"><span>multi line wrapped link text</span></a>
+      <div class="clip" id="rotated" style="transform:rotate(90deg);transform-origin:top left"><b>Long rotated text</b></div>
+      <div class="clip" id="left" style="text-indent:-40px">Indented</div>
+      <div class="clip"><span style="display:inline-flex;width:500px">Slider track</span></div>`);
+    expect(violations.filter(v => v.code === "TEXT_OVERFLOW_CLIP" && v.statePath.includes("initial"))
+      .map(v => v.target.selector).sort()).toEqual(["#left", "#mixed", "#nested", "#rotated", "#wrapped"]);
+  });
+
+  check("hidden images do not require names, visible images do", async () => {
+    const { violations } = await verify(`<img id="hidden" style="visibility:hidden" width="48" height="48">
+      <img id="shown" width="48" height="48">`);
+    expect(violations.filter(v => v.code === "MISSING_ACCESSIBLE_NAME").map(v => v.target.selector)).toEqual(["#shown"]);
+  });
+
+  check("shadow text respects clipping at the host and its ancestor", async () => {
+    const { violations } = await verify(`<div id="host" style="width:50px;overflow:hidden"></div>
+      <div style="width:50px;overflow:hidden"><div id="ancestor"></div></div><div id="plain"></div>
+      <script>for(const el of [host,ancestor,plain]) el.attachShadow({mode:"open"}).innerHTML=
+        '<div style="margin-left:80px;width:100px;color:#bbb">Faint</div>'</script>`);
+    expect(violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector)).toEqual(["#plain >>> div"]);
+  });
+
+  check("subpixel heading contact excludes negative margins, absolute boxes and deep collisions", async () => {
+    const { violations } = await verify(`<style>section{position:relative;margin-bottom:40px;width:900px}
+      h2,h3{font:20px Arial;margin:0}</style>
+      ${["touch", "negative", "negative4", "absolute", "deep", "collapsed"].map(id =>
+        `<section><h2>Stack</h2><h3 id="${id}">Buttons stack</h3></section>`).join("")}
+      <script>
+      const r=document.createRange();r.selectNodeContents(document.querySelector('h2'));
+      const h=r.getBoundingClientRect().height;
+      for(const section of document.querySelectorAll('section')){
+        const [a,b]=section.children;
+        a.style.lineHeight=b.style.lineHeight=(h-(b.id==='deep'?5:2))+'px';
+        b.style.position=b.id==='absolute'?'absolute':'relative';
+        if(b.id==='negative')b.style.marginTop='-3px';
+        if(b.id==='negative4')b.style.marginTop='-4px';
+        if(b.id==='collapsed'){a.style.height='10px';b.style.marginTop='-4px';continue}
+        b.style.transform='translateY('+(a.getBoundingClientRect().bottom-b.getBoundingClientRect().top-.5)+'px)';
+      }</script>`);
+    expect(violations.filter(v => v.code === "ELEMENT_OVERLAP").map(v => v.target.selector).sort())
+      .toEqual(["#absolute", "#collapsed", "#deep", "#negative", "#negative4"]);
+  });
 }
