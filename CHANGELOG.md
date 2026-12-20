@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Preserve hash routes and load styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
+- Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
 - Block logout requests from embedded frames and loopback fetch redirects during dialog discovery. Restore non-ASCII locale cookies between WebKit viewports.
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
 - Skip unmarked sign-out and account deletion buttons. Block delayed navigation, popups, tab closure and common logout requests during dialog discovery, including while another viewport runs.

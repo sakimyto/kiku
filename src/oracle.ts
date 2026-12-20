@@ -2343,15 +2343,23 @@ export class KikuOracleEngine {
         queue.push(module);
         entries.set(url, queue);
       });
+      const preSpeculationGets = new Set<string>();
+      const assetPath = /\.(?:css|m?js|cjs|jsx|tsx?|map|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mp3)$/i;
+      const isAssetValue = (raw: string) => {
+        const clean = raw.split(/[?#]/, 1)[0]!;
+        if (assetPath.test(clean)) return true;
+        try { return assetPath.test(decodeURIComponent(clean).split(/[?#]/, 1)[0]!); }
+        catch { return false; }
+      };
       const sessionAction = /(?:^|[\/_.-])(?:log[-_]?(?:out|off)|sign[-_]?out|unsubscribe|delete[-_]?account|revoke[-_]?session|end[-_]?session)(?:$|[\/?_.-])/i;
       const matchSession = (s: string) => sessionAction.test(s.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
       const isSessionAction = (url: string) => {
         if (!/^https?:/i.test(url)) return false;
         const { pathname, searchParams } = new URL(url);
-        if (/\.(?:css|m?js|cjs|jsx|tsx?|map|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mp3)$/i.test(pathname)) return false;
+        if (isAssetValue(pathname)) return false;
         if (matchSession(pathname)) return true;
         for (const [key, value] of searchParams) {
-          if (matchSession(key) || matchSession(value)) return true;
+          if (matchSession(key) || (matchSession(value) && !isAssetValue(value))) return true;
         }
         return false;
       };
@@ -2364,10 +2372,23 @@ export class KikuOracleEngine {
           await route.abort("blockedbyclient");
           return;
         }
-        const nonSessionResource = ["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType());
+        const requestHeaders = req.headers();
+        const dest = requestHeaders["sec-fetch-dest"];
+        // In Chromium only the worker entry has no User-Agent at interception.
+        // A script tag using the same URL must never consume a pending entry.
+        const workerEntry = dest === "worker" || dest === "sharedworker" ||
+          (!dest && !requestHeaders["user-agent"] && req.resourceType() === "script");
+        const isPrefetch = /prefetch|preload/i.test(`${requestHeaders["purpose"] ?? ""} ${requestHeaders["sec-purpose"] ?? ""}`) ||
+          requestHeaders["next-router-prefetch"] === "1";
+        if (!blockSpeculativeNavigations && method === "GET" && /^https?:/i.test(reqUrl) && !isPrefetch) {
+          preSpeculationGets.add(reqUrl.split("#", 1)[0]!);
+        }
+        const nonSessionResource = workerEntry || ["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType());
+        const seenBeforeSpeculation = method === "GET" && preSpeculationGets.has(reqUrl.split("#", 1)[0]!);
         // A local 204 keeps the document alive even for external links on Firefox.
         if (blockSpeculativeNavigations && !isKikuReloadRequest(req) &&
-            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) || (!nonSessionResource && isSessionAction(reqUrl)))) {
+            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) ||
+             (!nonSessionResource && !seenBeforeSpeculation && isSessionAction(reqUrl)))) {
           lastSyntheticBlockTs = performance.now();
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.fulfill({ status: 204, body: "" });
@@ -2393,12 +2414,6 @@ export class KikuOracleEngine {
             return;
           }
           const queue = entries.get(reqUrl);
-          const requestHeaders = req.headers();
-          const dest = requestHeaders["sec-fetch-dest"];
-          // In Chromium only the worker entry has no User-Agent at interception.
-          // A script tag using the same URL must never consume a pending entry.
-          const workerEntry = dest === "worker" || dest === "sharedworker" ||
-            (!dest && !requestHeaders["user-agent"] && req.resourceType() === "script");
           if (probeBlockingActive && method === "GET" && workerEntry && queue?.length) {
             const module = queue.shift();
             if (!queue.length) entries.delete(reqUrl);
@@ -2432,9 +2447,9 @@ export class KikuOracleEngine {
             return;
           }
           if (loopbackOnly && /^https?:/i.test(reqUrl)) {
-            const guardRedirect = !nonSessionResource && !isKikuReloadRequest(req);
+            const guardRedirect = !nonSessionResource && !seenBeforeSpeculation && !isKikuReloadRequest(req);
             await handleLoopbackFetch(route, req, method, reqUrl, guardRedirect ? url => {
-              if (!blockSpeculativeNavigations || !isSessionAction(url)) return false;
+              if (!blockSpeculativeNavigations || preSpeculationGets.has(url.split("#", 1)[0]!) || !isSessionAction(url)) return false;
               lastSyntheticBlockTs = performance.now();
               return true;
             } : undefined);
