@@ -3613,7 +3613,7 @@ export class KikuOracleEngine {
         observation: Observation,
         parentOverlay?: ParentOverlayContext,
         activeTriggers: ReadonlySet<string> = new Set()
-      ): Promise<{ parentClosed?: boolean } | void> => {
+      ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
         if (performance.now() - probeStart >= budgetMs) {
           partialReasons.add("budget-exhausted");
@@ -4639,6 +4639,9 @@ export class KikuOracleEngine {
                   [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
+            } else {
+              notePanelCheck("backward", false);
+              notePanelCheck("forward", false);
             }
 
             // Nested depth 2..3: popover/menu/dialog inside open dialog
@@ -4674,9 +4677,24 @@ export class KikuOracleEngine {
             if (parentClosedByChild) return;
           }
 
-          // Close via Escape with staged fallback cleanup
-          if (
-            (panelRole === "dialog" && !(inferredDialog && inspection.nonModalNativeDialog)) ||
+          if (panelRole === "dialog" && inferredDialog && inspection.nonModalNativeDialog) {
+            notePanelCheck("escape", false);
+            notePanelCheck("return", false);
+            if (parentOverlay) notePanelCheck("parent", false);
+            const close = await page.evaluate(({ panel, trigger }) =>
+              window.__kikuProbe.getFallbackCloseSelector(panel, trigger),
+              { panel: inspection.panelSelector, trigger: w.triggerSelector });
+            if (close && close !== w.triggerSelector) {
+              await page.locator(close).first().click({ timeout: 300 }).catch(() => {});
+            }
+            if (inspection.panelSelector && await onWidgetDocument()) {
+              await page.evaluate(sel => {
+                const dialog = window.__kikuProbe.queryComposed(sel);
+                if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close();
+              }, inspection.panelSelector);
+            }
+          } else if (
+            panelRole === "dialog" ||
             panelRole === "popover" ||
             panelRole === "menu" ||
             (panelRole === "combobox" && !wasInitiallyOpen)
@@ -4796,8 +4814,18 @@ export class KikuOracleEngine {
                 windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
               });
               if (!(await onWidgetDocument())) return;
+              const missedReturn = focus.status === "not-restored" && (w.adapter !== "declarative-modal" ||
+                await page.evaluate(sel => {
+                  const el = window.__kikuProbe.queryComposed(sel);
+                  if (!(el instanceof HTMLElement)) return false;
+                  const previous = document.activeElement;
+                  el.focus({ preventScroll: true });
+                  const focusable = window.__kikuProbe.isFocusOnTrigger(sel);
+                  if (focusable && previous instanceof HTMLElement && previous !== el) previous.focus({ preventScroll: true });
+                  return focusable;
+                }, w.triggerSelector));
               if (focus.status === "timeout") partialReasons.add("focus-return-timeout");
-              else notePanelCheck("return", focus.status === "not-restored");
+              else notePanelCheck("return", missedReturn);
               if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
                 sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
               }
@@ -4861,7 +4889,7 @@ export class KikuOracleEngine {
                   await captureEvidence(finding);
                 }
               }
-              if (focus.status === "not-restored") {
+              if (missedReturn) {
                 record(
                   {
                     code: "FOCUS_NOT_RESTORED",
@@ -4882,6 +4910,7 @@ export class KikuOracleEngine {
               }
             }
           }
+          if (speculative) return { openedDialog: true };
         }
       };
 
@@ -4972,6 +5001,8 @@ export class KikuOracleEngine {
             pending.length = 0;
           };
           let action: PanelAction | undefined;
+          let candidateTrigger: string | undefined;
+          let openedDialog = false;
           try {
             const match = await resolveWidget(widget, pass);
             if (widget.adapter === "native-unannotated" && !match?.complete) continue;
@@ -4987,21 +5018,23 @@ export class KikuOracleEngine {
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
             if (widget.adapter === "native-unannotated") {
+              candidateTrigger = match.target.triggerSelector;
               await page.evaluate(sel => {
-                const focus = document.activeElement;
                 let changed = false;
-                const observer = new MutationObserver(() => { changed = true; });
+                const observer = new MutationObserver(records => {
+                  changed ||= records.some(m => m.type !== "attributes" || !m.attributeName?.startsWith("data-kiku-"));
+                });
                 const options = { subtree: true, attributes: true, childList: true, characterData: true };
                 observer.observe(document, options);
                 const root = window.__kikuProbe.queryComposed(sel)?.getRootNode();
                 if (root && root !== document) observer.observe(root, options);
                 window.__kikuCandidateChanged = () => {
                   observer.disconnect();
-                  return changed || focus !== document.activeElement;
+                  return changed;
                 };
               }, match.target.triggerSelector);
             }
-            await probeWidget(match.target, [], 1, {
+            const result = await probeWidget(match.target, [], 1, {
               id: widget.id, panelChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
@@ -5019,28 +5052,32 @@ export class KikuOracleEngine {
                 return !(replay && next === "cleanup");
               },
             });
+            openedDialog = !!result?.openedDialog;
           } catch (error) {
             if (await onWidgetDocument()) throw error;
           }
           if (await onWidgetDocument()) {
-            if (widget.adapter === "native-unannotated") {
-              resetAfterCandidate = await page.evaluate(() => {
+            if (candidateTrigger) {
+              resetAfterCandidate = await page.evaluate(({ sel, openedDialog }) => {
                 const changed = window.__kikuCandidateChanged?.();
                 delete window.__kikuCandidateChanged;
-                return Boolean(changed);
-              });
+                return openedDialog ? window.__kikuProbe.isStillOpen(sel, "native-unannotated", "dialog") : !!changed;
+              }, { sel: candidateTrigger, openedDialog });
             }
             publish();
             earlierClick = true;
-          } else if (!replay && (earlierClick || (action && pending.length))) {
+          } else if (!candidateTrigger && !replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
           } else if (pending.length > 0) {
             await visit.settle(true);
           }
         }
       };
-      const inspectWidgets = async (batch: DiscoveredWidgetDto[]) => {
-        await runPass("initial", batch);
+      // Reloading after a speculative click would invalidate pending tab checks.
+      const speculativeWidgets: DiscoveredWidgetDto[] = [];
+      const inspectDeclaredWidgets = async (batch: DiscoveredWidgetDto[]) => {
+        speculativeWidgets.push(...batch.filter(w => w.adapter === "native-unannotated"));
+        await runPass("initial", batch.filter(w => w.adapter !== "native-unannotated"));
         await runPass("render", deferredGroups);
         deferredGroups.clear();
       };
@@ -5123,7 +5160,7 @@ export class KikuOracleEngine {
 
       if (unfinished) startCleanObservation();
       try {
-        await inspectWidgets(widgets);
+        await inspectDeclaredWidgets(widgets);
         if (observation && startupTimerDue && !retry.size && !(await onWidgetDocument())) {
           // Start the real return while the read-only visit watches its startup timer.
           await restoreWidgetDocument(false);
@@ -5150,7 +5187,7 @@ export class KikuOracleEngine {
                 }
                 if (ready.size) {
                   sample.totalWidgets += ready.size;
-                  await inspectWidgets([...ready]);
+                  await inspectDeclaredWidgets([...ready]);
                 } else {
                   if (!current.loading.gets.length && !hasPendingTimer(current.loading)) {
                     unvisited.clear(); // The actual document settled without these triggers.
@@ -5184,6 +5221,13 @@ export class KikuOracleEngine {
           const original = widgets.find(w => w.id === id);
           if (!original || !observerPage || remaining() <= 0 ||
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original, options.targetSelector)) addFinding(...args);
+        }
+        if (speculativeWidgets.length) {
+          await runPass("initial", speculativeWidgets);
+          if ((resetAfterCandidate || !(await onWidgetDocument())) && remaining() > restoreCostMs) {
+            if (!(await restoreWidgetDocument(true))) await visit.settle(true);
+            resetAfterCandidate = false;
+          }
         }
         if (widgets.length === 0) await visit.settle();
 

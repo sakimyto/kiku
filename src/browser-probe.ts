@@ -628,10 +628,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isDisabledForContrast(el) {
     if (hasComposedAncestor(el, '[aria-disabled="true"], :disabled, [role="button"][disabled]:not([href]), a[disabled]:not([href])')) return true;
-    const control = el.closest("label")?.control;
-    if (control) return hasComposedAncestor(control, ':disabled, [inert], [aria-disabled="true"]');
-    return el.matches("span, .checkable") &&
-      el.previousElementSibling?.matches('input:disabled, input[aria-disabled="true"]');
+    const label = el.closest("label");
+    if (!label) return false;
+    for (let cur = el; cur && cur !== label; cur = cur.parentElement) {
+      if (cur.matches('a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="tab"], [tabindex]:not([tabindex="-1"])')) return false;
+    }
+    const control = label.control;
+    return Boolean(control && control !== el && hasComposedAncestor(control, ':disabled, [inert], [aria-disabled="true"]'));
   }
 
   function inlineTextNodes(el) {
@@ -659,12 +662,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const bounds = clipBounds(el, false);
     if (rect.right <= bounds.clipLeft || rect.left >= bounds.clipRight ||
         rect.bottom <= bounds.clipTop || rect.top >= bounds.clipBottom) return false;
-    return inlineTextNodes(el).some(node => {
+    const rects = inlineTextNodes(el).map(node => {
       range.selectNodeContents(node);
-      const r = range.getBoundingClientRect();
-      return (checkX && (r.right > right + 2 * scaleX || r.left < left - 2 * scaleX)) ||
-        (checkY && (r.bottom > bottom + yTol * scaleY || r.top < top - yTol * scaleY));
+      return range.getBoundingClientRect();
     });
+    return rects.some(r => Math.min(r.right, right) - Math.max(r.left, left) > 1 &&
+      Math.min(r.bottom, bottom) - Math.max(r.top, top) > 1) &&
+      rects.some(r => (checkX && (r.right > right + 2 * scaleX || r.left < left - 2 * scaleX)) ||
+        (checkY && (r.bottom > bottom + yTol * scaleY || r.top < top - yTol * scaleY)));
   }
 
   function rectIntersectionArea(a, b) {
@@ -3750,12 +3755,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const boxA = a.el.getBoundingClientRect();
           const boxB = b.el.getBoundingClientRect();
           const boxOverlapY = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
-          if (height <= 3 && boxOverlapY <= 1 &&
-              [a.el, b.el].every(el => {
-                const style = getComputedStyle(el);
-                return style.overflow === "visible" && style.position !== "absolute" && style.position !== "fixed" &&
-                  (parseFloat(style.marginTop) || 0) >= 0 && (parseFloat(style.marginBottom) || 0) >= 0;
-              })) continue;
+          const upper = boxA.top <= boxB.top ? a.el : b.el;
+          const upperStyle = getComputedStyle(upper);
+          const lowerStyle = getComputedStyle(upper === a.el ? b.el : a.el);
+          const maxFontPx = Math.max(parseFloat(upperStyle.fontSize) || 16, parseFloat(lowerStyle.fontSize) || 16);
+          const leadingTol = Math.min(6, Math.max(3, Math.round(maxFontPx * 0.2)));
+          if (height <= leadingTol && boxOverlapY <= 1 &&
+              (parseFloat(upperStyle.marginBottom) || 0) >= 0 && (parseFloat(lowerStyle.marginTop) || 0) >= 0 &&
+              [upperStyle, lowerStyle].every(style =>
+                style.overflow === "visible" && style.position !== "absolute" && style.position !== "fixed")) continue;
 
           findings.push({
             code: "ELEMENT_OVERLAP",
@@ -4678,9 +4686,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const seen = new Set();
     const rawWidgets = [];
     const candidateCounts = new Map();
-    function candidateSignature(el) {
+    function candidateSignature(el, rootPrefix) {
       const parent = composedParentOf(el);
-      const key = JSON.stringify([parent && buildSelector(parent), el.id, el.className,
+      const key = JSON.stringify([rootPrefix, parent?.id || parent?.tagName || "", el.id, el.className,
         el.getAttribute("name"), el.getAttribute("aria-label"), el.textContent.trim().slice(0, 40)]);
       const index = candidateCounts.get(key) || 0;
       candidateCounts.set(key, index + 1);
@@ -4692,12 +4700,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!el || seen.has(el)) return;
       if (!isVisible(el) || !isComposedVisible(el)) return;
       if (hasComposedAncestor(el, "[data-kiku-ignore]")) return;
-      if (kind !== "dialog" && el.hasAttribute("data-destructive")) return;
+      const declaredDialog = el.getAttribute("aria-haspopup") === "dialog" || el.getAttribute("command") === "show-modal";
+      if (el.hasAttribute("data-destructive") && !declaredDialog) return;
       if (el.matches("a[href]")) {
         const href = el.getAttribute("href").trim();
         const allowExplicitModalLink = adapter === "declarative-modal" &&
           (!href || href === "#" || /^javascript:/i.test(href) || href === "#" + modalTargetId(el));
-        const declaredDialog = el.getAttribute("aria-haspopup") === "dialog" || el.getAttribute("command") === "show-modal";
         if (!declaredDialog && !allowExplicitModalLink) return;
       }
       if (el.matches('[type="submit" i]')) return;
@@ -4727,7 +4735,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         sourceHint: srcHint,
         textPreview: (el.textContent || "").trim().slice(0, 40) || null,
         priority: adapter === "native-unannotated" ? 10 : priorityMap[kind] || 9,
-        sig: adapter === "native-unannotated" ? candidateSignature(el) : sig,
+        sig: adapter === "native-unannotated" ? candidateSignature(el, rootPrefix) : sig,
       });
     }
 
@@ -4793,22 +4801,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       tryAdd(el, "native", "disclosure", false);
     }
 
-    // Explicit modal targets take precedence over a generic expanded state.
-    for (const el of queryScope(modalTriggers)) {
-      if (hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"], [data-destructive]') ||
-          el.matches('[download], [formaction]') || (el.form && el.type !== "button")) continue;
-      const id = modalTargetId(el);
-      if (!id && el.matches("[data-micromodal-trigger], [data-modal-target], [data-bs-target]")) continue;
-      const target = id && triggerTarget(el, id);
-      if (id && (!target || composedContains(target, el))) continue;
-      if (el.hasAttribute("data-custom-open")) {
-        const dialog = 'dialog, [role="dialog"], [role="alertdialog"]';
-        if (!el.getAttribute("data-custom-open").trim() || !target ||
-            !(target.matches(dialog + ", .modal") || target.querySelector(dialog))) continue;
-      }
-      tryAdd(el, "declarative-modal", "dialog", true);
-    }
-
     // 6. aria-generic
     for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"], [role="combobox"], [role="switch"]')) {
       const roleAttr = el.getAttribute("role");
@@ -4834,6 +4826,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               : "popover";
         tryAdd(el, "aria-generic", kind, kind === "dialog");
       }
+    }
+
+    for (const el of queryScope(modalTriggers)) {
+      if (hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"], [data-destructive]') ||
+          el.matches('[download], [formaction]') || (el.form && el.type !== "button")) continue;
+      const id = modalTargetId(el);
+      if (!id && el.matches("[data-micromodal-trigger], [data-modal-target], [data-bs-target]")) continue;
+      const target = id && triggerTarget(el, id);
+      if (id && (!target || composedContains(target, el))) continue;
+      if (el.hasAttribute("data-custom-open")) {
+        const dialog = 'dialog, [role="dialog"], [role="alertdialog"]';
+        if (!el.getAttribute("data-custom-open").trim() || !target ||
+            !(target.matches(dialog + ", .modal") || target.querySelector(dialog))) continue;
+      }
+      tryAdd(el, "declarative-modal", "dialog", true);
     }
 
     // Some buttons acquire aria-controls only when their panel mounts. Never
@@ -9076,16 +9083,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       !isFloating(panel);
     let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger);
     if (inFlowDisclosure) {
-      const isOverlay = el => isFloating(el) || el.matches('dialog, [popover], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tree"], [role="grid"], [role="tooltip"]');
+      const popup = 'dialog, [popover], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tree"], [role="tooltip"]';
       for (let el = panel; el && el !== document.body && !composedContains(el, trigger); el = composedParentOf(el)) {
-        if (isOverlay(el)) {
+        if (isFloating(el) || el.matches(popup + ', [role="grid"]')) {
           inFlowDisclosure = false;
           break;
         }
       }
       if (inFlowDisclosure) {
+        const floatingChild = el => {
+          if (el.matches(popup + ", :popover-open")) return true;
+          const position = getComputedStyle(el).position;
+          if (position === "fixed") return true;
+          if (position !== "absolute") return false;
+          let ancestor = composedParentOf(el);
+          while (ancestor && getComputedStyle(ancestor).position === "static") ancestor = composedParentOf(ancestor);
+          if (!composedContains(panel, ancestor) || panelRect.height <= 4) return true;
+          const rect = el.getBoundingClientRect();
+          return rect.left < panelRect.left - 2 || rect.right > panelRect.right + 2 ||
+            rect.top < panelRect.top - 2 || rect.bottom > panelRect.bottom + 2;
+        };
         inFlowDisclosure = !collectShadowRoots(panel, true).some(root =>
-          Array.from(root.querySelectorAll("*")).some(el => isOverlay(el) && isVisible(el) && isComposedVisible(el)));
+          Array.from(root.querySelectorAll("*")).some(el => floatingChild(el) && isVisible(el) && isComposedVisible(el)));
       }
       isInFlowDisclosure = inFlowDisclosure;
     }

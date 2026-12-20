@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-- Discover MicroModal links with `data-custom-open` and check declared widgets before trying unmarked dialog buttons. Respect non-modal `dialog.show()` behavior.
-- Keep Escape checks for overlays inside static wrappers and let `delta` confirm repairs when a popover becomes an in-flow disclosure.
-- Detect clipped inline text while excluding inactive checkbox labels from contrast failures and subpixel heading contact from overlap reports.
+- Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
+- Finish tab checks before trying unmarked buttons. Avoid reloads after inert clicks and clear leftover overlays before form validation.
+- Respect non-modal `dialog.show()` behavior. Let `delta` confirm repairs when a dialog becomes non-modal or a popover becomes an in-flow disclosure.
+- Keep Escape checks for nested popups while ignoring decorative badges and inline grids in disclosures.
+- Detect clipped inline text without flagging fully displaced replacement text or adjacent heading line boxes. Check contrast for links in disabled labels and text beside disabled inputs.
 - `kiku init --harness` now verifies UI states without creating a design contract by default. Use `--contract` to scaffold one.
 - Detect local ports from `scripts.dev` and preserve each existing stop hook’s `--url` on reruns. Use `--no-url` to disable live checks.
 - Show interaction steps in hook feedback and keep the full `Recheck:` command when the error list is long.
