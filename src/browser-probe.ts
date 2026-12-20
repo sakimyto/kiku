@@ -548,7 +548,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
   }
 
-  function clipBounds(el, includeSelf) {
+  function clipBounds(el, includeSelf, stopAtRoot = null) {
     const st = getComputedStyle(el);
     let clipLeft = -Infinity;
     let clipTop = -Infinity;
@@ -572,10 +572,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         applyClip(el.getBoundingClientRect(), selfClipX, selfClipY);
       }
     }
+    const initialOutOfFlow = st.position === "absolute" || st.position === "fixed";
     let inFixed = st.position === "fixed";
     let inAbs = st.position === "absolute";
-    let anc = composedParentOf(el);
-    while (anc && anc !== document.body && anc !== document.documentElement) {
+    let anc = el === stopAtRoot ? null : composedParentOf(el);
+    while (anc && anc !== stopAtRoot && anc !== document.body && anc !== document.documentElement) {
       if (clipLeft >= clipRight || clipTop >= clipBottom) break;
       const ast = getComputedStyle(anc);
       const isFixedCB =
@@ -588,8 +589,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
         if (clipsEligible(ast)) {
           const ancLineClamp = Boolean(ast.webkitLineClamp && ast.webkitLineClamp !== "none");
-          const ancClipX = ast.overflowX !== "visible";
-          const ancClipY = ast.overflowY !== "visible" || ancLineClamp;
+          const inheritContainerClip = !clipsEligible(st) || !initialOutOfFlow;
+          const ancClipX = ast.overflowX === "auto" || ast.overflowX === "scroll" || (inheritContainerClip && ast.overflowX !== "visible");
+          const ancClipY = ast.overflowY === "auto" || ast.overflowY === "scroll" || ancLineClamp || (inheritContainerClip && ast.overflowY !== "visible");
           if (ancClipX || ancClipY) {
             applyClip(anc.getBoundingClientRect(), ancClipX, ancClipY);
           }
@@ -602,11 +604,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return { clipLeft, clipTop, clipRight, clipBottom };
   }
 
-  function getDirectTextRects(el) {
+  function getDirectTextRects(el, stopAtRoot = null) {
     const textNodes = directTextNodes(el);
     if (textNodes.length === 0) return [];
     const rects = [];
-    const { clipLeft, clipTop, clipRight, clipBottom } = clipBounds(el, true);
+    const { clipLeft, clipTop, clipRight, clipBottom } = clipBounds(el, true, stopAtRoot);
     if (clipLeft >= clipRight || clipTop >= clipBottom) return [];
     for (const node of textNodes) {
       const range = document.createRange();
@@ -651,7 +653,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   // scrollWidth and scrollHeight also include oversized descendants such as carousel tracks.
-  function directTextOverflows(el, rect, checkX, checkY, yTol) {
+  function directTextOverflows(el, rect, checkX, checkY, yTol, stopAtRoot = null) {
     const scaleX = el.offsetWidth ? rect.width / el.offsetWidth : 1;
     const scaleY = el.offsetHeight ? rect.height / el.offsetHeight : 1;
     const left = rect.left + el.clientLeft * scaleX;
@@ -659,7 +661,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const right = left + el.clientWidth * scaleX;
     const bottom = top + el.clientHeight * scaleY;
     const range = document.createRange();
-    const bounds = clipBounds(el, false);
+    const bounds = clipBounds(el, false, stopAtRoot);
     if (rect.right <= bounds.clipLeft || rect.left >= bounds.clipRight ||
         rect.bottom <= bounds.clipTop || rect.top >= bounds.clipBottom) return false;
     const rects = inlineTextNodes(el).map(node => {
@@ -3038,6 +3040,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const normalMin = opts?.normalTextMin ?? 4.5;
     const largeMin = opts?.largeTextMin ?? 3.0;
     const skipDocScroll = Boolean(opts?.rootSelector);
+    const clipStop = skipDocScroll ? root : null;
     const contrastOnly = !reflowOnly && Boolean(opts?.contrastOnly);
     const aesthetics = reflowOnly ? undefined : opts?.aesthetics;
 
@@ -3190,7 +3193,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         continue;
       }
       const rect = el.getBoundingClientRect();
-      const textRects = getDirectTextRects(el);
+      const textRects = getDirectTextRects(el, clipStop);
       const hasDirectText = textRects.length > 0;
 
       const isDecorative = hasAncestor(el, '[aria-hidden="true"]');
@@ -3204,7 +3207,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         // A negative indent can clip text without increasing scrollWidth.
         const overflowX = clipsX && (el.scrollWidth > el.clientWidth + 2 || parseFloat(st.textIndent) < 0);
         const overflowY = clipsY && el.scrollHeight > el.clientHeight + yTol;
-        if ((overflowX || overflowY) && directTextOverflows(el, rect, clipsX, clipsY, yTol)) {
+        if ((overflowX || overflowY) && directTextOverflows(el, rect, clipsX, clipsY, yTol, clipStop)) {
           const isScrollable =
             st.overflowX === "auto" ||
             st.overflowX === "scroll" ||

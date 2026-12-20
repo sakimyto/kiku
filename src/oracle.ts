@@ -5224,7 +5224,7 @@ export class KikuOracleEngine {
         }
         if (speculativeWidgets.length) {
           await runPass("initial", speculativeWidgets);
-          if ((resetAfterCandidate || !(await onWidgetDocument())) && remaining() > restoreCostMs) {
+          if ((resetAfterCandidate || !(await onWidgetDocument())) && remaining() > 0) {
             if (!(await restoreWidgetDocument(true))) await visit.settle(true);
             resetAfterCandidate = false;
           }
