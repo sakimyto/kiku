@@ -1817,7 +1817,8 @@ export class KikuOracleEngine {
       route: Route,
       req: ReturnType<Route["request"]>,
       method: string,
-      reqUrl: string
+      reqUrl: string,
+      shouldBlockRedirect?: (url: string) => boolean,
     ) => {
       if (!isStrictLoopbackUrl(reqUrl)) {
         blockedMutationsLog.push(`${method} ${reqUrl}`);
@@ -1904,6 +1905,11 @@ export class KikuOracleEngine {
           if (!isStrictLoopbackUrl(next.href) || hop === 10) {
             blockedMutationsLog.push(`${currentMethod} ${next.href}`);
             await route.abort("blockedbyclient");
+            return;
+          }
+          if (shouldBlockRedirect?.(next.href)) {
+            blockedMutationsLog.push(`${currentMethod} ${next.href}`);
+            await route.fulfill({ status: 204, body: "" });
             return;
           }
           if (status === 303 || ((status === 301 || status === 302) && currentMethod === "POST")) {
@@ -2248,7 +2254,9 @@ export class KikuOracleEngine {
         for (const [name, value] of scriptCookies) {
           const now = currentCookies.filter(c => c.name === name);
           if (now.some(c => c.httpOnly)) continue;
-          const matching = now.filter(c => c.value === value);
+          // WebKit can expose the UTF-8 bytes of a script cookie as Latin-1.
+          const matching = now.filter(c => value !== null && (c.value === value ||
+            (activeBrowser === "webkit" && Buffer.from(value, "utf8").toString("latin1") === c.value)));
           if (value === null ? now.length > 0 : !matching.length) continue;
           for (const { domain, path } of matching) {
             await context.clearCookies({ name, domain, path }).catch(() => {});
@@ -2261,7 +2269,7 @@ export class KikuOracleEngine {
       const isKikuReloadRequest = (req: ReturnType<Route["request"]>) => {
         let cur: typeof req | null = req;
         while (cur?.redirectedFrom()) cur = cur.redirectedFrom();
-        return kikuReloadTargetUrl !== null && cur?.url() === kikuReloadTargetUrl;
+        return kikuReloadTargetUrl !== null && cur?.url().split("#", 1)[0] === kikuReloadTargetUrl.split("#", 1)[0];
       };
       let reloadingOldDocument = false;
       let lastReloadStartTs = -Infinity;
@@ -2335,13 +2343,15 @@ export class KikuOracleEngine {
         queue.push(module);
         entries.set(url, queue);
       });
-      const sessionAction = /(?:^|[\/_.-])(?:log[-_]?out|sign[-_]?out|unsubscribe|delete[-_]?account|revoke[-_]?session|end[-_]?session)(?:$|[\/?_.-])/i;
+      const sessionAction = /(?:^|[\/_.-])(?:log[-_]?(?:out|off)|sign[-_]?out|unsubscribe|delete[-_]?account|revoke[-_]?session|end[-_]?session)(?:$|[\/?_.-])/i;
+      const matchSession = (s: string) => sessionAction.test(s.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
       const isSessionAction = (url: string) => {
         if (!/^https?:/i.test(url)) return false;
         const { pathname, searchParams } = new URL(url);
-        if (sessionAction.test(pathname)) return true;
+        if (/\.(?:css|m?js|cjs|jsx|tsx?|map|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mp3)$/i.test(pathname)) return false;
+        if (matchSession(pathname)) return true;
         for (const [key, value] of searchParams) {
-          if (sessionAction.test(key) || sessionAction.test(value)) return true;
+          if (matchSession(key) || matchSession(value)) return true;
         }
         return false;
       };
@@ -2356,7 +2366,8 @@ export class KikuOracleEngine {
         }
         // A local 204 keeps the document alive even for external links on Firefox.
         if (blockSpeculativeNavigations && !isKikuReloadRequest(req) &&
-            (req.isNavigationRequest() ? req.frame() === page.mainFrame() : isSessionAction(reqUrl))) {
+            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) ||
+             (!["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType()) && isSessionAction(reqUrl)))) {
           lastSyntheticBlockTs = performance.now();
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.fulfill({ status: 204, body: "" });
@@ -2421,7 +2432,7 @@ export class KikuOracleEngine {
             return;
           }
           if (loopbackOnly && /^https?:/i.test(reqUrl)) {
-            await handleLoopbackFetch(route, req, method, reqUrl);
+            await handleLoopbackFetch(route, req, method, reqUrl, url => blockSpeculativeNavigations && isSessionAction(url));
             return;
           }
           await route.continue();

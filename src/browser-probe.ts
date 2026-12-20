@@ -4867,7 +4867,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       });
     });
     if (unreferenced) {
-      const sessionAction = /\\b(?:log\\s*[-_]?\\s*out|sign\\s*[-_]?\\s*out|unsubscribe|delete\\s*[-_]?\\s*account)\\b|ログアウト|サインアウト|退会/i;
+      const sessionAction = /\\b(?:log\\s*[-_]?\\s*(?:out|off)|sign\\s*[-_]?\\s*out|unsubscribe|delete\\s*[-_]?\\s*account)\\b|ログアウト|サインアウト|退会/i;
       let candidates = 0;
       for (const el of queryScope("button")) {
         if (seen.has(el) || el.matches(modalTriggers) ||
