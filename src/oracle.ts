@@ -3646,13 +3646,15 @@ export class KikuOracleEngine {
 
         const trigger = page.locator(w.triggerSelector).first();
         const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu" || w.kind === "combobox";
-        const triggerState = () => page.evaluate(sel => {
-          const disabled = !!window.__kikuProbe.queryComposed(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
+        const triggerState = (remember = false) => page.evaluate(({ sel, remember }) => {
+          const el = window.__kikuProbe.queryComposed(sel);
+          if (remember && el) window.__kikuProbe.rememberDialogs(el);
+          const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
-        }, w.triggerSelector);
+        }, { sel: w.triggerSelector, remember });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
-        const before = overlay ? await triggerState() : undefined;
+        const before = overlay ? await triggerState(w.adapter === "native-unannotated" || w.adapter === "declarative-modal") : undefined;
         const wasInitiallyOpen =
           w.kind === "combobox"
             ? await page.evaluate(
@@ -4310,7 +4312,7 @@ export class KikuOracleEngine {
           // Multi-step state-graph exploration: discover & probe widgets newly revealed inside opened
           // tabpanels, accordions, or disclosures (up to depth 3) BEFORE ArrowRight switches away from this tab.
           if (
-            (w.kind === "tabs" || w.kind === "accordion" || w.kind === "disclosure") &&
+            (w.kind === "tabs" || w.kind === "accordion" || w.kind === "disclosure" || inspection.inFlowDisclosure) &&
             depth < 3 &&
             inspection.panelSelector &&
             remaining() > 350
@@ -4411,7 +4413,7 @@ export class KikuOracleEngine {
         if (inspection.open) {
           // Keep resolving by the original trigger kind after unmount. The dialog
           // fallback could otherwise mistake another open dialog for this one.
-          const panelRole = inspection.controlledModal ? "dialog" : w.kind;
+          const panelRole = inspection.inFlowDisclosure ? "disclosure" : inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
             action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
@@ -4664,10 +4666,10 @@ export class KikuOracleEngine {
 
           // Close via Escape with staged fallback cleanup
           if (
-            w.kind === "dialog" ||
-            w.kind === "popover" ||
-            w.kind === "menu" ||
-            (w.kind === "combobox" && !wasInitiallyOpen)
+            panelRole === "dialog" ||
+            panelRole === "popover" ||
+            panelRole === "menu" ||
+            (panelRole === "combobox" && !wasInitiallyOpen)
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
@@ -6553,6 +6555,7 @@ declare global {
       };
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
+      rememberDialogs: (trigger: Element) => void;
       discoverWidgets: (rootSelector?: string, targetSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
@@ -6576,6 +6579,7 @@ declare global {
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
+        inFlowDisclosure?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
         focusInsidePanel: boolean;

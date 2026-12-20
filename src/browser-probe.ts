@@ -179,13 +179,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         : null;
     }
     const style = getComputedStyle(el);
-    if (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      style.contentVisibility === "hidden" ||
-      Number(style.opacity) === 0
-    ) {
-      return false;
+    // Visibility is inherited (and overridable). Opacity composites the whole subtree.
+    if (style.visibility === "hidden") return false;
+    for (let cur = el; cur; cur = composedParentOf(cur)) {
+      const cs = cur === el ? style : getComputedStyle(cur);
+      if (cs.display === "none" || cs.contentVisibility === "hidden" || Number(cs.opacity) === 0) return false;
     }
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
@@ -248,7 +246,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const cs = getComputedStyle(cur);
       if (
         cs.display === "none" ||
-        cs.visibility === "hidden" ||
+        (cur === node && cs.visibility === "hidden") ||
         cs.visibility === "collapse" ||
         cs.contentVisibility === "hidden" ||
         parseFloat(cs.opacity) === 0 ||
@@ -550,10 +548,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
   }
 
-  function getDirectTextRects(el) {
-    const textNodes = directTextNodes(el);
-    if (textNodes.length === 0) return [];
-    const rects = [];
+  function clipBounds(el, includeSelf) {
     const st = getComputedStyle(el);
     let clipLeft = -Infinity;
     let clipTop = -Infinity;
@@ -570,7 +565,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     };
     const clipsEligible = (style) => style.display !== "contents" && style.display !== "inline";
-    if (clipsEligible(st)) {
+    if (includeSelf && clipsEligible(st)) {
       const selfClipX = st.overflowX !== "visible";
       const selfClipY = st.overflowY !== "visible" || (st.webkitLineClamp && st.webkitLineClamp !== "none");
       if (selfClipX || selfClipY) {
@@ -579,9 +574,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     let inFixed = st.position === "fixed";
     let inAbs = st.position === "absolute";
-    let anc = el.parentElement;
+    let anc = composedParentOf(el);
     while (anc && anc !== document.body && anc !== document.documentElement) {
-      if (clipLeft >= clipRight || clipTop >= clipBottom) return [];
+      if (clipLeft >= clipRight || clipTop >= clipBottom) break;
       const ast = getComputedStyle(anc);
       const isFixedCB =
         (ast.transform && ast.transform !== "none") ||
@@ -593,9 +588,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if ((!inFixed && (!inAbs || isAbsCB)) || (inFixed && isFixedCB)) {
         if (clipsEligible(ast)) {
           const ancLineClamp = Boolean(ast.webkitLineClamp && ast.webkitLineClamp !== "none");
-          const inheritContainerClip = !clipsEligible(st);
-          const ancClipX = ast.overflowX === "auto" || ast.overflowX === "scroll" || (inheritContainerClip && ast.overflowX !== "visible");
-          const ancClipY = ast.overflowY === "auto" || ast.overflowY === "scroll" || ancLineClamp || (inheritContainerClip && ast.overflowY !== "visible");
+          const ancClipX = ast.overflowX !== "visible";
+          const ancClipY = ast.overflowY !== "visible" || ancLineClamp;
           if (ancClipX || ancClipY) {
             applyClip(anc.getBoundingClientRect(), ancClipX, ancClipY);
           }
@@ -603,8 +597,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         inFixed = ast.position === "fixed";
         inAbs = ast.position === "absolute";
       }
-      anc = anc.parentElement;
+      anc = composedParentOf(anc);
     }
+    return { clipLeft, clipTop, clipRight, clipBottom };
+  }
+
+  function getDirectTextRects(el) {
+    const textNodes = directTextNodes(el);
+    if (textNodes.length === 0) return [];
+    const rects = [];
+    const { clipLeft, clipTop, clipRight, clipBottom } = clipBounds(el, true);
     if (clipLeft >= clipRight || clipTop >= clipBottom) return [];
     for (const node of textNodes) {
       const range = document.createRange();
@@ -622,6 +624,23 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
     }
     return rects;
+  }
+
+  // scrollWidth and scrollHeight also include oversized descendants such as carousel tracks.
+  function directTextOverflows(el, rect, checkX, checkY, yTol) {
+    const scaleX = el.offsetWidth ? rect.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight ? rect.height / el.offsetHeight : 1;
+    const left = rect.left + el.clientLeft * scaleX;
+    const top = rect.top + el.clientTop * scaleY;
+    const right = left + el.clientWidth * scaleX;
+    const bottom = top + el.clientHeight * scaleY;
+    const range = document.createRange();
+    return directTextNodes(el).some(node => {
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      return (checkX && (r.right > right + 2 * scaleX || r.left < left - 2 * scaleX)) ||
+        (checkY && (r.bottom > bottom + yTol * scaleY || r.top < top - yTol * scaleY));
+    });
   }
 
   function rectIntersectionArea(a, b) {
@@ -3005,8 +3024,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       for (const el of document.querySelectorAll("body *")) {
         if (!isVisible(el)) continue;
         const r = el.getBoundingClientRect();
-        if (r.right > maxRight + 1) {
-          maxRight = r.right;
+        if (r.right <= maxRight + 1) continue;
+        const { clipRight, clipLeft } = clipBounds(el, false);
+        const right = Math.min(r.right, clipRight);
+        if (right > maxRight + 1 && right > Math.max(r.left, clipLeft)) {
+          maxRight = right;
           culprit = el;
         }
       }
@@ -3152,7 +3174,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const yTol = Math.max(2, Math.round(fontSizePx * 0.2));
         const overflowX = clipsX && el.scrollWidth > el.clientWidth + 2;
         const overflowY = clipsY && el.scrollHeight > el.clientHeight + yTol;
-        if (overflowX || overflowY) {
+        if ((overflowX || overflowY) && directTextOverflows(el, rect, overflowX, overflowY, yTol)) {
           const isScrollable =
             st.overflowX === "auto" ||
             st.overflowX === "scroll" ||
@@ -3188,7 +3210,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       // 3. Computed contrast
       if (hasDirectText) {
-        const isDisabled = el.matches(":disabled") || hasAncestor(el, '[aria-disabled="true"], :disabled');
+        const isDisabled = hasAncestor(el, '[aria-disabled="true"], :disabled, [role="button"][disabled]:not([href]), a[disabled]:not([href])');
         if (isDisabled) {
           suppressedCount++;
         } else {
@@ -3698,6 +3720,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (area <= 4) continue;
           const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height);
           if (minArea <= 0 || area / minArea <= 0.05) continue;
+
+          // Font metrics can extend a couple of pixels past adjacent line boxes.
+          const height = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+          if (height <= 3 && rectIntersectionArea(a.el.getBoundingClientRect(), b.el.getBoundingClientRect()) <= 1 &&
+              [a.el, b.el].every(el => {
+                const style = getComputedStyle(el);
+                return style.overflow === "visible" && style.position !== "absolute" && style.position !== "fixed";
+              })) continue;
 
           findings.push({
             code: "ELEMENT_OVERLAP",
@@ -4405,10 +4435,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  const modalTriggers = '[data-micromodal-trigger], [data-modal-target], [data-modal-toggle], [data-bs-toggle="modal"], [data-toggle="modal"], [onclick*="showModal"]';
+  const dialogSelector = 'dialog[open], [role="dialog"], [role="alertdialog"]';
+  const priorDialogs = new WeakMap();
+
+  function modalTargetId(el) {
+    const href = el.getAttribute("href") || "";
+    const target = el.getAttribute("data-micromodal-trigger") || el.getAttribute("data-modal-target") ||
+      el.getAttribute("data-bs-target") || el.getAttribute("data-target") || el.getAttribute("data-modal-toggle") ||
+      (href.startsWith("#") ? href : "");
+    return target.trim().replace(/^#/, "");
+  }
+
+  function triggerTarget(el, id) {
+    return el.getRootNode().getElementById(id) || document.getElementById(id);
+  }
+
+  function visibleDialogs(trigger) {
+    const root = trigger.getRootNode();
+    const dialogs = Array.from(root.querySelectorAll(dialogSelector));
+    if (root !== document) dialogs.push(...document.querySelectorAll(dialogSelector));
+    return dialogs.filter(el => isVisible(el) && isComposedVisible(el));
+  }
+
+  function rememberDialogs(trigger) {
+    priorDialogs.set(trigger, new Set(visibleDialogs(trigger)));
+  }
+
   function resolvePanelAndPositioner(trigger, adapter, kind) {
     const triggerRoot = typeof trigger.getRootNode === "function" ? trigger.getRootNode() : document;
     const idRoot = triggerRoot && typeof triggerRoot.getElementById === "function" ? triggerRoot : document;
-    const getById = (id) => idRoot.getElementById(id) || (idRoot !== document ? document.getElementById(id) : null);
+    const getById = (id) => triggerTarget(trigger, id);
+
+    if (adapter === "native-unannotated" || adapter === "declarative-modal") {
+      const id = adapter === "declarative-modal" && modalTargetId(trigger);
+      const target = id && getById(id);
+      const panel = visibleDialogs(trigger).find(el =>
+        (!id || target?.contains(el)) && !priorDialogs.get(trigger)?.has(el)) ||
+        (target && target.matches(".is-open") && isVisible(target) && isComposedVisible(target) ? target : null);
+      return { panel, positioner: panel };
+    }
 
     if (kind === "tooltip") {
       const desc = trigger.getAttribute("interestfor") || trigger.getAttribute("aria-describedby") || "";
@@ -4524,6 +4590,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function isWidgetOpen(trigger, adapter, kind) {
+    if (adapter === "native-unannotated" || adapter === "declarative-modal") {
+      return !!resolvePanelAndPositioner(trigger, adapter, kind).panel;
+    }
     if (kind === "tooltip") {
       const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
       return Boolean(panel && isVisible(panel) && isComposedVisible(panel));
@@ -4543,6 +4612,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return isVisible(panel) && isComposedVisible(panel);
   }
 
+  const popupHints = new WeakSet();
   const widgetIds = new WeakMap();
   const widgetById = new Map();
   let nextWidgetId = 0;
@@ -4585,13 +4655,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!el || seen.has(el)) return;
       if (!isVisible(el) || !isComposedVisible(el)) return;
       if (hasComposedAncestor(el, "[data-kiku-ignore]")) return;
-      if (el.matches('a[href], [data-destructive]')) {
-        const allowModalTrigger =
-          el.getAttribute("aria-haspopup") === "dialog" || el.getAttribute("command") === "show-modal";
-        if (!allowModalTrigger) return;
+      if (el.hasAttribute("data-destructive")) return;
+      if (el.matches("a[href]")) {
+        const href = el.getAttribute("href").trim();
+        const allowExplicitModalLink = adapter === "declarative-modal" &&
+          (!href || href === "#" || /^javascript:/i.test(href) || href === "#" + modalTargetId(el));
+        const declaredDialog = el.getAttribute("aria-haspopup") === "dialog" || el.getAttribute("command") === "show-modal";
+        if (el.matches(modalTriggers) ? !allowExplicitModalLink : !declaredDialog) return;
       }
-      if (el.getAttribute("type") === "submit") return;
+      if (el.matches('[type="submit" i]')) return;
       seen.add(el);
+      // An opener can remove its popup hint when it mounts the panel.
+      if (adapter === "aria-generic" && kind === "popover") {
+        const hp = el.getAttribute("aria-haspopup");
+        if ((hp && hp !== "false") || el.matches("[commandfor], [popovertarget]")) popupHints.add(el);
+        else popupHints.delete(el);
+      }
       const id = identifyWidget(el);
       const explicitSrc = el.getAttribute("data-kiku-src") || null;
       const srcHint = explicitSrc || extractSourceHint(el);
@@ -4611,7 +4690,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         sourceHint: srcHint,
         textPreview: (el.textContent || "").trim().slice(0, 40) || null,
         priority: priorityMap[kind] || 9,
-        sig,
+        sig: adapter === "native-unannotated" ? "candidate|" + id : sig,
       });
     }
 
@@ -4677,6 +4756,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       tryAdd(el, "native", "disclosure", false);
     }
 
+    // Explicit modal targets take precedence over a generic expanded state.
+    for (const el of queryScope(modalTriggers)) {
+      if (hasComposedAncestor(el, ':disabled, [inert], [aria-disabled="true"], [data-destructive]') ||
+          el.matches('[download], [formaction]') || (el.form && el.type !== "button")) continue;
+      const id = modalTargetId(el);
+      if (!id && el.matches("[data-micromodal-trigger], [data-modal-target], [data-bs-target]")) continue;
+      if (id && !triggerTarget(el, id)) continue;
+      tryAdd(el, "declarative-modal", "dialog", true);
+    }
+
     // 6. aria-generic
     for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"], [role="combobox"], [role="switch"]')) {
       const roleAttr = el.getAttribute("role");
@@ -4710,6 +4799,29 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el.matches(':disabled, [aria-disabled="true"], [command], [formaction], [role]:not([role="button"])') ||
           el.closest('[inert], [data-destructive]') || el.type === "reset" || (el.form && el.type !== "button")) continue;
       tryAdd(el, "aria-generic", "popover", false);
+    }
+
+    // Only speculate when a closed native dialog has no known invoker.
+    const unreferenced = queryScope("dialog:not([open])").some(dialog => {
+      if (!dialog.id) return true;
+      return !Array.from(seen).some(el => {
+        const ids = [el.getAttribute("commandfor"), modalTargetId(el),
+          ...(el.getAttribute("aria-controls") || "").trim().split(/\\s+/)];
+        if (ids.includes(dialog.id) && triggerTarget(el, dialog.id) === dialog) return true;
+        const handler = el.getAttribute("onclick") || "";
+        return handler.includes("showModal") && handler.split(/[^\\w$-]+/).includes(dialog.id);
+      });
+    });
+    if (unreferenced) {
+      let candidates = 0;
+      for (const el of queryScope("button")) {
+        if (seen.has(el) || el.matches(modalTriggers) ||
+            el.matches(':disabled, [command], [commandfor], [formaction], [type="reset" i], [role]:not([role="button"])') ||
+            (el.form && el.type !== "button") ||
+            hasComposedAncestor(el, 'dialog, [inert], [data-destructive], [aria-disabled="true"]')) continue;
+        tryAdd(el, "native-unannotated", "dialog", true);
+        if (seen.has(el) && ++candidates === 4) break;
+      }
     }
 
     if (targetSelector !== undefined) {
@@ -8919,6 +9031,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let isInFlowDisclosure =
       (panel.tagName === "DETAILS" || kind === "accordion" || Boolean(panel.closest("kiku-accordion"))) &&
       !isFloating(panel);
+    let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger);
+    if (inFlowDisclosure) {
+      for (let el = panel; el && el !== document.body && !composedContains(el, trigger); el = composedParentOf(el)) {
+        if (isFloating(el) || el.matches('dialog, [popover], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tree"], [role="grid"], [role="tooltip"]')) {
+          inFlowDisclosure = false;
+          break;
+        }
+      }
+      isInFlowDisclosure = inFlowDisclosure;
+    }
     if (kind === "tabs" && panel.matches('[role="tabpanel"]')) {
       isInFlowDisclosure = true;
       for (let el = panel; el; el = composedParentOf(el)) {
@@ -12123,6 +12245,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panelSelector: buildSelector(panel),
       panelRole: panel.getAttribute("role"),
       controlledModal,
+      inFlowDisclosure,
       virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
         trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
         trigger.getAttribute("aria-expanded") === "true" && !!panel.id &&
@@ -14102,6 +14225,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     setComplexTextMask,
     clearComplexTextMask,
     discoverWidgets,
+    rememberDialogs,
     queryComposed: queryComposedSelector,
     isDeepActive,
     inspectReducedMotionPage,
