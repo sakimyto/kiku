@@ -2848,4 +2848,81 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       await server.stop(true);
     }
   }, 20000);
+
+  check(`Gate B3 ${browser} preserves ESCAPE_NOT_CLOSED when a stall spans 350ms..436ms past an overdue exit`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    let currentBody = "";
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(currentBody, {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    }) });
+    try {
+      for (const [label, stallSetup, extraMarkup] of [
+        [
+          "coalesced-timer-and-dropped-frame",
+          "",
+          `<script>
+            const origTimer = window.setTimeout.bind(window);
+            const origRaf = window.requestAnimationFrame.bind(window);
+            let escapeAt = -1;
+            window.addEventListener("keydown", e => { if (e.key === "Escape") escapeAt = performance.now(); }, true);
+            window.setTimeout = (fn, ms, ...args) =>
+              origTimer(fn, escapeAt >= 0 && typeof ms === "number" && ms >= 200 ? ms + 85 : ms, ...args);
+            window.requestAnimationFrame = fn => {
+              const elapsed = escapeAt >= 0 ? performance.now() - escapeAt : -1;
+              return elapsed >= 320 && elapsed < 405 ? origTimer(() => origRaf(fn), 85) : origRaf(fn);
+            };
+          </script>`,
+        ],
+        [
+          "timer-stall",
+          "setTimeout(() => { while (performance.now() - t0 < 436) {} }, 335);",
+          "",
+        ],
+        [
+          "raf-stall",
+          "const spin = () => { if (performance.now() - t0 >= 330) { while (performance.now() - t0 < 425) {} return; } requestAnimationFrame(spin); }; requestAnimationFrame(spin);",
+          "",
+        ],
+      ] as const) {
+        currentBody = dialog(`
+          const t0 = performance.now();
+          if (document.getAnimations().some(a => !a.effect || a.effect.target === null)) throw new Error("leaked cap animation");
+          ${stallSetup}
+          panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 385).finished.then(() => close());
+        `, extraMarkup);
+        const overdue = await engine.verify({
+          url: `${server.url.origin}/?case=${label}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+        expect(overdue.partial, `${browser} ${label} ${JSON.stringify(overdue.partialReasons)}`).toBe(false);
+        expect(overdue.partialReasons, `${browser} ${label}`).toBeUndefined();
+        const codes = overdue.violations.map(v => v.code);
+        expect(codes, `${browser} ${label}`).toContain("ESCAPE_NOT_CLOSED");
+        expect(codes, `${browser} ${label}`).toContain("REDUCED_MOTION_IGNORED");
+      }
+
+      // Safety counterexample: if close() ran BEFORE 350ms inside a synchronous block that crossed 350ms,
+      // dismissal timing is genuinely unobservable and MUST still report escape-observation-timeout.
+      currentBody = dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 800);
+        setTimeout(() => {
+          close();
+          while (performance.now() - t0 < 360) {}
+        }, 200);
+      `);
+      const ambiguous = await engine.verify({
+        url: `${server.url.origin}/?case=ambiguous`,
+        viewports: ["1280x800"],
+        timeoutBudgetMs: 10000,
+      });
+      expect(ambiguous.partial, `${browser} ambiguous`).toBe(true);
+      expect(ambiguous.partialReasons, `${browser} ambiguous`).toEqual(["escape-observation-timeout"]);
+      expect(ambiguous.violations.map(v => v.code), `${browser} ambiguous`).not.toContain("ESCAPE_NOT_CLOSED");
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 30000);
 }

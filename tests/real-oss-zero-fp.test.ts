@@ -121,6 +121,81 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(summary.widgetsDiscovered).toBe(1);
   });
 
+  check("Gate B3 r2 avoids document.body mutations when measuring native buttons", async () => {
+    const { violations } = await verify(`<style>button{all:revert}</style>
+      <p><button id="native" type="button">Native Action</button></p>
+      <p id="mut-leak" hidden style="color:#eee">Body mutated during probe</p>
+      <script>
+        new MutationObserver(records => {
+          if (records.length > 0) document.getElementById("mut-leak").hidden = false;
+        }).observe(document.body, { childList: true, subtree: true });
+      </script>`);
+    // Run a second pass via delta/re-verify or dynamic state so any microtask mutation delivery would be visible:
+    const { violations: withDialog } = await verify(`<style>button{all:revert}</style>
+      <p><button id="native" type="button">Native Action</button></p>
+      <p><button id="open" aria-haspopup="dialog" aria-controls="dlg" onclick="dlg.hidden=false" style="min-width:80px;min-height:48px">Dialog</button></p>
+      <div id="dlg" role="dialog" hidden><p id="mut-leak" hidden style="color:#eee">Body mutated</p></div>
+      <script>
+        new MutationObserver(records => {
+          for (const rec of records) {
+            for (const n of [...rec.addedNodes, ...rec.removedNodes]) {
+              if (n.nodeName === "BUTTON") document.getElementById("mut-leak").hidden = false;
+            }
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      </script>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL")).toEqual([]);
+    expect(withDialog.filter(v => v.target.selector === "#mut-leak")).toEqual([]);
+  });
+
+  check("Gate B3 r2 catches skipped heading level inside section under h1 while allowing section h1 and h2", async () => {
+    const { violations } = await verify(`<h1>Document Title</h1>
+      <section><h3 id="sec-skip">Skipped H2</h3></section>
+      <section><h2>Valid Section H2</h2><h3>Valid Section H3</h3></section>
+      <article><h1>Self-contained Card</h1><h2>Card Subheading</h2></article>`);
+    expect(violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#sec-skip:skipped-level"]);
+  });
+
+  check("Gate B3 r2 flags spatial box-shadow translation under reduced motion while exempting elevation", async () => {
+    const { violations } = await verify(`<style>
+      #elevation, #sliding { width: 40px; height: 40px; transition: box-shadow 1s linear; box-shadow: 0 0 0 0 rgba(0,0,0,0.2); }
+      @media (prefers-reduced-motion: reduce) {
+        #elevation { box-shadow: 0 1px 4px 0 rgba(0,0,0,0.25); }
+        #sliding { box-shadow: 72px 0 0 0 #dc2626; }
+      }
+    </style><div id="elevation">A</div><div id="sliding">B</div>`);
+    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => v.target.selector)).toEqual(["#sliding"]);
+  });
+
+  check("Gate B3 r2 rejects missing-id hash links with aria-controls and cleans unprevented fragment tab URL", async () => {
+    const result = await verify(`<div style="height:900px">
+        <div role="tablist">
+          <a role="tab" href="#first" aria-selected="true">First</a>
+          <a role="tab" href="#second" aria-selected="false">Second</a>
+          <a role="tab" href="#spa-missing-route" aria-selected="false" aria-controls="first"
+            onclick="document.getElementById('bad-route').hidden=false">Route</a>
+        </div>
+        <div id="first" role="tabpanel">First panel <span id="bad-route" hidden style="color:#eee">Clicked SPA route</span></div>
+        <div id="second" role="tabpanel" hidden>
+          <button aria-haspopup="true" aria-controls="pop" onclick="pop.hidden=false">More</button>
+          <div id="pop" hidden>Popup</div>
+        </div>
+      </div>
+      <script>
+        const secondTab = document.querySelector('a[href="#second"]');
+        secondTab.addEventListener("click", () => {
+          // Deliberately do NOT call event.preventDefault(): location.hash becomes #second.
+          document.getElementById("first").hidden = true;
+          document.getElementById("second").hidden = false;
+          secondTab.setAttribute("aria-selected", "true");
+        });
+      </script>`);
+    expect(result.violations.filter(v => v.target.selector === "#bad-route")).toEqual([]);
+    expect(result.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#pop");
+    expect(new URL(result.finalUrl!).hash).toBe("");
+  });
+
   const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
     Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
 
