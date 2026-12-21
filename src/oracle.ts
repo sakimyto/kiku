@@ -5445,17 +5445,25 @@ export class KikuOracleEngine {
           await page
             .evaluate((initialUrl) => {
               const initial = new URL(initialUrl);
-              if (location.search !== initial.search || location.hash === initial.hash) return;
+              if (
+                location.origin !== initial.origin ||
+                location.pathname !== initial.pathname ||
+                location.search !== initial.search ||
+                location.href === initialUrl
+              ) {
+                return;
+              }
               const roots: Array<Document | ShadowRoot> = [document];
               for (let i = 0; i < roots.length; i++) {
                 for (const el of roots[i]!.querySelectorAll("*")) {
                   if (el.shadowRoot) roots.push(el.shadowRoot);
                 }
               }
+              const bareHash = location.hash === "" && location.href.endsWith("#");
               const probedFragment = roots.some((root) =>
                 Array.from(root.querySelectorAll("a[data-kiku-wid][href]")).some((a) => {
                   const h = (a.getAttribute("href") || "").trim();
-                  return h.startsWith("#") && (h === location.hash || (h === "#" && location.hash === ""));
+                  return h.startsWith("#") && (h === location.hash || (h === "#" && bareHash));
                 })
               );
               if (probedFragment) {

@@ -3131,7 +3131,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el.tagName !== "A") return false;
       if (st.display === "inline-block") {
         const lineHeight = parseFloat(st.lineHeight) || (parseFloat(st.fontSize) || 16) * 1.5;
-        if (parseRgba(st.backgroundColor)?.a > 0 || st.backgroundImage !== "none" ||
+        const hasPillShadow = st.boxShadow !== "none" &&
+          (parseFloat(st.borderTopLeftRadius) > 0 ||
+            Boolean(parseBoxShadowLayers(st.boxShadow, st.color)?.some(l => l.spread > 0 || l.blur > 0)));
+        if (parseRgba(st.backgroundColor)?.a > 0 || st.backgroundImage !== "none" || hasPillShadow ||
             parseFloat(st.borderTopWidth) || parseFloat(st.borderBottomWidth) ||
             parseFloat(st.paddingTop) + parseFloat(st.paddingBottom) > 2 || rect.height > lineHeight + 2) return false;
       } else if (st.display !== "inline") return false;
@@ -3139,7 +3142,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!prose) return false;
       const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.parentElement.closest("a, button") && /[\\p{L}\\p{N}]/u.test(node.data)) return true;
+        if (node.parentElement && node.parentElement.contains(el) &&
+            !node.parentElement.closest("a, button") && /[\\p{L}\\p{N}]/u.test(node.data)) return true;
       }
       return false;
     }
@@ -4004,8 +4008,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
         // 9. Heading hierarchy & document language structure
         const headingEls = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]'));
-        const outlines = new Map();
-        const levelsByParent = new Map();
+        const h1Counts = new Map();
+        const prevLevels = new Map();
+        const seqByParent = new Map();
         const visibleHeadings = [];
         for (const h of headingEls) {
           if (h.closest('[data-kiku-ignore], [aria-hidden="true"]')) continue;
@@ -4031,32 +4036,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   : NaN;
           if (!Number.isInteger(level) || level < 1 || level > 6) continue;
           visibleHeadings.push({ h, level });
-          if (nativeLevel >= 1 && nativeLevel <= 6) {
-            const levels = levelsByParent.get(h.parentElement) || new Set();
-            levels.add(nativeLevel);
-            levelsByParent.set(h.parentElement, levels);
+          if (nativeLevel >= 1 && nativeLevel <= 6 && h.parentElement) {
+            const seq = seqByParent.get(h.parentElement) || [];
+            seq.push(nativeLevel);
+            seqByParent.set(h.parentElement, seq);
           }
         }
-        function inheritedHeadingLevel(section) {
-          if (!section || section === document.body || section.tagName === "DIALOG") return 0;
-          let cur = section.parentElement;
-          while (cur) {
-            const anc = cur.closest("article, section, aside, nav, dialog") || document.body;
-            const entry = outlines.get(anc);
-            if (entry) return entry.prevLevel;
-            if (anc === document.body || anc.tagName === "DIALOG") break;
-            cur = anc.parentElement;
-          }
-          return outlines.get(document.body)?.prevLevel || 0;
+        function isSpecimenParent(parent) {
+          if (!parent || parent === document.body || parent.matches('main, [role="main"], article')) return false;
+          const seq = seqByParent.get(parent);
+          return Boolean(seq && seq.length >= 5 && seq.every((lvl, idx) => lvl === idx + 1));
         }
         for (const { h, level } of visibleHeadings) {
-          if (levelsByParent.get(h.parentElement)?.size >= 4) continue;
-          const section = h.closest("article, section, aside, nav, dialog") || document.body;
-          const existing = outlines.get(section);
-          const previousH1s = existing ? existing.h1Count : 0;
-          const prevLevel = existing ? existing.prevLevel : inheritedHeadingLevel(section);
-          const h1Count = previousH1s + (level === 1 ? 1 : 0);
-          outlines.set(section, { h1Count, prevLevel: level });
+          if (isSpecimenParent(h.parentElement)) continue;
+          const h1Scope = h.closest("article, section, aside, nav, dialog") || document.body;
+          const levelScope = h.closest("dialog") || document.body;
+          const h1Count = (h1Counts.get(h1Scope) || 0) + (level === 1 ? 1 : 0);
+          if (level === 1) h1Counts.set(h1Scope, h1Count);
+          const prevLevel = prevLevels.get(levelScope) || 0;
+          prevLevels.set(levelScope, level);
           if (level === 1 && h1Count > 1) {
             findings.push({
               code: "HEADING_HIERARCHY_BROKEN",
@@ -4550,8 +4548,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return el.getRootNode().getElementById(id) || document.getElementById(id);
   }
 
+  function sameDocumentAnchor(el) {
+    if (!el || typeof el.href !== "string" || !el.href) return false;
+    return el.href.split("#")[0] === location.href.split("#")[0];
+  }
+
   function fragmentTarget(trigger, href) {
     if (!href.startsWith("#") || href.length < 2 || href.startsWith("#!") || href.startsWith("#/")) return null;
+    if (!sameDocumentAnchor(trigger)) return null;
     let id = href.slice(1);
     try { id = decodeURIComponent(id); } catch { /* A literal percent sign is valid in an id. */ }
     return triggerTarget(trigger, id);
@@ -4779,9 +4783,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (el.matches("a[href]")) {
         const href = el.getAttribute("href").trim();
         const allowExplicitModalLink = adapter === "declarative-modal" &&
-          (!href || href === "#" || /^javascript:/i.test(href) || href === "#" + modalTargetId(el));
+          (!href || /^javascript:/i.test(href) ||
+            (sameDocumentAnchor(el) && (href === "#" || href === "#" + modalTargetId(el))));
         const controls = el.getAttribute("aria-controls")?.trim().split(/\\s+/)[0];
-        const localAriaLink = adapter === "aria-generic" &&
+        const localAriaLink = adapter === "aria-generic" && sameDocumentAnchor(el) &&
           (kind === "tabs" || (el.hasAttribute("aria-expanded") && el.hasAttribute("aria-controls"))) &&
           ((href === "#" && (kind === "tabs" || Boolean(controls && triggerTarget(el, controls)))) ||
             Boolean(fragmentTarget(el, href)));
