@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type Browser, chromium, type Page, webkit } from "playwright-core";
+import { type Browser, chromium, firefox, type Page, webkit } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
 
@@ -2770,4 +2770,82 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 60_000);
   });
+}
+
+for (const browser of ["chromium", "firefox", "webkit"] as const) {
+  const check = test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" &&
+    !existsSync((browser === "webkit" ? webkit : firefox).executablePath()));
+
+  check(`Gate B3 ${browser} freezes the cap before a screenshot blocks timer delivery`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    try {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      await page.setContent(dialog("panel.animate([{opacity:1},{opacity:.5}],800)"));
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>("#trigger")!.click();
+        window.__kikuProbe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+        performance.now = () => 0;
+        // Leave the cap callback queued while the pending-motion deadline runs.
+        const schedule = window.setTimeout;
+        window.setTimeout = ((fn: () => void, ms: number) => ms === 350 ? 0 : schedule(fn, ms)) as typeof window.setTimeout;
+      });
+      await page.keyboard.press("Escape");
+      const state = await page.evaluate(async () => {
+        const probe = window.__kikuProbe;
+        await probe.probeBorderlineShadows("escape");
+        let now = 100.25;
+        performance.now = () => now;
+        window.setTimeout = ((fn: () => void, ms: number) => {
+          queueMicrotask(() => { now += ms; fn(); });
+          return 0;
+        }) as typeof window.setTimeout;
+        await probe.waitEscapePendingMotion(500);
+        const returnedAt = now;
+        now = 680;
+        document.querySelector("#panel")!.remove();
+        return { returnedAt, settled: await probe.settleEscapeMotion(500) };
+      });
+      expect(state.returnedAt).toBeGreaterThan(350);
+      expect(state.settled?.stillOpen).toBe(true);
+    } finally {
+      await engine.close();
+    }
+  }, 20000);
+
+  check(`Gate B3 ${browser} detects a 385ms exit even when the shadow probe RPC arrives late`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    const body = dialog("panel.animate([{opacity:1},{opacity:.5}],385).finished.then(() => close());");
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(body, {
+      headers: { "Content-Type": "text/html" },
+    }) });
+    try {
+      const b = await engine.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      let delayed = 0;
+      b.newContext = async options => {
+        const context = await newContext(options);
+        context.on("page", page => {
+          page.evaluate = new Proxy(page.evaluate, {
+            async apply(evaluate, receiver, args) {
+              if (String(args[0]).includes('probeBorderlineShadows("escape"')) {
+                delayed++;
+                await Bun.sleep(400);
+              }
+              return Reflect.apply(evaluate, receiver, args);
+            },
+          });
+        });
+        return context;
+      };
+      const result = await engine.verify({ url: server.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10000 });
+      expect(delayed).toBe(1);
+      expect(result.partialReasons).toBeUndefined();
+      expect(result.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 20000);
 }

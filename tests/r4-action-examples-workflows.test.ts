@@ -369,3 +369,44 @@ test("release workflow calls only direct npm publish and fails closed without a 
     expect(result.stdout).toBe("");
   }
 });
+
+test("Gate B3 exposes optional crawl inputs with inert defaults", () => {
+  const action = Bun.YAML.parse(read(join(root, "action.yml"))) as { inputs: Record<string, { default: string }> };
+  expect(action.inputs).toMatchObject({
+    crawl: { default: "false" }, "max-routes": { default: "" }, "block-mutations": { default: "" },
+  });
+});
+
+function runCrawlAction(mode: string, crawl: string, max: string, block: string) {
+  mkdirSync(join(temp, "dist"));
+  mkdirSync(join(temp, "node_modules/playwright-core"), { recursive: true });
+  writeFileSync(join(temp, "node_modules/playwright-core/package.json"), "{}");
+  cpSync(join(root, "package.json"), join(temp, "package.json"));
+  writeFileSync(join(temp, "dist/cli.js"), 'console.log(JSON.stringify({runs:[],args:process.argv.slice(2)}))');
+  return spawnSync("node", [runner], { cwd: temp, encoding: "utf8", env: {
+    ...actionEnv(), INPUT_MODE: mode, INPUT_URL: "http://127.0.0.1:3000", INPUT_CRAWL: crawl,
+    INPUT_MAX_ROUTES: max, INPUT_BLOCK_MUTATIONS: block,
+  } });
+}
+
+for (const [mode, block] of [["verify", "always"], ["verify", "probe-only"], ["audit", ""]] as const) {
+  test(`Gate B3 forwards crawl options for ${mode} ${block}`, () => {
+    const result = runCrawlAction(mode, "true", "12", block);
+    expect(result.status, result.stderr).toBe(0);
+    const { args } = JSON.parse(read(join(temp, "kiku-results.sarif")));
+    expect(args).toContain("--crawl");
+    expect(args).toContain("--max-routes=12");
+    if (block) expect(args).toContain("--block-mutations=" + block);
+  });
+}
+
+for (const [mode, crawl, max, block] of [
+  ["check", "true", "", ""], ["audit", "true", "1", "always"], ["verify", "false", "1", ""],
+  ["verify", "yes", "", ""], ["verify", "true", "0", ""], ["audit", "true", "01", ""],
+  ["verify", "true", "4 --help", ""], ["verify", "true", "", "never"],
+] as const) {
+  test(`Gate B3 rejects invalid Action inputs ${mode} ${crawl} ${max} ${block}`, () => {
+    expect(runCrawlAction(mode, crawl, max, block).status).toBe(2);
+    expect(existsSync(join(temp, "kiku-results.sarif"))).toBe(false);
+  });
+}

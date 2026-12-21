@@ -44,6 +44,81 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     }
   }
 
+  check("Gate B3 exempts nested sentence links but keeps small CTA findings", async () => {
+    const { violations } = await verify(`<style>a{all:revert;display:inline-block;font:14px/16px Arial}
+      #cta{background:orange;padding:4px;border:1px solid}</style>
+      <p><span>Built by <a id="author" href="#a">@author</a> and <a href="#b">@other</a></span></p>
+      <p>Start here <a href="#go" id="cta">Start</a></p>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL").map(v => v.target.selector)).toEqual(["#cta"]);
+  });
+
+  check("Gate B3 exempts native controls with clearance and keeps sized and crowded controls", async () => {
+    const { violations } = await verify(`<style>button{all:revert} .tiny{width:20px;height:20px;padding:0}</style>
+      <p><button id="native">Open Popover</button></p><p><input type="button" value="Reset"></p>
+      <p><button id="painted" style="background:rebeccapurple;color:white">Show me, too</button></p>
+      <p><button id="sized" style="width:32px;height:32px">A</button></p>
+      <button class="tiny" id="left">L</button><button class="tiny" id="right">R</button>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL")
+      .map(v => v.target.selector + ":" + v.severity).sort()).toEqual([
+        "#left:error", "#painted:warn", "#right:error", "#sized:warn",
+      ]);
+  });
+
+  check("Gate B3 distinguishes paint transitions from spatial transitions at rest", async () => {
+    const { violations } = await verify(`<style>nav,aside{transition:all 1s}
+      @media (prefers-reduced-motion: reduce) {
+        nav{background-color:#eee;box-shadow:0 1px 3px black} aside{transform:translateX(10px)}
+      }</style><nav id="paint">Paint</nav><aside id="move">Move</aside>`);
+    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => v.target.selector)).toEqual(["#move"]);
+  });
+
+  check("Gate B3 measures prose in the content box with the paragraph font", async () => {
+    const text = "A paragraph with enough words to measure. ".repeat(4);
+    const { violations } = await scan(`<p id="fit" style="font:17.6px Arial;width:757px;padding:0 30px">${text}</p>
+      <p id="wide" style="font:15px Arial;width:1100px">${text}</p>`, { viewports: ["1280x800"] });
+    expect(violations.filter(v => v.code === "EXCESSIVE_PROSE_MEASURE").map(v => v.target.selector)).toEqual(["#wide"]);
+  });
+
+  check("Gate B3 separates section headings and type specimens from the main outline", async () => {
+    const { violations } = await verify(`<h1>A</h1><section><h1>Section</h1></section><article><h1>Article</h1></article>
+      <div><h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6></div>
+      <h1 id="duplicate">B</h1><h3 id="skip">C</h3>`);
+    expect(violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason).sort()).toEqual(["#duplicate:multiple-h1", "#skip:skipped-level"]);
+  });
+
+  for (const keyboard of [true, false]) {
+    check(`Gate B3 checks hash tabs with arrow navigation=${keyboard}`, async () => {
+      const { summary, violations } = await verify(`<div role="tablist">
+        <a role="tab" href="#first" aria-selected="true">One</a>
+        <a role="tab" href="#sec%6Fnd" aria-selected="false">Two</a></div>
+        <div id="first" role="tabpanel">One</div><div id="second" role="tabpanel" hidden>
+          <button aria-haspopup="true" aria-controls="menu" onclick="menu.hidden=false">More</button>
+          <div id="menu" hidden>Options</div></div>
+        <script>const tabs=[...document.querySelectorAll('[role=tab]')];
+          for(const tab of tabs){
+            tab.onclick=e=>{e.preventDefault();for(const t of tabs){
+              t.setAttribute('aria-selected',t===tab);
+              document.querySelector(decodeURIComponent(t.hash)).hidden=t!==tab;
+            }};
+            if(${keyboard}) tab.onkeydown=e=>{if(e.key.startsWith("Arrow")) {
+              const other=tabs[1-tabs.indexOf(tab)];other.focus();other.click();
+            }};
+          }</script>`);
+      expect(summary.widgetsDiscovered).toBe(2);
+      expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#menu");
+      expect(violations.some(v => v.code === "KEYBOARD_NAV_BROKEN")).toBe(!keyboard);
+    });
+  }
+
+  check("Gate B3 probes only local ARIA disclosures and excludes route links", async () => {
+    const { summary } = await verify(`<a href="#p" aria-controls="p" aria-expanded="false"
+      onclick="event.preventDefault();p.hidden=false;this.ariaExpanded='true'">Open</a><div id="p" hidden>Options</div>
+      ${["#/spa-route", "#!route", "/page", "https://example.invalid"].map(href =>
+        `<a href="${href}" aria-controls="p" aria-expanded="false">Route</a>`).join("")}`);
+    expect(summary.widgetsDiscovered).toBe(1);
+  });
+
   const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
     Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
 
