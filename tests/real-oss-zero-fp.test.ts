@@ -10,6 +10,30 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
       `${browser} ${name}`, run, 30000);
 
+  // The engine retains failed actions by URL even after a fixture stops.
+  const usedOrigins = new Set<string>();
+  function serveFixture({ fetch, port = 0 }: {
+    fetch: (req: Request) => Response | Promise<Response>;
+    port?: number;
+  }) {
+    const collisions = [];
+    try {
+      while (true) {
+        const server = Bun.serve({ hostname: "127.0.0.1", port, fetch });
+        const origin = server.url.origin;
+        if (!usedOrigins.has(origin)) {
+          usedOrigins.add(origin);
+          return server;
+        }
+        // Keep rejected ports bound until the OS assigns a fresh one.
+        collisions.push(server);
+        port = 0;
+      }
+    } finally {
+      for (const server of collisions) server.stop(true);
+    }
+  }
+
   async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, budget = 8000) {
     const result = await scan(body, { targetSelector, beforeResponse, timeoutBudgetMs: budget });
     expect(result.partialReasons).toBeUndefined();
@@ -19,7 +43,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   }
 
   async function scan(body: string, {
-    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false, port = 0,
+    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false, port,
   }: {
     targetSelector?: string;
     beforeResponse?: (path: string) => Promise<void>;
@@ -33,7 +57,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
         :focus{outline:3px solid blue} [hidden]{display:none!important}</style>
       <body><main>${body}</main></body></html>`;
-    const server = Bun.serve({ hostname: "127.0.0.1", port, async fetch(req) {
+    const server = serveFixture({ port, async fetch(req) {
       await beforeResponse?.(new URL(req.url).pathname);
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
@@ -547,7 +571,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   for (const acceptBaseline of [false, true]) {
     check(`disclosure completes old popover checks with acceptBaseline=${acceptBaseline}`, async () => {
       let position = "absolute";
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+      const server = serveFixture({ fetch: () => new Response(
         `<button aria-expanded="false" aria-controls="p" onclick="p.hidden=false;this.setAttribute('aria-expanded','true')">Show</button>
         <div hidden id="p" style="position:${position}">Details</div>`, { headers: { "content-type": "text/html" } }) });
       try {
@@ -720,7 +744,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         ["/src/components/SignOut.tsx", "export const open=d=>d.showModal()"],
         ["/icons/log-out.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
       ]);
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const path = new URL(req.url).pathname;
         const asset = assets.get(path);
         if (asset) return new Response(asset, { headers: {
@@ -768,7 +792,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     ["user.png", false],
   ] as const) {
     check(`image optimizer query url for ${assetName} lazy=${lazy} is not blocked as logout`, async () => {
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const u = new URL(req.url);
         if (u.pathname === "/_next/image") {
           return new Response(darkPng, { headers: { "content-type": "image/png" } });
@@ -798,7 +822,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("startup data fetch, iframe and worker under /unsubscribe/ survive dialog reload", async () => {
     let loads = 0;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path === "/api/unsubscribe/options") {
         return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
@@ -863,7 +887,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   ] as const) {
     check(name, async () => {
       let logouts = 0;
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const server = serveFixture({ async fetch(req) {
         const path = new URL(req.url).pathname;
         if (path === "/" && delay) await Bun.sleep(delay);
         if (path === "/logout") logouts++;
@@ -946,7 +970,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("loopback fetch stops before redirecting to logout", async () => {
     const hits: string[] = [];
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path === "/") return new Response(`<!doctype html><style>button{min-height:48px}</style>
         <button onclick="fetch('/go').then(r=>fetch('/status/'+r.status))">Account</button><dialog>Help</dialog>`,
@@ -966,7 +990,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("non-ASCII script locale is cleared between default viewports", async () => {
     const hits: string[] = [];
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path !== "/") {
         if (path !== "/favicon.ico") hits.push(path);
@@ -988,7 +1012,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("echoed locale does not hide a mobile contrast failure", async () => {
     let echoes = 0;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const locale = req.headers.get("cookie")?.match(/NEXT_LOCALE=([^;]+)/)?.[1];
       if (new URL(req.url).pathname === "/rsc") {
         if (locale === "de") echoes++;
@@ -1011,7 +1035,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   for (const external of [false, true]) {
     check(`unmarked navigation preserves mobile budget for ${external ? "external SSO" : "another port"}`, async () => {
       let hits = 0;
-      const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      const other = serveFixture({ fetch() {
         hits++;
         return new Response("Sign in");
       } });
@@ -1046,7 +1070,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       let generation = 0;
       let rejected = 0;
       let leakedTheme = false;
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const path = new URL(req.url).pathname;
         if (path === "/leak") leakedTheme = true;
         if (path !== "/" && path !== "/refresh") return new Response(null, { status: 204 });
@@ -1115,7 +1139,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   ] as const) {
     for (const form of ["", "<form></form>"]) {
       check(`crawl preserves route after ${action} status=${status} form=${!!form}`, async () => {
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const server = serveFixture({ fetch(req) {
           const home = new URL(req.url).pathname === "/";
           const body = home ? `${form}<a href="/settings">Account settings</a>
             <button onclick="${action}">Settings</button><dialog>Help</dialog>`
@@ -1333,7 +1357,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     for (const acceptBaseline of [false, true]) {
       check(`recheck ${scenario} dialog after repair with acceptBaseline=${acceptBaseline}`, async () => {
         let fixed = false;
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
+        const server = serveFixture({ fetch: () => {
           const native = scenario === "native";
           const aria = scenario === "aria";
           const markup = `<style>a,button{display:inline-block;min-height:48px;min-width:80px}</style>
