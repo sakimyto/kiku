@@ -13209,6 +13209,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (panelState?.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
+      // A missing pixel measurement cannot rule out an exit. Keep independent
+      // evidence from other motion or a panel known to be open at the cap.
+      if (!verifiedMotion && panelState?.grace && !panelState.capSnapshot?.stillOpen &&
+          [...borderlineGroups.values()].some(items => items.some(item => item.escapeMotion))) {
+        return { finding: null, capReason: "escape-observation-timeout" };
+      }
       const waitForCloseHandlers = async (remainingBudget, animations = []) => {
         let waitDone = false;
         let deadline, turn, frame;

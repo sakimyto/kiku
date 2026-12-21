@@ -1384,12 +1384,12 @@ export class KikuOracleEngine {
     browser: Browser,
     spec: BorderlineShadowSpec,
     maxDeadline?: number,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     const cacheKey = this.shadowProbeCacheKey(browser, spec);
     const cached = this.shadowProbeCache.get(cacheKey);
     if (typeof cached === "boolean") return cached;
     const timeLeft = () => (maxDeadline !== undefined ? Math.floor(maxDeadline - performance.now()) : 2000);
-    if (timeLeft() <= 15) return false;
+    if (timeLeft() <= 15) return null;
     const gen = this.closeGeneration;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -1658,17 +1658,16 @@ export class KikuOracleEngine {
         timer = setTimeout(() => resolve(null), Math.max(15, timeLeft()));
       });
       const result = await Promise.race([work, timeoutPromise]);
-      const painted = result === true;
       if (result !== null && this.closeGeneration === gen) {
         if (this.shadowProbeCache.size >= 128) {
           const firstKey = this.shadowProbeCache.keys().next().value;
           if (firstKey !== undefined) this.shadowProbeCache.delete(firstKey);
         }
-        this.shadowProbeCache.set(cacheKey, painted);
+        this.shadowProbeCache.set(cacheKey, result);
       }
-      return painted;
+      return result;
     } catch {
-      return false;
+      return null;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -3592,7 +3591,9 @@ export class KikuOracleEngine {
           const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
           // A cached measurement may leave a missing or closed probe untouched.
           if (coldProbe && this.shadowProbeContexts.get(key)?.page.isClosed() === false) createdProbe = true;
-          results.push({ id: cand.id, p: painted });
+          // Leave unresolved Escape candidates in the page when measurement failed.
+          if (painted === null && maxDeadline !== undefined) continue;
+          results.push({ id: cand.id, p: painted === true });
         }
         if (createdProbe) await settleForegroundFrames(1);
         if (results.length > 0) {
