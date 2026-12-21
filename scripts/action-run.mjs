@@ -102,6 +102,17 @@ try {
     if (mode === "verify") args.push("--routes=" + input("ROUTES"));
     if (mode === "audit") throw new Error("routes is supported by verify only");
   }
+  const crawl = choice("CRAWL", "false", ["true", "false"]) === "true";
+  const maxRoutes = input("MAX_ROUTES");
+  const blockMutations = choice("BLOCK_MUTATIONS", "", ["", "probe-only", "always"]);
+  if (crawl && !live) throw new Error("crawl requires verify or audit");
+  if (maxRoutes && (!crawl || !/^[1-9]\d*$/.test(maxRoutes))) {
+    throw new Error("max-routes requires crawl and a positive integer");
+  }
+  if (blockMutations && mode !== "verify") throw new Error("block-mutations requires verify");
+  if (crawl) args.push("--crawl");
+  if (maxRoutes) args.push("--max-routes=" + maxRoutes);
+  if (blockMutations) args.push("--block-mutations=" + blockMutations);
   if (live) {
     args.push("--browser=" + browser, "--budget=" + input("BUDGET", "5000"));
     if (choice("ALLOW_REDIRECTS", "false", ["true", "false"]) === "true") args.push("--allow-redirects");

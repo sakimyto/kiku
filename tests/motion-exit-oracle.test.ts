@@ -1,8 +1,76 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type Browser, chromium, type Page, webkit } from "playwright-core";
+import { type Browser, type BrowserContext, chromium, firefox, type Page, webkit } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
+import type { KikuOracleReport } from "../src/types.ts";
+
+type EscapeRegion = "timely" | "late" | "no-motion";
+type EscapeReport = Pick<KikuOracleReport, "violations" | "partial" | "partialReasons">;
+type EscapeSnapshot = { stillOpen?: boolean; capReason?: string };
+
+// Record the DOM change synchronously. A mutation observer may run after a fixture's stall.
+const escapeClock = `<script>
+  window.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const keyAt = performance.now();
+    console.debug("fixture-escape");
+    window.recordClose = () => {
+      const elapsed = performance.now() - keyAt;
+      delete window.recordClose;
+      console.debug("fixture-close=" + elapsed);
+    };
+  }, true);
+</script>`;
+
+async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
+  engine: KikuOracleEngine, intended: EscapeRegion | "delayed-observer", document: string,
+  run: (measured: string, attempt: number) => Promise<T>,
+) {
+  const history: string[] = [];
+  const limit = 6;
+  // A stationary or clipped effect earns only the initial 120ms grace.
+  const cap = intended === "no-motion" ? 120 : 350;
+  const target = intended === "no-motion" ? "late" : intended === "delayed-observer" ? "timely" : intended;
+  const margin = 15;
+  const measured = document.replace("</title>", "</title>" + escapeClock);
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    const browser = await engine.ensureBrowser() as Browser;
+    let keys = 0;
+    let closeDelta = Infinity;
+    const observe = (context: BrowserContext) => context.on("console", message => {
+      const text = message.text();
+      if (text === "fixture-escape") keys++;
+      if (text.startsWith("fixture-close=")) closeDelta = Number(text.slice("fixture-close=".length));
+    });
+    browser.on("context", observe);
+    let result: T;
+    try {
+      result = await run(measured, attempt);
+    } finally {
+      browser.off("context", observe);
+    }
+    const codes = "violations" in result ? result.violations.map(v => v.code) : [];
+    const error = "violations" in result ? codes.includes("ESCAPE_NOT_CLOSED") : result.stillOpen;
+    const partial = "partial" in result ? result.partial : Boolean(result.capReason);
+    const reasons = "partial" in result ? result.partialReasons : [result.capReason];
+    const region = closeDelta <= cap - margin ? "timely" : closeDelta >= cap + margin ? "late" : "boundary";
+    history.push(JSON.stringify({ keys, closeDelta: !keys ? "no key" : closeDelta === Infinity ? "never" : closeDelta,
+      codes, error, partial, reasons }));
+    const evidence = history.join("\n");
+    if (keys || !partial) {
+      expect(keys, evidence).toBe(1);
+      if (region === "timely" && error) throw new Error("S1: false Escape error\n" + evidence);
+      if (region === "late" && !error && !(partial && reasons?.some(r => r?.startsWith("escape-")))) {
+        throw new Error("S2: false Escape pass\n" + evidence);
+      }
+      // Only the observer-stall controls require the exact timeout, checked by the caller.
+      if (region === target && (intended === "delayed-observer" || !partial)) return result;
+    }
+    if (attempt < limit && process.env.KIKU_ESCAPE_CENSUS) console.error("kiku-escape-retry");
+  }
+  throw new Error(`No complete ${intended} Escape observation in ${limit} attempts\n${history.join("\n")}`);
+}
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
 <meta charset="utf-8"><title>Motion oracle</title><style>
@@ -24,7 +92,7 @@ function dialog(exit: string, panelContent = "", css = "") {
     const trigger = document.querySelector('#trigger');
     const panel = document.querySelector('#panel');
     trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); panel.hidden = false; panel.firstElementChild.focus(); };
-    function close(restore = true) { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); if (restore) trigger.focus(); }
+    function close(restore = true) { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); if (restore) trigger.focus(); }
     addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected && !panel.hidden) { ${exit} } });
   `);
 }
@@ -117,12 +185,21 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }
 
+    function motionFindings(report: KikuOracleReport) {
+      return report.violations.filter(v =>
+        v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+    }
+
     async function verify(document: string, partialReason?: string) {
       const report = await verifyFixture(document);
       expect(report.partial, JSON.stringify(report.partialReasons)).toBe(Boolean(partialReason));
       if (partialReason) expect(report.partialReasons).toEqual([partialReason]);
-      return report.violations.filter(v =>
-        v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+      return motionFindings(report);
+    }
+
+    async function verifyExit(region: EscapeRegion, document: string) {
+      const report = await timedEscape(engine, region, document, doc => verifyFixture(doc));
+      return motionFindings(report);
     }
 
     test("flags active CSS and WAAPI once per visible element, including inside an open shadow root", async () => {
@@ -206,7 +283,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     for (const type of ["css-animation", "waapi", "css-transition"] as const) {
       test(`settles a 180ms ${type} exit and still reports reduced motion`, async () => {
-        const findings = await verify(dialog(
+        const findings = await verifyExit("timely", dialog(
           type === "waapi"
             ? closeAtAnimationEnd("panel.firstElementChild.animate([{opacity:1},{opacity:.5}], 180)")
             : type === "css-transition"
@@ -217,34 +294,43 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(findings).toHaveLength(1);
         expect(findings[0]).toMatchObject({ code: "REDUCED_MOTION_IGNORED", severity: "warn",
           target: { selector: "#panel" }, measured: { durationMs: 180, maxAllowedMs: 16, animationType: type, infinite: 0 } });
-      });
+      }, 20_000);
     }
 
     test("reports focus not restored even after Escape exit completes", async () => {
-      const findings = await verify(dialog(`panel.firstElementChild.focus(); ${closeAtAnimationEnd("panel.animate([{opacity:1},{opacity:.5}], 180)", "close(false)")}`));
+      const findings = await verifyExit("timely", dialog(`panel.firstElementChild.focus(); ${closeAtAnimationEnd("panel.animate([{opacity:1},{opacity:.5}], 180)", "close(false)")}`));
       expect(findings.map(v => v.code).sort()).toEqual(["FOCUS_NOT_RESTORED", "REDUCED_MOTION_IGNORED"]);
-    });
+    }, 20_000);
 
     test("waits for focus when Escape has already made the still-mounted panel invisible", async () => {
-      const findings = await verify(dialog(`
+      const findings = await verifyExit("timely", dialog(`
         panel.firstElementChild.focus();
         trigger.setAttribute('aria-expanded', 'false');
-        panel.style.visibility = 'hidden';
-        ${closeAtAnimationEnd("panel.animate([{opacity:1},{opacity:.5}], 180)")}`));
+        panel.style.visibility = 'hidden'; window.recordClose?.();
+        // Start on the first scan so the hidden exit cannot finish during the driver round trip.
+        const animations = panel.getAnimations.bind(panel);
+        panel.getAnimations = options => {
+          delete panel.getAnimations;
+          const exit = panel.animate([{opacity:1},{opacity:.5}], 180);
+          exit.finished.then(() => close());
+          setTimeout(() => exit.finish(), 0);
+          return animations(options);
+        };`));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
-    });
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    }, 20_000);
 
     test("does not report reduced motion or wait on a closing marker with only an inert static transition declaration", async () => {
       // Static transition: color 180ms on a [data-state="closed"] panel where Escape does not animate
       // color must NOT emit a false REDUCED_MOTION_IGNORED or mask a broken/delayed Escape teardown.
-      const findings = await verify(dialog(`
+      const findings = await verifyExit("no-motion", dialog(`
         panel.setAttribute('data-state', 'closed');
         setTimeout(() => close(), 250);`, "", '#panel[data-state="closed"] { transition: color 180ms; }'));
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
     });
 
     test("settles a transition that starts on the animation frame after a closing marker is committed", async () => {
-      const findings = await verify(dialog(`
+      const findings = await verifyExit("timely", dialog(`
         panel.setAttribute('data-ending-style', '');
         requestAnimationFrame(() => {
           panel.addEventListener('animationend', () => close(), {once:true});
@@ -253,17 +339,17 @@ for (const browser of ["chromium", "webkit"] as const) {
         });`, "", "#panel.animating-out { animation: exit 180ms; }"));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("does not wait for an infinite spinner inside an overlay whose Escape handler is broken", async () => {
       // Unrelated teardown inside the settling window would mask the broken handler if the spinner caused a wait.
-      const findings = await verify(dialog("setTimeout(() => close(), 250);", '<div class="tile spinner"></div>',
+      const findings = await verifyExit("no-motion", dialog("setTimeout(() => close(), 250);", '<div class="tile spinner"></div>',
         ".spinner { animation: spin 1s infinite linear; }"));
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
     });
 
     test("does not mistake a pre-existing finite entrance for an Escape exit", async () => {
-      const findings = await verify(dialog("setTimeout(() => close(), 250);", '<div class="tile entrance"></div>',
+      const findings = await verifyExit("no-motion", dialog("setTimeout(() => close(), 250);", '<div class="tile entrance"></div>',
         "#panel:not([hidden]) .entrance { animation: spin 2s linear; }"));
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
     });
@@ -273,63 +359,63 @@ for (const browser of ["chromium", "webkit"] as const) {
         "panel.firstElementChild.animate([{ opacity: 1 }, { opacity: 1 }], 300);",
         "panel.firstElementChild.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(0%)' }], 300);",
       ]) {
-        const findings = await verify(dialog(`${animJs} setTimeout(() => close(), 250);`));
+        const findings = await verifyExit("no-motion", dialog(`${animJs} setTimeout(() => close(), 250);`));
         expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
-    });
+    }, 20_000);
 
     test("settles a WAAPI exit with implicit endpoints (offset 0.25 and 0.75 sharing opacity 0.3)", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         closeAtAnimationEnd("panel.animate([{ opacity: 0.3, offset: 0.25 }, { opacity: 0.3, offset: 0.75 }], 180)")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("settles a negative-delay multi-iteration exit animation entering its second iteration", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 180, iterations: 2, delay: -180 })")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("does not mask broken Escape closure with a stationary CSSTransition (translateX(0px)->0% or unused custom property)", async () => {
-      const noopTransform = await verify(dialog(
+      const noopTransform = await verifyExit("no-motion", dialog(
         "panel.firstElementChild.classList.add('noop-tr'); setTimeout(() => close(), 250);",
         "",
         "#panel button { transform: translateX(0px); transition: transform 300ms linear; } #panel button.noop-tr { transform: translateX(0%); }",
       ));
       expect(noopTransform.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
 
-      const unusedCustom = await verify(dialog(
+      const unusedCustom = await verifyExit("no-motion", dialog(
         "panel.firstElementChild.classList.add('unused-tr'); setTimeout(() => close(), 250);",
         "",
         "@property --not-rendered { syntax: '<number>'; inherits: false; initial-value: 0; } #panel button { --not-rendered: 0; transition: --not-rendered 300ms linear; } #panel button.unused-tr { --not-rendered: 1; }",
       ));
       expect(unusedCustom.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-    });
+    }, 20_000);
 
     test("settles a CSSTransition on a custom property that drives a rendered property", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         `panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('slide-out'); ${finishRunningExits("panel", 180)}`,
         "",
         "@property --slide-x { syntax: '<length>'; inherits: false; initial-value: 0px; } #panel { --slide-x: 0px; transform: translateX(var(--slide-x)); transition: --slide-x 180ms linear; } #panel.slide-out { --slide-x: 24px; }",
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("settles an exit animation using narrow linear() pulse easing between coarse sample points", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         closeAtAnimationEnd("panel.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], { duration: 180, easing: 'linear(0 0%, 0 30%, 1 35%, 0 40%, 0 100%)' })")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("settles an exit animation whose effect easing (ease-in) composes with a narrow keyframe linear() pulse", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         closeAtAnimationEnd(`panel.animate([
           { transform: 'translateX(0px)', easing: 'linear(0 0%, 0 38%, 1 40%, 0 42%, 0 100%)' },
           { transform: 'translateX(24px)' },
@@ -337,25 +423,25 @@ for (const browser of ["chromium", "webkit"] as const) {
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(220);
-    });
+    }, 20_000);
 
     test("settles a delayed exit animation using remaining delay (delay - currentTime) rather than initial delay", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         closeAtAnimationEnd("(() => { const a = panel.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 60, delay: 400 }); a.currentTime = 275; return a; })()")
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(60);
-    });
+    }, 20_000);
 
     test("settles an inherited custom-property transition that animates only a descendant ::before pseudo-element", async () => {
-      const findings = await verify(dialog(
+      const findings = await verifyExit("timely", dialog(
         `panel.addEventListener('transitionend', () => close(), { once: true }); panel.classList.add('pseudo-slide'); ${finishRunningExits("panel", 180)}`,
         '<span class="pseudo-dot"></span>',
         "@property --pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel { --pseudo-x: 0px; transition: --pseudo-x 180ms linear; } #panel.pseudo-slide { --pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-x)); }",
       ));
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(180);
-    });
+    }, 20_000);
 
     test("settles a painted ::before exit even when its host is display:contents (with or without opacity:0) or visibility:hidden (with ::before visibility:visible)", async () => {
       for (const hostRule of [
@@ -363,7 +449,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         "#panel .pseudo-dot { display: contents; opacity: 0; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
         "#panel .pseudo-dot { visibility: hidden; --pseudo-host-x: 0px; transition: --pseudo-host-x 180ms linear; }",
       ]) {
-        const findings = await verify(dialog(
+        const findings = await verifyExit("timely", dialog(
           `const dot = panel.querySelector('.pseudo-dot'); dot.addEventListener('transitionend', () => close(), { once: true }); dot.classList.add('pseudo-slide'); ${finishRunningExits("dot", 180)}`,
           '<span class="pseudo-dot"></span>',
           `@property --pseudo-host-x { syntax: '<length>'; inherits: true; initial-value: 0px; } ${hostRule} #panel .pseudo-dot.pseudo-slide { --pseudo-host-x: 24px; } #panel .pseudo-dot::before { content: ''; visibility: visible; display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--pseudo-host-x)); }`,
@@ -371,14 +457,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(findings[0]?.measured.durationMs).toBe(180);
       }
-    });
+    }, 60_000);
 
     test("settles a visible descendant exit through display:contents, axis-selective clip, or fixed-position escape from 0x0 overflow:hidden", async () => {
       for (const markup of [
         '<div class="wrap" style="width:0;height:0"><div style="display:contents"><div style="width:20px;height:20px;background:#dc2626"></div></div></div>',
         '<div class="wrap" style="width:20px;height:0;overflow-x:clip;overflow-y:visible"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
       ]) {
-        const findings = await verify(dialog(
+        const findings = await verifyExit("timely", dialog(
           closeAtAnimationEnd("panel.querySelector('.wrap').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 180)"),
           markup,
         ));
@@ -444,7 +530,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         subpixelVisibleMarkup,
         subpixelVisibleObjectMarkup,
       ]) {
-        const fixedEscape = await verify(dialog(
+        const fixedEscape = await verifyExit("timely", dialog(
           closeAtAnimationEnd("panel.querySelector('.wrap').animate([{ opacity: 1 }, { opacity: 0.2 }], 180)"),
           fixedMarkup,
         ));
@@ -457,7 +543,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         'content: "" ""; padding-inline: 8px; background: #dc2626; font-size: 16px; line-height: 0;',
         'content: "" ""; padding-inline: 8px; padding-block: 4px; background: #dc2626; font-size: 0; line-height: 0;',
       ]) {
-        const paddedEmptyPseudo = await verify(dialog(
+        const paddedEmptyPseudo = await verifyExit("timely", dialog(
           closeAtAnimationEnd("panel.querySelector('.padded-empty').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' })"),
           '<span class="padded-empty"></span>',
           `#panel .padded-empty::before { ${pseudoCss} }`,
@@ -467,7 +553,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
 
       if (browser === "webkit") {
-        const wsUnderline = await verify(dialog(
+        const wsUnderline = await verifyExit("timely", dialog(
           closeAtAnimationEnd("panel.querySelector('.ws-pre').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 180, pseudoElement: '::before' })"),
           '<span class="ws-pre"></span>',
           '#panel .ws-pre::before { content: " "; white-space: pre; text-decoration: underline red; }',
@@ -477,7 +563,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
 
       const blurEdgeShadow = isMacWebKit ? "0 0 1px -1px red" : "0 0 2px -1.5px red";
-      const blurEdge = await verify(dialog(
+      const blurEdge = await verifyExit("timely", dialog(
         closeAtAnimationEnd("panel.querySelector('.blur-edge').animate([{ opacity: 1 }, { opacity: 0.2 }], 180)"),
         `<div class="blur-edge" style="width:32px;height:32px;box-shadow:${blurEdgeShadow}"></div>`,
       ));
@@ -490,21 +576,17 @@ for (const browser of ["chromium", "webkit"] as const) {
           coldShadowExit,
           '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>',
         );
-        const coldServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(coldDoc, {
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }) });
-        try {
-          const coldReport = await coldEngine.verify({ url: coldServer.url.href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-          expect(coldReport.partial, JSON.stringify(coldReport.partialReasons)).toBe(false);
-          const coldCodes = coldReport.violations
-            .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
-            .map(v => v.code);
-          expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
-        } finally {
-          await coldServer.stop(true);
-        }
+        const coldReport = await timedEscape(coldEngine, "timely", coldDoc, async doc => {
+          const report = await verifyFixture(doc, ["1280x800"], 10_000, coldEngine);
+          await coldEngine.close();
+          return report;
+        });
+        const coldCodes = coldReport.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(coldCodes).toEqual(["REDUCED_MOTION_IGNORED"]);
       });
-    }, 60_000);
+    }, 240_000);
 
     test("waits for late Escape delivery after a slow driver acknowledgement", () => withIsolatedEngine(async isolated => {
       const b = await isolated.ensureBrowser() as Browser;
@@ -526,9 +608,14 @@ for (const browser of ["chromium", "webkit"] as const) {
         return ctx;
       };
       for (deliver of [false, true]) {
-        presses = 0;
-        const report = await verifyFixture(dialog("close();"), ["1280x800"], 10_000, isolated);
-        await delivery;
+        const run = async (doc: string) => {
+          presses = 0;
+          const result = await verifyFixture(doc, ["1280x800"], 10_000, isolated);
+          await delivery;
+          return result;
+        };
+        const fixture = dialog("close();");
+        const report = deliver ? await timedEscape(isolated, "timely", fixture, run) : await run(fixture);
         expect(presses).toBe(1);
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(!deliver);
         if (!deliver) expect(report.partialReasons).toEqual(["escape-key-not-delivered"]);
@@ -561,10 +648,10 @@ for (const browser of ["chromium", "webkit"] as const) {
         });
         return ctx;
       };
-      const run = async (exit: string) => {
-        const report = await verifyFixture(dialog(exit), ["1280x800"], 10_000, isolated);
-        const findings = report.violations.filter(v =>
-          v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED" || v.code === "REDUCED_MOTION_IGNORED");
+      const run = async (exit: string, region?: EscapeRegion) => {
+        const verify = (doc: string) => verifyFixture(doc, ["1280x800"], 10_000, isolated);
+        const report = region ? await timedEscape(isolated, region, dialog(exit), verify) : await verify(dialog(exit));
+        const findings = motionFindings(report);
         return {
           partial: report.partial, reasons: report.partialReasons ?? [],
           codes: findings.map(v => v.code),
@@ -572,9 +659,9 @@ for (const browser of ["chromium", "webkit"] as const) {
         };
       };
       expect({
-        synchronous: await run("close();"),
-        timely: await run(closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")),
-        late: await run("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 450).finished.then(() => close());"),
+        synchronous: await run("close();", "timely"),
+        timely: await run(closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)"), "timely"),
+        late: await run("panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 450).finished.then(() => close());", "late"),
       }).toEqual({
         synchronous: { partial: false, reasons: [], codes: [], duration: undefined },
         timely: { partial: false, reasons: [], codes: ["REDUCED_MOTION_IGNORED"], duration: 180 },
@@ -772,15 +859,15 @@ for (const browser of ["chromium", "webkit"] as const) {
         };
       `);
       for (const rate of [1, -0.5]) {
-        const moving = await verify(slowExit(120, rate));
+        const moving = await verifyExit("timely", slowExit(120, rate));
         expect(moving.map(v => v.code), String(rate)).toEqual(["REDUCED_MOTION_IGNORED"]);
         expect(moving[0]?.measured.durationMs).toBe(120);
       }
-      expect((await verify(slowExit(365, 1))).map(v => v.code).sort()).toEqual([
+      expect((await verifyExit("late", slowExit(365, 1))).map(v => v.code).sort()).toEqual([
         "ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED",
       ]);
-      expect((await verify(slowExit(180, 1, true))).map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
-    }, 30_000);
+      expect((await verifyExit("no-motion", slowExit(180, 1, true))).map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
+    }, 60_000);
 
     test("uses the full Escape cap for pending and settling motion", async () => {
       const b = await engine.ensureBrowser() as Browser;
@@ -902,14 +989,14 @@ for (const browser of ["chromium", "webkit"] as const) {
     }, 15_000);
 
     test("reports delayed observer delivery after a timely Escape dismissal as partial", async () => {
-      const report = await verifyFixture(dialog(`
+      const report = await timedEscape(engine, "delayed-observer", dialog(`
         const t0 = performance.now();
         panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
         setTimeout(() => {
           close();
           while (performance.now() - t0 < 356) {}
         }, 200);
-      `));
+      `), doc => verifyFixture(doc));
       const codes = report.violations.map(v => v.code);
       expect(report.partial, JSON.stringify({ codes, reasons: report.partialReasons })).toBe(true);
       expect(report.partialReasons).toContain("escape-observation-timeout");
@@ -918,7 +1005,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     }, 15_000);
 
     test("keeps the motion finding when tooltip dismissal cannot be timed", async () => {
-      const findings = await verify(html(`
+      const report = await timedEscape(engine, "delayed-observer", html(`
         <button id="trigger" aria-describedby="tip">Tooltip</button>
         <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
         #tip { position: absolute; top: 145px; left: 24px; padding: 8px; background: #18181b; color: white; }`, `
@@ -931,54 +1018,53 @@ for (const browser of ["chromium", "webkit"] as const) {
           const t0 = performance.now();
           tip.animate([{ opacity: 1 }, { opacity: .5 }], 800);
           setTimeout(() => {
-            tip.hidden = true;
+            tip.hidden = true; window.recordClose?.();
             while (performance.now() - t0 < 356) {}
           }, 200);
         });
-      `), "escape-observation-timeout");
+      `), doc => verifyFixture(doc));
+      expect(report.partial).toBe(true);
+      expect(report.partialReasons).toEqual(["escape-observation-timeout"]);
+      const findings = motionFindings(report);
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
     }, 15_000);
 
     test("reports a late rAF dismissal when a stall crosses the Escape deadline", async () => {
-      const report = await verifyFixture(dialog(`
+      const report = await timedEscape(engine, "late", dialog(`
         const t0 = performance.now();
         panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
-        setTimeout(() => { while (performance.now() - t0 < 358) {} }, 343);
+        setTimeout(() => { while (performance.now() - t0 < 370) {} }, 343);
         function dismiss() {
-          if (performance.now() - t0 >= 352) close();
+          if (performance.now() - t0 >= 365) close();
           else requestAnimationFrame(dismiss);
         }
         requestAnimationFrame(dismiss);
       `, `<script>
         document.querySelector("#inside").onkeydown = e => { if (e.key === "Tab") e.preventDefault(); };
-      </script>`));
+      </script>`), doc => verifyFixture(doc));
       expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
       expect(report.violations.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
     }, 15_000);
 
     test("retains only painted, changing Escape motion across a slow borderline probe", () => withIsolatedEngine(async testEngine => {
-      const run = async (document: string) => {
-        const report = await verifyFixture(document, ["1280x800"], 10_000, testEngine);
-        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-        return report.violations.filter(v =>
-          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
-      };
+      const verify = (doc: string) => verifyFixture(doc, ["1280x800"], 10_000, testEngine);
       // Warm the DPR=1 probe before delaying delivery of real pixel measurements.
-      await run(html('<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:spin 1s linear infinite"></div>'));
+      const warm = await verify(html('<div style="width:32px;height:32px;box-shadow:2px 0 2px -2px red;animation:spin 1s linear infinite"></div>'));
+      expect(warm.partial, JSON.stringify(warm.partialReasons)).toBe(false);
       const probe = testEngine as unknown as {
-        measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+        measureIsolatedShadowPainted: (browser: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean | null>;
       };
       const measure = probe.measureIsolatedShadowPainted.bind(testEngine);
-      for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, preDelayMs, postDelayMs, expected] of [
-        ["visible", false, 0.1, 180, 180, false, 280, 0, ["REDUCED_MOTION_IGNORED"]],
-        ["late-close-past-350ms", false, 0.1, 365, 365, false, 280, 120, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
-        ["delayed-delivery", false, 0.1, 180, 180, false, 0, 230, ["REDUCED_MOTION_IGNORED"]],
-        ["clipped", true, 0.1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
-        ["stationary", false, 1, 300, 215, false, 0, 230, ["ESCAPE_NOT_CLOSED"]],
-        ["non-borderline+clipped", true, 0.1, 300, 180, true, 0, 230, ["REDUCED_MOTION_IGNORED"]],
-        ["non-borderline-unclosed", true, 0.1, 300, null, true, 0, 230, ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+      for (const [label, hidden, endOpacity, duration, closeAt, withNonBorderline, preDelayMs, postDelayMs, region, expected] of [
+        ["visible", false, 0.1, 180, 180, false, 280, 0, "timely", ["REDUCED_MOTION_IGNORED"]],
+        ["late-close-past-350ms", false, 0.1, 365, 365, false, 280, 120, "late", ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
+        ["delayed-delivery", false, 0.1, 180, 180, false, 0, 230, "timely", ["REDUCED_MOTION_IGNORED"]],
+        ["clipped", true, 0.1, 300, 215, false, 0, 230, "no-motion", ["ESCAPE_NOT_CLOSED"]],
+        ["stationary", false, 1, 300, 215, false, 0, 230, "no-motion", ["ESCAPE_NOT_CLOSED"]],
+        ["non-borderline+clipped", true, 0.1, 300, 180, true, 0, 230, "timely", ["REDUCED_MOTION_IGNORED"]],
+        ["non-borderline-unclosed", true, 0.1, 300, null, true, 0, 230, "late", ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]],
       ] as const) {
-        const pixels: boolean[] = [];
+        const pixels: Array<boolean | null> = [];
         probe.measureIsolatedShadowPainted = async (...args) => {
           if (preDelayMs) await Bun.sleep(preDelayMs);
           const painted = await measure(...args);
@@ -986,7 +1072,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           if (postDelayMs) await Bun.sleep(postDelayMs);
           return painted;
         };
-        const findings = await run(dialog(
+        const doc = dialog(
           `panel.classList.add("closing");${closeAt === null ? "" : ` setTimeout(() => close(), ${closeAt});`}`,
           `<div style="position:relative;width:${hidden ? 20 : 14}px;height:40px;overflow:clip"><div class="ht"></div></div>` +
             (withNonBorderline ? '<div class="vis" style="width:20px;height:20px;background:red"></div>' : ""),
@@ -996,7 +1082,12 @@ for (const browser of ["chromium", "webkit"] as const) {
              : 'content: "X"; width: 28px; font: 20px/30px Arial; text-align: right; text-align-last: left;'} }
            #panel.closing .ht::after { animation: ht-exit ${duration}ms linear forwards; }` +
             (withNonBorderline ? "\n#panel.closing .vis { animation: ht-exit 180ms linear forwards; }" : ""),
-        ));
+        );
+        const report = await timedEscape(testEngine, region, doc, measured => {
+          pixels.length = 0;
+          return verify(measured);
+        });
+        const findings = motionFindings(report);
         expect(findings.map(v => v.code), label).toEqual([...expected]);
         expect(pixels, label).toEqual([!hidden]);
         if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
@@ -1022,33 +1113,36 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     test("bounds style reads for 35 borderline exits within the Escape cap", async () => {
       const b = await engine.ensureBrowser() as Browser;
-      const page = await b.newPage();
-      try {
-        await page.setContent(borderlineTextExit(true));
-        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
-        const result = await page.evaluate(async () => {
-          const probe = window.__kikuProbe;
-          document.querySelector<HTMLElement>("#trigger")!.click();
-          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
-          // Start the fixture without arming the trusted-key early scan.
-          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-          const style = window.getComputedStyle;
-          let reads = 0;
-          window.getComputedStyle = (...args) => { reads++; return style(...args); };
-          const specs = await probe.probeBorderlineShadows("escape");
-          window.getComputedStyle = style;
-          for (const spec of specs) probe.resolveBorderlineShadow(spec.id, spec.width === 28);
-          const settled = await probe.settleEscapeMotion(350);
-          return { reads, widths: specs.map(s => s.width), open: settled?.stillOpen };
-        });
-        expect(result.reads).toBeLessThan(800);
-        expect(result.widths).toContain(28);
-        expect(result.widths).toContain(100);
-        expect(result.open).toBe(false);
-      } finally {
-        await page.close();
-      }
-    }, 15_000);
+      const snapshot = await timedEscape(engine, "timely", borderlineTextExit(true), async doc => {
+        const page = await b.newPage();
+        try {
+          await page.setContent(doc);
+          await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+          const result = await page.evaluate(async () => {
+            const probe = window.__kikuProbe;
+            document.querySelector<HTMLElement>("#trigger")!.click();
+            probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+            // Start the fixture without arming the trusted-key early scan.
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+            const style = window.getComputedStyle;
+            let reads = 0;
+            window.getComputedStyle = (...args) => { reads++; return style(...args); };
+            const specs = await probe.probeBorderlineShadows("escape");
+            window.getComputedStyle = style;
+            for (const spec of specs) probe.resolveBorderlineShadow(spec.id, spec.width === 28);
+            const settled = await probe.settleEscapeMotion(350);
+            return { reads, widths: specs.map(s => s.width), stillOpen: settled?.stillOpen, capReason: settled?.capReason };
+          });
+          expect(result.reads).toBeLessThan(800);
+          expect(result.widths).toContain(28);
+          expect(result.widths).toContain(100);
+          return result;
+        } finally {
+          await page.close();
+        }
+      });
+      expect(snapshot.stillOpen).toBe(false);
+    }, 20_000);
 
     test("restores ancestor scale before grouping a descendant exit", async () => {
       const b = await engine.ensureBrowser() as Browser;
@@ -1070,7 +1164,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }, 15_000);
 
-    async function withEscapeProbeGap(delayMs: number, run: () => Promise<void>) {
+    async function verifyWithGap(delayMs: number, region: EscapeRegion, fixture: string) {
       const b = await engine.ensureBrowser() as Browser;
       const page = await b.newPage();
       const proto = Object.getPrototypeOf(page) as {
@@ -1090,45 +1184,43 @@ for (const browser of ["chromium", "webkit"] as const) {
         return original.apply(this, args);
       };
       try {
-        await run();
-        return hits;
+        const report = await timedEscape(engine, region, fixture, doc => {
+          hits = 0;
+          return verifyFixture(doc);
+        });
+        expect(hits).toBe(1);
+        return motionFindings(report);
       } finally {
         proto.evaluate = original;
       }
     }
 
     test("retains short visible exits across a 120ms Escape probe RPC gap", async () => {
-      const hits = await withEscapeProbeGap(120, async () => {
-        const tooltip = await verify(cssTooltipExit());
-        const moving = await verify(dialog(
-          closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: .2 }], 150)"),
-        ));
-        const stationary = await verify(dialog(
-          "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
-        ));
-        expect({
-          tooltip: tooltip.map(v => v.code),
-          moving: moving.map(v => v.code),
-          stationary: stationary.map(v => v.code),
-        }).toEqual({
-          tooltip: ["REDUCED_MOTION_IGNORED"],
-          moving: ["REDUCED_MOTION_IGNORED"],
-          stationary: ["ESCAPE_NOT_CLOSED"],
-        });
-        expect(tooltip[0]?.measured.durationMs).toBe(150);
-        expect(moving[0]?.measured.durationMs).toBe(150);
+      const tooltip = await verifyWithGap(120, "timely", cssTooltipExit());
+      const moving = await verifyWithGap(120, "timely", dialog(
+        closeAtAnimationEnd("panel.animate([{ opacity: 1 }, { opacity: .2 }], 150)"),
+      ));
+      const stationary = await verifyWithGap(120, "no-motion", dialog(
+        "panel.animate([{ opacity: 1 }, { opacity: 1 }], 150); setTimeout(() => close(), 200);",
+      ));
+      expect({
+        tooltip: tooltip.map(v => v.code),
+        moving: moving.map(v => v.code),
+        stationary: stationary.map(v => v.code),
+      }).toEqual({
+        tooltip: ["REDUCED_MOTION_IGNORED"],
+        moving: ["REDUCED_MOTION_IGNORED"],
+        stationary: ["ESCAPE_NOT_CLOSED"],
       });
-      expect(hits).toBe(3);
-    }, 30_000);
+      expect(tooltip[0]?.measured.durationMs).toBe(150);
+      expect(moving[0]?.measured.durationMs).toBe(150);
+    }, 45_000);
 
     test.each(["with visible tail", "hidden only"])("retains borderline text across a 220ms Escape probe RPC gap (%s)", async label => {
       const visible = label === "with visible tail";
-      const hits = await withEscapeProbeGap(220, async () => {
-        const findings = await verify(borderlineTextExit(visible));
-        expect(findings.map(v => v.code)).toEqual([visible ? "REDUCED_MOTION_IGNORED" : "ESCAPE_NOT_CLOSED"]);
-        if (visible) expect(findings[0]?.measured.durationMs).toBe(180);
-      });
-      expect(hits).toBe(1);
+      const findings = await verifyWithGap(220, visible ? "timely" : "no-motion", borderlineTextExit(visible));
+      expect(findings.map(v => v.code)).toEqual([visible ? "REDUCED_MOTION_IGNORED" : "ESCAPE_NOT_CLOSED"]);
+      if (visible) expect(findings[0]?.measured.durationMs).toBe(180);
     }, 15_000);
 
     test("does not scrub a pixel-confirmed borderline exit a third time at settle", async () => {
@@ -1213,22 +1305,24 @@ for (const browser of ["chromium", "webkit"] as const) {
         for (const [label, exitScript, expected] of [
           [
             "hidden-immediate",
-            "panel.firstElementChild.focus(); trigger.setAttribute('aria-expanded','false'); panel.style.visibility='hidden'; panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close());",
+            "panel.firstElementChild.focus(); trigger.setAttribute('aria-expanded','false'); panel.style.visibility='hidden'; window.recordClose?.(); panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close());",
             ["FOCUS_NOT_RESTORED", "REDUCED_MOTION_IGNORED"],
           ],
           [
             "hidden-at-150ms",
-            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 150);',
+            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; window.recordClose?.(); trigger.focus(); }, 150);',
             ["REDUCED_MOTION_IGNORED"],
           ],
           [
             "late-at-365ms",
-            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; trigger.focus(); }, 365);',
+            'panel.animate([{opacity:1},{opacity:.5}], 800).finished.then(() => close()); setTimeout(() => { trigger.setAttribute("aria-expanded","false"); panel.style.visibility="hidden"; window.recordClose?.(); trigger.focus(); }, 365);',
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const) {
-          hits = 0;
-          const report = await verifyFixture(dialog(exitScript), ["1280x800"], 10_000, testEngine);
+          const report = await timedEscape(testEngine, label === "late-at-365ms" ? "late" : "timely", dialog(exitScript), doc => {
+            hits = 0;
+            return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
+          });
           expect(hits, label).toBe(1);
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
           const codes = report.violations
@@ -1240,6 +1334,48 @@ for (const browser of ["chromium", "webkit"] as const) {
         proto.evaluate = origEvaluate;
       }
     }), 45_000);
+
+    test("retains a visible exit that finishes before the delayed Escape observation frame", async () => {
+      const fixture = dialog(`
+        const anim = panel.animate([{ opacity: 1 }, { opacity: .2 }], 180);
+        // The first paint can be the only one before the observation timer gets its turn.
+        requestAnimationFrame(() => anim.finish());
+        const probe = window.__kikuProbe;
+        const settle = probe.settleEscapeMotion;
+        probe.settleEscapeMotion = async ms => {
+          await anim.finished;
+          setTimeout(() => close(), 0);
+          return settle(ms);
+        };
+      `);
+      const report = await timedEscape(engine, "timely", fixture, doc => verifyFixture(doc));
+      const findings = motionFindings(report);
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    }, 20_000);
+
+    test("a timed-out shadow screenshot cannot turn a timely Escape close into an error", () => withIsolatedEngine(async isolated => {
+      const browser = await isolated.ensureBrowser() as Browser;
+      let interrupted = false;
+      browser.on("context", context => context.on("page", page => {
+        if (page.viewportSize()?.width !== 160) return;
+        const screenshot = page.screenshot.bind(page);
+        page.screenshot = async options => {
+          // Let the blank reference through. Fail only the first measurement.
+          if (options?.timeout && !interrupted) {
+            interrupted = true;
+            throw new Error("Timeout while measuring isolated paint");
+          }
+          return screenshot(options);
+        };
+      }));
+      const fixture = dialog(coldShadowExit,
+        '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>');
+      const result = await timedEscape(isolated, "timely", fixture, doc => verifyFixture(doc, ["1280x800"], 10_000, isolated));
+      expect(interrupted).toBe(true);
+      expect(result.violations.filter(v => v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+      expect(result.violations.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs).toBe(180);
+    }), 30_000);
 
     test("anchors the 350ms Escape settle cap to key delivery rather than pre-press driver latency", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
@@ -1275,15 +1411,15 @@ for (const browser of ["chromium", "webkit"] as const) {
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const) {
-          hits = 0;
-          const report = await verifyFixture(dialog(exitScript, content), ["1280x800"], 10_000, testEngine);
+          const report = await timedEscape(testEngine, duration === 385 ? "late" : "timely", dialog(exitScript, content), doc => {
+            hits = 0;
+            return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
+          });
           expect(hits, label).toBe(1);
           expect(report.partial, JSON.stringify({ label, reasons: report.partialReasons })).toBe(false);
-          const motionFindings = report.violations.filter(
-            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
-          );
-          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
-          expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
+          const findings = motionFindings(report);
+          expect(findings.map(v => v.code), label).toEqual([...expected]);
+          expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
         }
       } finally {
         kbProto.press = origPress;
@@ -1375,22 +1511,26 @@ for (const browser of ["chromium", "webkit"] as const) {
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const).entries()) {
-          gapHits = 0;
-          currentDoc = makeGapDoc(exitBody, extraCss);
-          const caseUrl = new URL(`/case?i=${idx}`, gapServer.url).href;
-          const report = await testEngine.verify({ url: caseUrl, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+          const verify = (doc: string, attempt: number) => {
+            gapHits = 0;
+            currentDoc = doc;
+            const caseUrl = new URL(`/case?i=${idx}&attempt=${attempt}`, gapServer.url).href;
+            return testEngine.verify({ url: caseUrl, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
+          };
+          const doc = makeGapDoc(exitBody, extraCss);
+          // Closing three frames after a short exit misses the handler turn, independent of the cap.
+          const report = label === "delayed-close-after-short-motion" ? await verify(doc, 1)
+            : await timedEscape(testEngine, label === "unclosed-after-post-finish-gap" ? "late" : "timely", doc, verify);
           expect(gapHits, label).toBe(1);
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-          const motionFindings = report.violations.filter(
-            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
-          );
-          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
-          expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
+          const findings = motionFindings(report);
+          expect(findings.map(v => v.code), label).toEqual([...expected]);
+          expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(duration);
         }
       } finally {
         await gapServer.stop(true);
       }
-    }), 45_000);
+    }), 60_000);
 
     test("waits for a timer turn when both post-finish frames run as microtasks", () => withIsolatedEngine(async isolated => {
       let gapHits = 0;
@@ -1398,13 +1538,12 @@ for (const browser of ["chromium", "webkit"] as const) {
         if (text === "post-finish-gap") gapHits++;
       });
       for (const shouldClose of [true, false]) {
-        gapHits = 0;
         const doc = dialog(`
           const probe = window.__kikuProbe;
           const origSettle = probe.settleEscapeMotion;
           const anim = panel.animate([{ opacity: 1 }, { opacity: 0.2 }], 180);
-          const finishTimer = setTimeout(() => { if (anim.playState === 'running') anim.finish(); }, 180); anim.finished.finally(() => clearTimeout(finishTimer));
           probe.settleEscapeMotion = async ms => {
+            if (anim.playState === "running") anim.finish();
             await anim.finished;
             if (panel.isConnected && !panel.getAnimations().some(a => a.playState === "running")) {
               console.log("post-finish-gap");
@@ -1424,16 +1563,18 @@ for (const browser of ["chromium", "webkit"] as const) {
             }
           };
         `);
-        const report = await verifyFixture(doc, ["1280x800"], 10_000, isolated);
+        const report = await timedEscape(isolated, shouldClose ? "timely" : "late", doc, measured => {
+          gapHits = 0;
+          return verifyFixture(measured, ["1280x800"], 10_000, isolated);
+        });
         expect(gapHits).toBe(1);
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-        const findings = report.violations.filter(v =>
-          v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED");
+        const findings = motionFindings(report);
         expect(findings.map(v => v.code)).toEqual(shouldClose
           ? ["REDUCED_MOTION_IGNORED"] : ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
         expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs).toBe(180);
       }
-    }), 30_000);
+    }), 40_000);
 
     test("settles uncached borderline Escape motion before running isolated shadow screenshots", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
@@ -1452,7 +1593,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         return ctx;
       };
       const internals = testEngine as unknown as {
-        measureIsolatedShadowPainted: (br: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean>;
+        measureIsolatedShadowPainted: (br: Browser, spec: unknown, maxDeadline?: number) => Promise<boolean | null>;
         shadowProbeCache: Map<string, boolean>;
       };
       const origMeasure = internals.measureIsolatedShadowPainted.bind(testEngine);
@@ -1489,17 +1630,18 @@ for (const browser of ["chromium", "webkit"] as const) {
             ["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"],
           ],
         ] as const) {
-          internals.shadowProbeCache.clear();
-          measureCalls = 0;
-          const report = await verifyFixture(dialog(exitScript, content), ["1280x800"], 10_000, testEngine);
+          const region = expectedDuration === null ? "no-motion" : expectedDuration === 365 ? "late" : "timely";
+          const report = await timedEscape(testEngine, region, dialog(exitScript, content), doc => {
+            internals.shadowProbeCache.clear();
+            measureCalls = 0;
+            return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
+          });
           expect(measureCalls, label).toBe(1);
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-          const motionFindings = report.violations.filter(
-            v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED",
-          );
-          expect(motionFindings.map(v => v.code), label).toEqual([...expected]);
+          const findings = motionFindings(report);
+          expect(findings.map(v => v.code), label).toEqual([...expected]);
           if (expectedDuration !== null) {
-            expect(motionFindings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(expectedDuration);
+            expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(expectedDuration);
           }
         }
       } finally {
@@ -1511,7 +1653,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       // A slow runner must not share a single test timeout across dozens of independent browser visits.
       const caseTimeoutMs = 30_000;
       test.each([["visibility: hidden;"], ["opacity: 0;"]])("hidden CSS pseudo transition (%s)", async (pseudoHide) => {
-        const hiddenPseudo = await verify(dialog(
+        const hiddenPseudo = await verifyExit("no-motion", dialog(
           "panel.querySelector('.pseudo-dot').classList.add('pseudo-slide'); setTimeout(() => close(), 215);",
           '<span class="pseudo-dot"></span>',
           `@property --hidden-pseudo-x { syntax: '<length>'; inherits: true; initial-value: 0px; } #panel .pseudo-dot { --hidden-pseudo-x: 0px; transition: --hidden-pseudo-x 300ms linear; } #panel .pseudo-dot.pseudo-slide { --hidden-pseudo-x: 24px; } #panel .pseudo-dot::before { content: ''; ${pseudoHide} display: inline-block; width: 8px; height: 8px; background: #dc2626; transform: translateX(var(--hidden-pseudo-x)); }`,
@@ -1520,7 +1662,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       }, caseTimeoutMs);
 
       test.each([["contain: layout;"], ["content-visibility: auto;"]])("clipped fixed pseudo-element (%s)", async (cbRule) => {
-        const trappedPseudo = await verify(dialog(
+        const trappedPseudo = await verifyExit("no-motion", dialog(
           "panel.querySelector('.layout-clip').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
           '<div class="layout-clip"></div>',
           `#panel .layout-clip { width: 0; height: 0; overflow: hidden; ${cbRule} } #panel .layout-clip::before { content: ''; position: fixed; top: 16px; left: 16px; width: 20px; height: 20px; background: #dc2626; }`,
@@ -1575,7 +1717,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         subpixelHiddenMarkup,
         subpixelHiddenObjectMarkup,
       ].map((markup, i) => [i + 1, markup] as const))("clipped or unpainted element #%i", async (_i, emptyMarkup) => {
-        const emptyClipPath = await verify(dialog(
+        const emptyClipPath = await verifyExit("no-motion", dialog(
           "panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
           emptyMarkup,
         ));
@@ -1595,7 +1737,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             'content: " "; white-space: pre; text-decoration: underline red;',
           ]),
       ].map((css, i) => [i + 1, css] as const))("unpainted pseudo-element #%i", async (_i, pseudoCss) => {
-        const emptyPseudoShadow = await verify(dialog(
+        const emptyPseudoShadow = await verifyExit("no-motion", dialog(
           "panel.querySelector('.pseudo-shadow').animate([{ opacity: 1 }, { opacity: 0.2 }], { duration: 300, pseudoElement: '::before' }); setTimeout(() => close(), 215);",
           '<div class="pseudo-shadow"></div>',
           `#panel .pseudo-shadow::before { ${pseudoCss} }`,
@@ -1606,7 +1748,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       // A rAF-moving sibling inside the same region must not fool isolated borderline-shadow verification.
       test("unpainted shadow with a moving sibling", async () => {
         const blankBorderlineShadow = browser === "webkit" ? "0 0 2px -2px red" : "0 0 1px -1px red";
-        const rafSiblingEscape = await verify(dialog(
+        const rafSiblingEscape = await verifyExit("no-motion", dialog(
           "panel.querySelector('.shadow-only').animate([{ opacity: 1 }, { opacity: 0.2 }], 300); setTimeout(() => close(), 215);",
           `<div style="position:relative;width:64px;height:64px"><div class="shadow-only" style="position:absolute;inset:16px;width:32px;height:32px;box-shadow:${blankBorderlineShadow}"></div><div id="raf-sib" style="position:absolute;top:0;left:0;width:8px;height:8px;background:#1d4ed8"></div></div>`,
           "",
@@ -1623,7 +1765,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         '<div class="hidden-child" style="width:0;height:0;contain:paint"><div style="width:20px;height:20px;background:#dc2626"></div></div>',
         '<div style="content-visibility:hidden"><div class="hidden-child" style="width:20px;height:20px;background:#dc2626"></div></div>',
       ].map((markup, i) => [i + 1, markup] as const))("hidden animated element #%i", async (_i, extraMarkup) => {
-        const hiddenChild = await verify(dialog(
+        const hiddenChild = await verifyExit("no-motion", dialog(
           "panel.querySelector('.hidden-child').animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(24px)' }], 300); setTimeout(() => close(), 215);",
           extraMarkup,
         ));
@@ -1632,7 +1774,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     });
 
     test("does not let a stalled frame hide a late Escape closure without visible motion", async () => {
-      const findings = await verify(dialog(`
+      const findings = await verifyExit("no-motion", dialog(`
         panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300);
         setTimeout(() => close(), 215);
         const raf = window.requestAnimationFrame;
@@ -1648,7 +1790,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     });
 
     test("does not let a stalled frame hide a late tooltip dismissal", async () => {
-      const findings = await verify(html(`
+      const findings = await verifyExit("no-motion", html(`
         <button id="trigger" aria-describedby="tip">Tooltip</button>
         <span id="tip" role="tooltip" hidden>Tooltip text</span>`, `
         #tip { position: absolute; top: 145px; left: 145px; padding: 8px; background: #18181b; color: white; }`, `
@@ -1658,7 +1800,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
         addEventListener('keydown', (event) => {
           if (event.key !== 'Escape' || tip.hidden) return;
-          setTimeout(() => { tip.hidden = true; }, 215);
+          setTimeout(() => { tip.hidden = true; window.recordClose?.(); }, 215);
           const raf = window.requestAnimationFrame;
           window.requestAnimationFrame = fn => {
             window.requestAnimationFrame = raf;
@@ -1671,13 +1813,13 @@ for (const browser of ["chromium", "webkit"] as const) {
 
     if (browser === "webkit") {
       test("accepts Escape closure on the second paint frame inside the grace", async () => {
-        const findings = await verify(dialog("requestAnimationFrame(() => requestAnimationFrame(() => close()));"));
+        const findings = await verifyExit("timely", dialog("requestAnimationFrame(() => requestAnimationFrame(() => close()));"));
         expect(findings).toEqual([]);
       });
     }
 
     test("keeps a timely Escape closure when the frame and deadline callbacks are delayed", async () => {
-      const findings = await verify(dialog("close();").replace("</script>", `
+      const findings = await verifyExit("timely", dialog("close();").replace("</script>", `
         const timer = window.setTimeout;
         const raf = window.requestAnimationFrame;
         let slowCallbacks = false;
@@ -1700,6 +1842,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         <button id="trigger" popovertarget="panel">Details</button>
         <div id="panel" popover>Details</div>`, "", `
         const panel = document.querySelector("#panel");
+        panel.addEventListener("beforetoggle", e => { if (e.newState === "closed") window.recordClose?.(); });
         const timer = window.setTimeout.bind(window);
         const raf = window.requestAnimationFrame.bind(window);
         let slow = false;
@@ -1715,11 +1858,11 @@ for (const browser of ["chromium", "webkit"] as const) {
     }
 
     test("retains a timely native popover dismissal across delayed observation callbacks", async () => {
-      const report = await verifyFixture(nativePopover());
+      const report = await timedEscape(engine, "timely", nativePopover(), doc => verifyFixture(doc));
       expect(report.summary.widgetsDiscovered).toBe(1);
       expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
       expect(report.violations.map(v => v.code)).not.toContain("ESCAPE_NOT_CLOSED");
-    });
+    }, 20_000);
 
     test("a late native popover close after reopening cannot reuse the first dismissal", async () => {
       const findings = await verify(nativePopover(`
@@ -1927,7 +2070,7 @@ for (const browser of ["chromium", "webkit"] as const) {
     test("does not reuse initial-page borderline shadow cache when an element moves into or out of a rotated clip before Escape", async () => {
       for (const hiddenTop of ["29px", "28.5px"]) {
         // Visible at initial page -> moved out of 45deg clip before Escape (215ms delayed close must still report ESCAPE_NOT_CLOSED).
-        const visToHidden = await verify(html(`
+        const visToHidden = await verifyExit("no-motion", html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
             <button id="inside">Continue</button>
@@ -1946,7 +2089,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             mover.style.top = '${hiddenTop}';
             panel.firstElementChild.focus();
           };
-          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && panel.isConnected) {
               mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310);
@@ -1958,7 +2101,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         expect(visToHidden.filter(v => v.code === "REDUCED_MOTION_IGNORED" && v.measured.durationMs === 310)).toEqual([]);
 
         // Hidden (0px) at initial page -> moved into 45deg clip before Escape (180ms real exit must settle cleanly).
-        const hiddenToVis = await verify(html(`
+        const hiddenToVis = await verifyExit("timely", html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
             <button id="inside">Continue</button>
@@ -1977,7 +2120,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             mover.style.top = '0px';
             panel.firstElementChild.focus();
           };
-          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && panel.isConnected) {
               ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")}
@@ -1990,7 +2133,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
       // Exact 1/64px LayoutUnit boundary: 28.484375px (macOS WebKit) / 27.484375px (Chromium & Linux WebKitGTK) still paints inside the 45deg clip.
       const subpixelVisibleTop = isMacWebKit ? "28.484375px" : "27.484375px";
-      const subpixelBoundary = await verify(html(`
+      const subpixelBoundary = await verifyExit("timely", html(`
         <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
         <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
           <button id="inside">Continue</button>
@@ -2008,7 +2151,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           mover.classList.remove('init-anim');
           panel.firstElementChild.focus();
         };
-        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
         addEventListener('keydown', (e) => {
           if (e.key === 'Escape' && panel.isConnected) {
             ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")}
@@ -2020,7 +2163,7 @@ for (const browser of ["chromium", "webkit"] as const) {
 
       // Ancestor fractional layout top (120.5px on macOS WebKit -> visible at 28.5px) and child sub-degree transform (rotate(.02deg) at 27.515625px on Chromium / Linux WebKit -> 0px).
       if (isMacWebKit) {
-        const halfPxPanel = await verify(html(`
+        const halfPxPanel = await verifyExit("timely", html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120.5px auto auto 32px;padding:20px;background:white">
             <button id="inside">Continue</button>
@@ -2034,7 +2177,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           const mover = document.querySelector('#mover');
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
-          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
         `));
         expect(halfPxPanel.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
@@ -2054,7 +2197,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           const mover = document.querySelector('#mover');
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
-          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${
             hiddenMode
               ? "mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215);"
@@ -2104,19 +2247,19 @@ for (const browser of ["chromium", "webkit"] as const) {
         } finally {
           await liveBrowser.close();
         }
-        const microAt27515625 = await verify(makeMicroRotDoc("27.515625px", !live27515625));
+        const microAt27515625 = await verifyExit(live27515625 ? "timely" : "no-motion", makeMicroRotDoc("27.515625px", !live27515625));
         if (!live27515625) {
           expect(microAt27515625.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
         } else {
           expect(microAt27515625.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
           expect(microAt27515625.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
-          const microHiddenAtStep = await verify(makeMicroRotDoc(hiddenMicroTop, true));
+          const microHiddenAtStep = await verifyExit("no-motion", makeMicroRotDoc(hiddenMicroTop, true));
           expect(microHiddenAtStep.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
         }
       }
 
       // Cancelling rotations (outer rotate(45deg) > inner overflow:hidden; rotate(-45deg)) must stay a real overflow box, not a screen-space polygon.
-      const cancelRotHidden = await verify(html(`
+      const cancelRotHidden = await verifyExit("no-motion", html(`
         <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
         <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
           <button id="inside">Continue</button>
@@ -2132,13 +2275,13 @@ for (const browser of ["chromium", "webkit"] as const) {
         const mover = document.querySelector('#mover');
         mover.classList.add('init-anim');
         trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
-        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
         addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 310); setTimeout(() => close(), 215); } });
       `));
       expect(cancelRotHidden.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
 
       // Individual translate with calc() tokens (e.g. calc(25% - 7.5px) calc(50% - 15.5px)) must tokenize without splitting inside parens.
-      const calcTranslateVis = await verify(html(`
+      const calcTranslateVis = await verifyExit("timely", html(`
         <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
         <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
           <button id="inside">Continue</button>
@@ -2152,7 +2295,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         const mover = document.querySelector('#mover');
         mover.classList.add('init-anim');
         trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
-        function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+        function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
         addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
       `));
       expect(calcTranslateVis.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
@@ -2165,7 +2308,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;translate:.5px .5px;rotate:.02deg;box-shadow:0 36px 0 0 red`,
         `box-sizing:border-box;position:absolute;left:0;top:${tboxTop};width:32px;height:32px;padding:1.5px;transform-box:content-box;transform:translate(calc(25% - 6.75px), calc(50% - 14px)) rotate(.02deg);box-shadow:0 36px 0 0 red`,
       ]) {
-        const tboxRes = await verify(html(`
+        const tboxRes = await verifyExit("timely", html(`
           <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
           <div id="panel" role="dialog" aria-label="Details" aria-modal="true" style="position:fixed;inset:120px auto auto 32px;padding:20px;background:white">
             <button id="inside">Continue</button>
@@ -2179,13 +2322,13 @@ for (const browser of ["chromium", "webkit"] as const) {
           const mover = document.querySelector('#mover');
           mover.classList.add('init-anim');
           trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); mover.classList.remove('init-anim'); panel.firstElementChild.focus(); };
-          function close() { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
+          function close() { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); }
           addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected) { ${closeAtAnimationEnd("mover.animate([{ opacity: 1 }, { opacity: 0.2 }], 180)")} } });
         `));
         expect(tboxRes.filter(v => v.code === "ESCAPE_NOT_CLOSED")).toEqual([]);
         expect(tboxRes.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => Number(v.measured.durationMs)).sort((a, b) => a - b)).toEqual([180, 500]);
       }
-    }, 30_000);
+    }, 150_000);
 
     test("does not report reduced motion for a negative-endDelay animation whose visible active slice is stationary", async () => {
       const findings = await verify(html(
@@ -2206,8 +2349,17 @@ for (const browser of ["chromium", "webkit"] as const) {
       expect(reduced.length).toBeGreaterThanOrEqual(1);
     });
 
+    test("accepts a 280ms Escape close during a longer visible exit", async () => {
+      const findings = await verifyExit("timely", dialog(`
+        panel.animate([{ opacity: 1 }, { opacity: .5 }], 800);
+        setTimeout(() => close(), 280);
+      `));
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(800);
+    }, 20_000);
+
     test("enforces the 350ms wall-clock budget from Escape press even after initial frame waits", async () => {
-      const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
+      const findings = await verifyExit("late", dialog("panel.animate([{opacity:1},{opacity:.5}], 385).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
 
       // Even on a heavy 3840x2160 viewport with a borderline shadow on Escape, the closure deadline stays at 350ms.
@@ -2218,24 +2370,20 @@ for (const browser of ["chromium", "webkit"] as const) {
           `<div class="heavy-sh" style="width:32px;height:32px;box-shadow:${shadow}"></div>`,
           "body { background-image: repeating-linear-gradient(45deg, #f4f4f5 0 2px, #e4e4e7 2px 4px); }",
         );
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(heavyDoc, {
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        }) });
-        try {
-          const report = await freshEngine.verify({ url: server.url.href, viewports: ["3840x2160"], timeoutBudgetMs: 12_000 });
-          expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-          const codes = report.violations
-            .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
-            .map(v => v.code);
-          expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
-        } finally {
-          await server.stop(true);
-        }
+        const report = await timedEscape(freshEngine, "late", heavyDoc, async doc => {
+          const report = await verifyFixture(doc, ["3840x2160"], 12_000, freshEngine);
+          await freshEngine.close();
+          return report;
+        });
+        const codes = report.violations
+          .filter(v => v.code === "REDUCED_MOTION_IGNORED" || v.code === "ESCAPE_NOT_CLOSED")
+          .map(v => v.code);
+        expect(codes).toEqual(["ESCAPE_NOT_CLOSED"]);
       });
     }, 20_000);
 
     test("still reports a panel that remains open beyond the finite-exit wait cap", async () => {
-      const findings = await verify(dialog("panel.animate([{opacity:1},{opacity:.5}], 2000).finished.then(() => close());"));
+      const findings = await verifyExit("late", dialog("panel.animate([{opacity:1},{opacity:.5}], 2000).finished.then(() => close());"));
       expect(findings.map(v => v.code).sort()).toEqual(["ESCAPE_NOT_CLOSED", "REDUCED_MOTION_IGNORED"]);
     });
 
@@ -2251,7 +2399,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         trigger.onmouseleave = trigger.onblur = () => { tip.hidden = true; };
         addEventListener('keydown', (e) => {
           if (e.key !== 'Escape' || tip.hidden) return;
-          tip.addEventListener('animationend', () => { tip.hidden = true; tip.removeAttribute('data-closing'); }, {once:true});
+          tip.addEventListener('animationend', () => { tip.hidden = true; window.recordClose?.(); tip.removeAttribute('data-closing'); }, {once:true});
           tip.setAttribute('data-closing', '');
           ${finishRunningExits("tip", 150)}
         });
@@ -2259,10 +2407,10 @@ for (const browser of ["chromium", "webkit"] as const) {
     }
 
     test("lets a CSS tooltip exit finish with the pointer still on the trigger", async () => {
-      const findings = await verify(cssTooltipExit());
+      const findings = await verifyExit("timely", cssTooltipExit());
       expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
       expect(findings[0]?.measured.durationMs).toBe(150);
-    });
+    }, 20_000);
 
     test("serializes shared per-DPR isolated shadow probes across parallel viewports", async () => {
       // Pre-warm the shared DPR=1 shadow probe, then verify two parallel same-DPR viewports whose borderline shadows disagree.
@@ -2380,7 +2528,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           own: { mat: [1, 0, 0, 1] as [number, number, number, number], e: 0, f: 0, ox: 16, oy: 16 },
           clips: [],
         };
-        const measure = (probeEngine as unknown as { measureIsolatedShadowPainted: (br: Browser, s: typeof spec) => Promise<boolean> }).measureIsolatedShadowPainted.bind(probeEngine);
+        const measure = (probeEngine as unknown as { measureIsolatedShadowPainted: (br: Browser, s: typeof spec) => Promise<boolean | null> }).measureIsolatedShadowPainted.bind(probeEngine);
         await measure(b, spec);
         expect(b.contexts().length).toBe(baseCount);
         await measure(b, spec);
@@ -2609,7 +2757,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         await liveCtx.close();
         await liveBrowser.close();
       }
-    }, 90_000);
+    }, 150_000);
 
     test("matches live engine paint for Unicode titlecase capitalize, clipped text decorations, and subpixel-boundary clipped text pseudos", async () => {
       const browserType = browser === "chromium" ? chromium : webkit;
@@ -2743,7 +2891,7 @@ for (const browser of ["chromium", "webkit"] as const) {
            .ht::after { content: "      X"; white-space: pre; display: block; width: 100px; height: 30px; font: 16px/30px monospace; color: red; }
            #panel.closing .ht::after { animation: ht-exit 300ms linear forwards; }`,
         );
-        expect((await verify(shadowlessEscape)).map(v => v.code), `shadowless-escape-${hiddenTextCount}`).toEqual(["ESCAPE_NOT_CLOSED"]);
+        expect((await verifyExit("no-motion", shadowlessEscape)).map(v => v.code), `shadowless-escape-${hiddenTextCount}`).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
       // R50: 32+ hidden text candidates before 1 partially visible text candidate must deduplicate identical specs and still detect/settle the visible text (page-wide and Escape).
       {
@@ -2753,7 +2901,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         const pageWithTrailingVis = await verify(html(`${hidden34}${trailingVis}`, visTailCss));
         expect(pageWithTrailingVis.map(v => v.code), "r50-page-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
         const escapeWithTrailingVis = borderlineTextExit(true);
-        expect((await verify(escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
+        expect((await verifyExit("timely", escapeWithTrailingVis)).map(v => v.code), "r50-escape-34-hidden-plus-1-visible").toEqual(["REDUCED_MOTION_IGNORED"]);
       }
 
       // Escape parity: clipped 0px ǳ capitalize must NOT hide a 215ms delayed close (when live paint is 0px).
@@ -2765,9 +2913,293 @@ for (const browser of ["chromium", "webkit"] as const) {
            #tce::after { content: "\\01F3"; display: block; width: 64px; height: 48px; font: 32px/48px Arial; text-align: right; text-transform: capitalize; color: red; }
            #panel.closing #tce::after { animation: dz-exit 300ms linear forwards; }`,
         );
-        const dzEscapeFindings = await verify(dzEscapeDoc);
+        const dzEscapeFindings = await verifyExit("no-motion", dzEscapeDoc);
         expect(dzEscapeFindings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
       }
     }, 60_000);
   });
+}
+
+for (const browser of ["chromium", "firefox", "webkit"] as const) {
+  const check = test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" &&
+    !existsSync((browser === "webkit" ? webkit : firefox).executablePath()));
+
+  check(`Gate B3 ${browser} freezes the cap before a screenshot blocks timer delivery`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    try {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      await page.setContent(dialog("panel.animate([{opacity:1},{opacity:.5}],800)"));
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>("#trigger")!.click();
+        window.__kikuProbe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+        performance.now = () => 0;
+        // Leave the cap callback queued while the pending-motion deadline runs.
+        const schedule = window.setTimeout;
+        window.setTimeout = ((fn: () => void, ms: number) => ms === 350 ? 0 : schedule(fn, ms)) as typeof window.setTimeout;
+      });
+      await page.keyboard.press("Escape");
+      const state = await page.evaluate(async () => {
+        const probe = window.__kikuProbe;
+        await probe.probeBorderlineShadows("escape");
+        let now = 100.25;
+        performance.now = () => now;
+        window.setTimeout = ((fn: () => void, ms: number) => {
+          queueMicrotask(() => { now += ms; fn(); });
+          return 0;
+        }) as typeof window.setTimeout;
+        await probe.waitEscapePendingMotion(500);
+        const returnedAt = now;
+        now = 680;
+        document.querySelector("#panel")!.remove();
+        return { returnedAt, settled: await probe.settleEscapeMotion(500) };
+      });
+      expect(state.returnedAt).toBeGreaterThan(350);
+      expect(state.settled?.stillOpen).toBe(true);
+    } finally {
+      await engine.close();
+    }
+  }, 20000);
+
+  check(`Gate B3 ${browser} detects a 385ms exit even when the shadow probe RPC arrives late`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    let body = dialog("panel.animate([{opacity:1},{opacity:.5}],385).finished.then(() => close());");
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(body, {
+      headers: { "Content-Type": "text/html" },
+    }) });
+    try {
+      const b = await engine.ensureBrowser() as Browser;
+      const newContext = b.newContext.bind(b);
+      let delayed = 0;
+      b.newContext = async options => {
+        const context = await newContext(options);
+        context.on("page", page => {
+          page.evaluate = new Proxy(page.evaluate, {
+            async apply(evaluate, receiver, args) {
+              if (String(args[0]).includes('probeBorderlineShadows("escape"')) {
+                delayed++;
+                await Bun.sleep(400);
+              }
+              return Reflect.apply(evaluate, receiver, args);
+            },
+          });
+        });
+        return context;
+      };
+      const result = await timedEscape(engine, "late", body, (doc, attempt) => {
+        delayed = 0;
+        body = doc;
+        return engine.verify({ url: server.url.href + "?attempt=" + attempt, viewports: ["1280x800"], timeoutBudgetMs: 10000 });
+      });
+      expect(delayed).toBe(1);
+      expect(result.partialReasons).toBeUndefined();
+      expect(result.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 20000);
+
+  check(`Gate B3 ${browser} preserves ESCAPE_NOT_CLOSED when a stall spans 350ms..436ms past an overdue exit`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    let currentBody = "";
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(currentBody, {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    }) });
+    try {
+      for (const [label, stallSetup, extraMarkup] of [
+        [
+          "coalesced-timer-and-dropped-frame",
+          "",
+          `<script>
+            const origTimer = window.setTimeout.bind(window);
+            const origRaf = window.requestAnimationFrame.bind(window);
+            let escapeAt = -1;
+            window.addEventListener("keydown", e => { if (e.key === "Escape") escapeAt = performance.now(); }, true);
+            window.setTimeout = (fn, ms, ...args) =>
+              origTimer(fn, escapeAt >= 0 && typeof ms === "number" && ms >= 200 ? ms + 85 : ms, ...args);
+            window.requestAnimationFrame = fn => {
+              const elapsed = escapeAt >= 0 ? performance.now() - escapeAt : -1;
+              return elapsed >= 320 && elapsed < 405 ? origTimer(() => origRaf(fn), 85) : origRaf(fn);
+            };
+          </script>`,
+        ],
+        [
+          "timer-stall",
+          "setTimeout(() => { while (performance.now() - t0 < 436) {} }, 335);",
+          "",
+        ],
+        [
+          "raf-stall",
+          "const spin = () => { if (performance.now() - t0 >= 330) { while (performance.now() - t0 < 425) {} return; } requestAnimationFrame(spin); }; requestAnimationFrame(spin);",
+          "",
+        ],
+      ] as const) {
+        currentBody = dialog(`
+          const t0 = performance.now();
+          if (document.getAnimations().some(a => !a.effect || a.effect.target === null)) throw new Error("leaked cap animation");
+          ${stallSetup}
+          panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 385).finished.then(() => close());
+        `, extraMarkup);
+        const overdue = await timedEscape(engine, "late", currentBody, (doc, attempt) => {
+          currentBody = doc;
+          return engine.verify({
+            url: `${server.url.origin}/?case=${label}&attempt=${attempt}`,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 10000,
+          });
+        });
+        expect(overdue.partial, `${browser} ${label} ${JSON.stringify(overdue.partialReasons)}`).toBe(false);
+        expect(overdue.partialReasons, `${browser} ${label}`).toBeUndefined();
+        const codes = overdue.violations.map(v => v.code);
+        expect(codes, `${browser} ${label}`).toContain("ESCAPE_NOT_CLOSED");
+        expect(codes, `${browser} ${label}`).toContain("REDUCED_MOTION_IGNORED");
+      }
+
+      currentBody = dialog(`
+        const t0 = performance.now();
+        panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 800);
+        setTimeout(() => {
+          close();
+          while (performance.now() - t0 < 360) {}
+        }, 200);
+      `);
+      const ambiguous = await timedEscape(engine, "delayed-observer", currentBody, (doc, attempt) => {
+        currentBody = doc;
+        return engine.verify({
+          url: `${server.url.origin}/?case=ambiguous&attempt=${attempt}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+      });
+      expect(ambiguous.partial, `${browser} ambiguous`).toBe(true);
+      expect(ambiguous.partialReasons, `${browser} ambiguous`).toEqual(["escape-observation-timeout"]);
+      expect(ambiguous.violations.map(v => v.code), `${browser} ambiguous`).not.toContain("ESCAPE_NOT_CLOSED");
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 30000);
+
+  check(`Gate B3 r5 ${browser} measures Firefox borderline Escape exits and waits for the 350ms cap on early probe failure`, async () => {
+    const borderlineHtml = (closeMode: "never" | "timely" | "overdue", color = "red") => `<!doctype html>
+      <html lang="en"><head><meta charset="utf-8"><title>Escape borderline</title>
+      <style>
+        body{margin:0;background:#fff;color:#111;font:16px Arial}
+        button{min-width:88px;min-height:48px}
+        #panel{position:fixed;inset:120px auto auto 32px;padding:20px;background:#111;color:#fff}
+        @keyframes ht-exit{from{opacity:1}to{opacity:0.1}}
+        .ht::after{display:block;height:30px;color:${color};content:"X";width:28px;font:20px/30px Arial;text-align:right;text-align-last:left}
+        #panel.closing .ht::after{animation:ht-exit ${closeMode === "timely" ? "180ms" : "60ms"} linear forwards}
+      </style></head><body>
+      <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+      <div id="panel" role="dialog" aria-modal="true" aria-label="Details" hidden>
+        <button id="inside">Continue</button>
+        <div style="position:relative;width:14px;height:40px;overflow:clip"><div class="ht"></div></div>
+      </div>
+      <script>
+        const trigger = document.getElementById("trigger");
+        const panel = document.getElementById("panel");
+        const inside = document.getElementById("inside");
+        const closePanel = () => {
+          window.recordClose?.();
+          panel.classList.remove("closing");
+          panel.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+          trigger.focus();
+        };
+        panel.addEventListener("keydown", e => {
+          if (e.key === "Tab") { e.preventDefault(); inside.focus(); }
+        });
+        trigger.onclick = () => {
+          trigger.setAttribute("aria-expanded", "true");
+          panel.hidden = false;
+          inside.focus();
+        };
+        addEventListener("keydown", e => {
+          if (e.key !== "Escape" || panel.hidden) return;
+          panel.classList.add("closing");
+          ${closeMode === "timely"
+            ? 'panel.addEventListener("animationend", closePanel, { once: true });'
+            : closeMode === "overdue"
+              ? "setTimeout(closePanel, 520);"
+              : ""}
+        });
+      </script></body></html>`;
+
+    let currentDoc = "";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(currentDoc, { headers: { "Content-Type": "text/html; charset=utf-8" } }),
+    });
+    const engine = new KikuOracleEngine({ browser });
+    try {
+      for (const color of ["red", "#ffffff"]) {
+        currentDoc = borderlineHtml("never", color);
+        const unclosed = await engine.verify({
+          url: `${server.url.origin}/?real=never&c=${encodeURIComponent(color)}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+        expect(unclosed.partial, `${browser} real never ${color}`).toBe(false);
+        expect(unclosed.violations.map(v => v.code), `${browser} real never ${color}`).toContain("ESCAPE_NOT_CLOSED");
+        expect(unclosed.violations.map(v => v.code), `${browser} real never ${color}`).toContain("REDUCED_MOTION_IGNORED");
+      }
+
+      currentDoc = borderlineHtml("timely", "#ffffff");
+      const timely = await timedEscape(engine, "timely", currentDoc, (doc, attempt) => {
+        currentDoc = doc;
+        return engine.verify({
+          url: `${server.url.origin}/?real=timely&attempt=${attempt}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+      });
+      expect(timely.partial, `${browser} real timely`).toBe(false);
+      expect(timely.violations.map(v => v.code), `${browser} real timely`).not.toContain("ESCAPE_NOT_CLOSED");
+      expect(timely.violations.map(v => v.code), `${browser} real timely`).toContain("REDUCED_MOTION_IGNORED");
+
+      const probeOwner = engine as unknown as {
+        measureIsolatedShadowPainted: (...args: unknown[]) => Promise<boolean | null>;
+        shadowProbeCache: Map<string, boolean>;
+      };
+      const origMeasure = probeOwner.measureIsolatedShadowPainted.bind(engine);
+      probeOwner.measureIsolatedShadowPainted = async () => null;
+      try {
+        for (const mode of ["never", "overdue"] as const) {
+          probeOwner.shadowProbeCache.clear();
+          currentDoc = borderlineHtml(mode, "red");
+          const failedProbeOpen = await engine.verify({
+            url: `${server.url.origin}/?null=${mode}`,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 10000,
+          });
+          expect(failedProbeOpen.partial, `${browser} early-null ${mode}`).toBe(false);
+          expect(failedProbeOpen.violations.map(v => v.code), `${browser} early-null ${mode}`).toContain("ESCAPE_NOT_CLOSED");
+        }
+
+        probeOwner.shadowProbeCache.clear();
+        currentDoc = borderlineHtml("timely", "red");
+        const failedProbeTimely = await timedEscape(engine, "delayed-observer", currentDoc, (doc, attempt) => {
+          probeOwner.shadowProbeCache.clear();
+          currentDoc = doc;
+          return engine.verify({
+            url: `${server.url.origin}/?null=timely&attempt=${attempt}`,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 10000,
+          });
+        });
+        expect(failedProbeTimely.partial, `${browser} early-null timely`).toBe(true);
+        expect(failedProbeTimely.partialReasons, `${browser} early-null timely`).toEqual(["escape-observation-timeout"]);
+        expect(failedProbeTimely.violations.map(v => v.code), `${browser} early-null timely`).not.toContain("ESCAPE_NOT_CLOSED");
+      } finally {
+        probeOwner.measureIsolatedShadowPainted = origMeasure;
+      }
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 40000);
 }

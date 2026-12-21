@@ -25,6 +25,15 @@ inputs:
   routes:
     description: Comma-separated routes for verify.
     default: ""
+  crawl:
+    description: Follow same-origin links in verify or audit (true or false).
+    default: "false"
+  max-routes:
+    description: Optional positive integer limiting routes when crawl is true.
+    default: ""
+  block-mutations:
+    description: Mutation blocking for verify (probe-only or always).
+    default: ""
   browser:
     description: Browser engine for live checks.
     default: "chromium"
@@ -85,6 +94,9 @@ runs:
         INPUT_COMPARE_ACTIONS: ${{ inputs.compare-actions }}
         INPUT_VIEWPORTS: ${{ inputs.viewports }}
         INPUT_ROUTES: ${{ inputs.routes }}
+        INPUT_CRAWL: ${{ inputs.crawl }}
+        INPUT_MAX_ROUTES: ${{ inputs.max-routes }}
+        INPUT_BLOCK_MUTATIONS: ${{ inputs.block-mutations }}
         INPUT_BROWSER: ${{ inputs.browser }}
         INPUT_BUDGET: ${{ inputs.budget }}
         INPUT_ALLOW_REDIRECTS: ${{ inputs.allow-redirects }}

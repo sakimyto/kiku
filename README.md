@@ -37,6 +37,12 @@ npx playwright-core install chromium
 npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 ```
 
+To start the development server and crawl same-origin links in one command, run this with the server stopped.
+
+```sh
+npx kiku verify http://localhost:3000 --cmd "npm run dev" --crawl --block-mutations always
+```
+
 `verify` clicks controls and exercises forms. Even with mutation blocking, a GET can change data. Use a [test account and disposable data](SECURITY.md). Exit 1 means findings or a failed route, 2 a command error and 3 incomplete coverage without a confirmed error.
 
 ## Connect to your AI coding agent (MCP & Skill)
@@ -229,6 +235,20 @@ Add this step after checkout. It writes `kiku-results.sarif` and a GitHub Step S
   with:
     mode: check
 ```
+
+To crawl a running test app, check out a revision of kiku that supports these inputs into `.github/actions/kiku`. The `v0.1.16` tag predates these inputs.
+
+```yaml
+- uses: ./.github/actions/kiku
+  with:
+    mode: verify
+    url: http://127.0.0.1:3000
+    crawl: "true"
+    max-routes: "12"
+    block-mutations: always
+```
+
+With `crawl: "true"`, both `verify` and `audit` accept a positive integer for `max-routes`. Only `verify` accepts `block-mutations` (`probe-only` or `always`).
 
 ## Beta and feedback
 
