@@ -130,7 +130,6 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
           if (records.length > 0) document.getElementById("mut-leak").hidden = false;
         }).observe(document.body, { childList: true, subtree: true });
       </script>`);
-    // Run a second pass via delta/re-verify or dynamic state so any microtask mutation delivery would be visible:
     const { violations: withDialog } = await verify(`<style>button{all:revert}</style>
       <p><button id="native" type="button">Native Action</button></p>
       <p><button id="open" aria-haspopup="dialog" aria-controls="dlg" onclick="dlg.hidden=false" style="min-width:80px;min-height:48px">Dialog</button></p>
@@ -185,7 +184,6 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       <script>
         const secondTab = document.querySelector('a[href="#second"]');
         secondTab.addEventListener("click", () => {
-          // Deliberately do NOT call event.preventDefault(): location.hash becomes #second.
           document.getElementById("first").hidden = true;
           document.getElementById("second").hidden = false;
           secondTab.setAttribute("aria-selected", "true");

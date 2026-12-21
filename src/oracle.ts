@@ -5440,6 +5440,31 @@ export class KikuOracleEngine {
         }
         if (!widgets.some(isDeclaredWidget)) await visit.settle();
 
+        if (page.url() !== widgetUrl && (await onWidgetDocument())) {
+          await page
+            .evaluate((initialUrl) => {
+              const initial = new URL(initialUrl);
+              if (location.search !== initial.search || location.hash === initial.hash) return;
+              const roots: Array<Document | ShadowRoot> = [document];
+              for (let i = 0; i < roots.length; i++) {
+                for (const el of roots[i]!.querySelectorAll("*")) {
+                  if (el.shadowRoot) roots.push(el.shadowRoot);
+                }
+              }
+              const probedFragment = roots.some((root) =>
+                Array.from(root.querySelectorAll("a[data-kiku-wid][href]")).some((a) => {
+                  const h = (a.getAttribute("href") || "").trim();
+                  return h.startsWith("#") && (h === location.hash || (h === "#" && location.hash === ""));
+                })
+              );
+              if (probedFragment) {
+                history.replaceState(null, "", initialUrl);
+                window.scrollTo({ left: 0, top: 0, behavior: "instant" });
+              }
+            }, widgetUrl)
+            .catch(() => {});
+        }
+
         if (speculativeWidgets.length && await onWidgetDocument()) await snapshotCandidateTargets();
 
         // Phase 2c: Safe client-side form empty-submit validation oracle (runs under active write + submit-navigation blocking)

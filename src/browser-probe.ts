@@ -3150,11 +3150,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') ||
           st.appearance === "none" || rect.width < 24 || !hasTapClearance(el, rect)) return false;
       if (!nativeButton) {
+        const host = document.documentElement || document.body;
+        if (!host) return false;
         const ref = document.createElement("button");
         ref.type = "button";
         ref.textContent = "Mg";
         ref.style.cssText = "all:revert!important;position:fixed!important;left:-9999px!important;top:0!important;visibility:hidden!important;pointer-events:none!important";
-        document.body.append(ref);
+        host.append(ref);
         try {
           const style = getComputedStyle(ref);
           nativeButton = { height: ref.getBoundingClientRect().height, backgroundColor: style.backgroundColor };
@@ -4035,10 +4037,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             levelsByParent.set(h.parentElement, levels);
           }
         }
+        function inheritedHeadingLevel(section) {
+          if (!section || section === document.body || section.tagName === "DIALOG") return 0;
+          let cur = section.parentElement;
+          while (cur) {
+            const anc = cur.closest("article, section, aside, nav, dialog") || document.body;
+            const entry = outlines.get(anc);
+            if (entry) return entry.prevLevel;
+            if (anc === document.body || anc.tagName === "DIALOG") break;
+            cur = anc.parentElement;
+          }
+          return outlines.get(document.body)?.prevLevel || 0;
+        }
         for (const { h, level } of visibleHeadings) {
           if (levelsByParent.get(h.parentElement)?.size >= 4) continue;
           const section = h.closest("article, section, aside, nav, dialog") || document.body;
-          const { h1Count: previousH1s, prevLevel } = outlines.get(section) || { h1Count: 0, prevLevel: 0 };
+          const existing = outlines.get(section);
+          const previousH1s = existing ? existing.h1Count : 0;
+          const prevLevel = existing ? existing.prevLevel : inheritedHeadingLevel(section);
           const h1Count = previousH1s + (level === 1 ? 1 : 0);
           outlines.set(section, { h1Count, prevLevel: level });
           if (level === 1 && h1Count > 1) {
@@ -4534,11 +4550,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return el.getRootNode().getElementById(id) || document.getElementById(id);
   }
 
-  function fragmentTarget(trigger, href, fallbackId) {
+  function fragmentTarget(trigger, href) {
     if (!href.startsWith("#") || href.length < 2 || href.startsWith("#!") || href.startsWith("#/")) return null;
     let id = href.slice(1);
     try { id = decodeURIComponent(id); } catch { /* A literal percent sign is valid in an id. */ }
-    return triggerTarget(trigger, id) || (fallbackId && triggerTarget(trigger, fallbackId));
+    return triggerTarget(trigger, id);
   }
 
   function visibleDialogs(trigger) {
@@ -4767,7 +4783,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const controls = el.getAttribute("aria-controls")?.trim().split(/\\s+/)[0];
         const localAriaLink = adapter === "aria-generic" &&
           (kind === "tabs" || (el.hasAttribute("aria-expanded") && el.hasAttribute("aria-controls"))) &&
-          (href === "#" || fragmentTarget(el, href, controls));
+          ((href === "#" && (kind === "tabs" || Boolean(controls && triggerTarget(el, controls)))) ||
+            Boolean(fragmentTarget(el, href)));
         if (!declaredDialog && !allowExplicitModalLink && !localAriaLink) return;
       }
       if (el.matches('[type="submit" i]')) return;
@@ -9069,8 +9086,43 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     "border-bottom-color", "border-left-color", "border-block-color", "border-block-start-color",
     "border-block-end-color", "border-inline-color", "border-inline-start-color", "border-inline-end-color",
     "outline-color", "text-decoration-color", "fill", "stroke", "caret-color", "accent-color",
-    "column-rule-color", "-webkit-text-fill-color", "box-shadow", "text-shadow",
+    "column-rule-color", "-webkit-text-fill-color",
   ]);
+
+  function isPaintOnlyShadowTransition(animation) {
+    const prop = animation.transitionProperty === "box-shadow"
+      ? "boxShadow"
+      : animation.transitionProperty === "text-shadow"
+        ? "textShadow"
+        : null;
+    if (!prop) return false;
+    const keyframes = animation.effect?.getKeyframes?.();
+    if (!Array.isArray(keyframes) || keyframes.length === 0) return false;
+    const parsedFrames = [];
+    let maxLayers = 0;
+    for (const kf of keyframes) {
+      const raw = typeof kf?.[prop] === "string" ? kf[prop].trim() : "";
+      if (!raw) continue;
+      const layers = parseBoxShadowLayers(raw, "rgb(0, 0, 0)");
+      if (!layers) return false;
+      if (layers.length > maxLayers) maxLayers = layers.length;
+      parsedFrames.push(layers);
+    }
+    if (parsedFrames.length < 2) return false;
+    const zero = { offsetX: 0, offsetY: 0, spread: 0 };
+    const first = parsedFrames[0];
+    for (let f = 1; f < parsedFrames.length; f++) {
+      const cur = parsedFrames[f];
+      for (let i = 0; i < maxLayers; i++) {
+        const a = first[i] || zero;
+        const b = cur[i] || zero;
+        if (Math.abs(a.offsetX - b.offsetX) > 4 || Math.abs(a.offsetY - b.offsetY) > 4 || Math.abs(a.spread - b.spread) > 8) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   function scanReducedMotionPage() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
@@ -9078,7 +9130,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const byTarget = new Map();
       for (const animation of motionAt(document)) {
         if (animation instanceof CSSTransition) {
-          if (paintOnlyTransitions.has(animation.transitionProperty)) continue;
+          if (paintOnlyTransitions.has(animation.transitionProperty) || isPaintOnlyShadowTransition(animation)) continue;
           // Blurring a control can transition its outline width after the outline stops painting.
           if (animation.transitionProperty === "outline-width" && animation.effect?.target instanceof Element &&
               getComputedStyle(animation.effect.target).outlineStyle === "none") continue;
@@ -12880,6 +12932,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
     let capTimer;
     let capRaf;
+    let capAnim;
     // Sample before the widget's next frame can dismiss an overdue overlay.
     const watchCapFrame = () => {
       capRaf = undefined;
@@ -12890,12 +12943,28 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       capRaf = requestAnimationFrame(watchCapFrame);
     };
+    if (panelState.pressedAt != null && typeof Animation === "function" &&
+        typeof KeyframeEffect === "function" && document.timeline) {
+      try {
+        capAnim = new Animation(new KeyframeEffect(null, null, 350.5), document.timeline);
+        capAnim.startTime = panelState.pressedAt;
+        capAnim.finished.then(() => {
+          if (!panelState.capSnapshot && performance.now() > capDue && open()) panelState.finalizeCapSnapshot();
+        }, () => {});
+      } catch {
+        capAnim = undefined;
+      }
+    }
     panelState.stopCapObserver = () => {
       mutations.disconnect();
       stopPopover();
       clearTimeout(capTimer);
       if (capRaf !== undefined) cancelAnimationFrame(capRaf);
       capRaf = undefined;
+      if (capAnim) {
+        try { capAnim.cancel(); } catch {}
+        capAnim = undefined;
+      }
     };
     panelState.finalizeCapSnapshot = () => {
       if (panelState.capSnapshot) return panelState.capSnapshot;
@@ -13072,6 +13141,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     borderlineGroups.delete(id);
   }
 
+  function escapeCapRemainingMs(panelState, now, availableMs) {
+    return panelState?.capDue != null
+      ? Math.max(0, Math.ceil(panelState.capDue - now) + (panelState.pressedAt != null ? 2 : 0))
+      : Math.min(350, availableMs);
+  }
+
   async function waitEscapePendingMotion(availableMs) {
     const startAt = performance.now();
     const panelState = escapePanel;
@@ -13080,9 +13155,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { triggerSelector, adapter, kind } = panelState.grace;
     if (!isStillOpen(triggerSelector, adapter, kind)) return;
     // When a key was delivered, let the in-page deadline expire before a screenshot can stall it.
-    const capRemaining = panelState.capDue != null
-      ? Math.max(0, Math.ceil(panelState.capDue - startAt) + (panelState.pressedAt != null ? 2 : 0))
-      : Math.min(350, availableMs);
+    const capRemaining = escapeCapRemainingMs(panelState, startAt, availableMs);
     if (panelState.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     if (budgetMs <= 0) return;
@@ -13132,9 +13205,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (cap && "reason" in cap) return { finding, capReason: cap.reason };
       return { finding, stillOpen: cap?.stillOpen };
     };
-    const capRemaining = panelState?.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - startAt))
-      : Math.min(350, availableMs);
+    const capRemaining = escapeCapRemainingMs(panelState, startAt, availableMs);
+    if (panelState?.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
       const waitForCloseHandlers = async (remainingBudget, animations = []) => {
@@ -13180,7 +13252,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       if (!animations.length || !longest) {
         if (!verifiedMotion) return null;
-        const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+        const remainingBudget = Math.min(availableMs, escapeCapRemainingMs(panelState, performance.now(), availableMs));
         if (remainingBudget > 0 && panelState?.grace &&
             isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {
           // Verified motion can leave getAnimations() or playState="running" right before
@@ -13191,7 +13263,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       const finding = verifiedMotion && verifiedMotion.durationMs > longest.durationMs
         ? verifiedFinding : exitMotionFinding(panel, longest);
-      const remainingBudget = Math.max(0, Math.floor(budgetMs - (performance.now() - startAt)));
+      const remainingBudget = Math.min(availableMs, escapeCapRemainingMs(panelState, performance.now(), availableMs));
       if (remainingBudget > 0) await waitForCloseHandlers(remainingBudget, animations);
       return settled(finding);
     } finally {

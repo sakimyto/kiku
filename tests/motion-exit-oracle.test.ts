@@ -2902,8 +2902,6 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         expect(codes, `${browser} ${label}`).toContain("REDUCED_MOTION_IGNORED");
       }
 
-      // Safety counterexample: if close() ran BEFORE 350ms inside a synchronous block that crossed 350ms,
-      // dismissal timing is genuinely unobservable and MUST still report escape-observation-timeout.
       currentBody = dialog(`
         const t0 = performance.now();
         panel.animate([{ opacity: 1 }, { opacity: 0.5 }], 800);
