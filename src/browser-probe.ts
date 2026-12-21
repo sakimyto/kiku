@@ -12690,15 +12690,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         return { stillOpen, focusRestored: isFocusOnTrigger(triggerSelector) };
       };
-      const finish = (state) => {
-        done = true;
-        mutations.disconnect();
-        stopPopover();
-        clearTimeout(deadline);
-        clearTimeout(start);
-        if (frame !== undefined) cancelAnimationFrame(frame);
-        // Freeze candidate geometry before a short exit can detach the panel.
-        if (!("reason" in state) && state.stillOpen && panel) {
+      const rememberMotion = () => {
+        if (panel && !panelState.earlyEscapeProbe) {
           const { found, specs } = scanEscapeBorderline(panelState, 350);
           if (found.length || panelState.verifiedEscapeMotion || specs.length) {
             panelState.earlyEscapeProbe = { specs };
@@ -12708,6 +12701,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             borderlineGroups.clear();
           }
         }
+      };
+      // A short exit can finish between the first paint and the observation
+      // frame scheduled by the timer. Only verified motion can advance to the
+      // longer settle window. Otherwise keep the original frame grace.
+      const firstPaint = requestAnimationFrame(() => {
+        if (done || !panel?.isConnected) return;
+        const state = read();
+        if (!state.stillOpen) return;
+        rememberMotion();
+        if (panelState.verifiedEscapeMotion) finish(state);
+      });
+      const finish = (state) => {
+        done = true;
+        mutations.disconnect();
+        stopPopover();
+        clearTimeout(deadline);
+        clearTimeout(start);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        cancelAnimationFrame(firstPaint);
+        if (!("reason" in state) && state.stillOpen) rememberMotion();
         if ("reason" in state || (!state.stillOpen && (kind === "tooltip" || state.focusRestored))) {
           panelState.stopCapObserver?.();
         }
