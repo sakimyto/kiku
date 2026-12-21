@@ -219,6 +219,97 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(new URL(result.finalUrl!).hash).toBe("");
   });
 
+  check("Gate B3 r4 skips fragment tabs when <base href> targets a different document", async () => {
+    const requestedPaths: string[] = [];
+    const server = serveFixture({
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        requestedPaths.push(path);
+        const doc = `<!doctype html><html lang="en"><head><base href="/"><title>Settings</title>
+          <style>body{margin:0;color:#111;background:white;font:16px Arial}
+            button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
+            :focus{outline:3px solid blue} [hidden]{display:none!important}</style></head>
+          <body><main><h1>Settings</h1>
+            <div role="tablist">
+              <a role="tab" href="#p1" aria-selected="true">One</a>
+              <a role="tab" href="#p2" aria-selected="false">Two</a>
+              <a role="tab" href="#" aria-selected="false">Root</a>
+            </div>
+            <div id="p1" role="tabpanel">Panel 1</div>
+            <div id="p2" role="tabpanel" hidden>Panel 2</div>
+          </main></body></html>`;
+        return new Response(doc, { headers: { "content-type": "text/html" } });
+      },
+    });
+    try {
+      const result = await engine.verify({
+        browser,
+        url: `${server.url.origin}/settings`,
+        viewports: ["375x812"],
+        timeoutBudgetMs: 8000,
+      });
+      expect(result.partial).toBe(false);
+      expect(result.summary.widgetsDiscovered).toBe(0);
+      expect(result.finalUrl).toBe(`${server.url.origin}/settings`);
+      expect(new Set(requestedPaths)).toEqual(new Set(["/settings"]));
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  check("Gate B3 r4 keeps heading checks on flat articles with 4+ levels while exempting 1..6 specimens", async () => {
+    const skipInArticle = await verify(`<article><h1>Post</h1><h2>A</h2><h3>B</h3><h4>C</h4><h6 id="skip6">D</h6></article>`);
+    expect(skipInArticle.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#skip6:skipped-level"]);
+
+    const dupInMain = await verify(`<h1>One</h1><h2>a</h2><h3>b</h3><h4>c</h4><h1 id="dup">Two</h1>`);
+    expect(dupInMain.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup:multiple-h1"]);
+  });
+
+  check("Gate B3 r4 advances flat heading levels across sibling sections without false h1-to-h3 warnings", async () => {
+    const siblingSections = await verify(`<h1>Landing</h1>
+      <section><h2>Features</h2></section>
+      <section><h3 id="card">Card</h3></section>
+      <h3 id="after">Sub</h3>`);
+    expect(siblingSections.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")).toEqual([]);
+  });
+
+  check("Gate B3 r4 flags box-shadow pill links and nav badge list items while keeping sentence links clean", async () => {
+    const { violations } = await verify(`<style>
+      a{all:revert;display:inline-block;font:11px/12px Arial;color:#111}
+      #pill{box-shadow:0 0 0 1px #666;border-radius:999px;padding:1px 6px}
+      ul{margin:0;padding:0;list-style:none} li{margin:2px 0}
+    </style>
+    <p>Plans start at $5. <a id="pill" href="#buy">Buy now</a> today.</p>
+    <ul>
+      <li><a id="nav1" href="#d1">Docs</a> <span>New</span></li>
+      <li><a id="nav2" href="#d2">API</a> <span>Beta</span></li>
+    </ul>
+    <p><span>Built by <a id="prose-link" href="#p">@author</a> in prose.</span></p>`);
+    const small = violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL").map(v => v.target.selector);
+    expect(small).toContain("#pill");
+    expect(small).toContain("#nav1");
+    expect(small).not.toContain("#prose-link");
+  });
+
+  check("Gate B3 r4 strips trailing bare # from finalUrl after clicking href='#' tabs", async () => {
+    const result = await verify(`<div role="tablist">
+        <a role="tab" href="#first" aria-selected="true">First</a>
+        <a role="tab" href="#" aria-selected="false" id="bare">Second</a>
+      </div>
+      <div id="first" role="tabpanel">One</div>
+      <div id="second" role="tabpanel" hidden>Two</div>
+      <script>
+        document.getElementById("bare").addEventListener("click", () => {
+          document.getElementById("first").hidden = true;
+          document.getElementById("second").hidden = false;
+          document.getElementById("bare").setAttribute("aria-selected", "true");
+        });
+      </script>`);
+    expect(result.finalUrl?.endsWith("#")).toBe(false);
+  });
+
   const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
     Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
 
