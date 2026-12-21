@@ -19,20 +19,21 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   }
 
   async function scan(body: string, {
-    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false,
+    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false, port = 0,
   }: {
     targetSelector?: string;
     beforeResponse?: (path: string) => Promise<void>;
     timeoutBudgetMs?: number;
     viewports?: string[];
     loopbackOnly?: boolean;
+    port?: number;
   }) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
         :focus{outline:3px solid blue} [hidden]{display:none!important}</style>
       <body><main>${body}</main></body></html>`;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const server = Bun.serve({ hostname: "127.0.0.1", port, async fetch(req) {
       await beforeResponse?.(new URL(req.url).pathname);
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
@@ -633,10 +634,12 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(loads).toBe(1);
   });
 
+  const closedCandidate = `<button id="launch">Open</button><dialog id="d"><button onclick="d.close()">Close</button></dialog>
+      <button>Other</button><script>launch.onclick=()=>d.showModal()</script>`;
+
   check("a closed candidate dialog needs no reload", async () => {
     let loads = 0;
-    const { violations } = await verify(`<button id="launch">Open</button><dialog id="d"><button onclick="d.close()">Close</button></dialog>
-      <button>Other</button><script>launch.onclick=()=>d.showModal()</script>`,
+    const { violations } = await verify(closedCandidate,
       undefined, async path => { if (path === "/") loads++; });
     expect(violations).toEqual([]);
     expect(loads).toBe(1);
@@ -1225,15 +1228,35 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     });
   }
 
+  const recoverDialog = (before: string) => `${before}
+        <div id="cover" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
+        <button id="launch" type="button">Open</button><script>launch.onclick=()=>d2.showModal()</script>
+        <dialog id="d2"><p id="faint" style="color:#ccc">Faint modal text</p>
+        <button onclick="d2.close()">Close</button></dialog>`;
+
+  for (const [kind, broken, next] of [
+    ["overlay", `<button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Open</button>
+      <div id="p" hidden>Options</div>`, closedCandidate],
+    ["modal", `<button id="open" onclick="d.showModal()">Open</button>
+      <dialog id="d" oncancel="event.preventDefault()"><button>Close</button></dialog>`, recoverDialog(blockingForm("em.showModal()"))],
+  ] as const) {
+    check(`a recycled port does not carry over a previous ${kind} failure`, async () => {
+      const first = await verify(broken);
+      expect(first.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+      const previous = new URL(first.finalUrl!);
+      const result = await scan(next, { port: Number(previous.port) });
+      expect(result.partialReasons).toBeUndefined();
+      expect(result.partial).toBe(false);
+      expect(result.delta).toBeUndefined();
+      expect(new URL(result.finalUrl!).origin).not.toBe(previous.origin);
+    });
+  }
+
   for (const submit of ["em.showModal()", "cover.hidden=false", "launch.hidden=true", ""]) {
     check(`recover dialog opener after ${submit || "declared navigation"}`, async () => {
       const before = submit ? blockingForm(submit) :
         '<button aria-haspopup="menu" onclick="location.href=\'/other\'">Go</button>';
-      const result = await verify(`${before}
-        <div id="cover" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
-        <button id="launch" type="button">Open</button><script>launch.onclick=()=>d2.showModal()</script>
-        <dialog id="d2"><p id="faint" style="color:#ccc">Faint modal text</p>
-        <button onclick="d2.close()">Close</button></dialog>`);
+      const result = await verify(recoverDialog(before));
       expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#faint");
       if (!submit) expect(new URL(result.finalUrl!).pathname).toBe("/other");
     });
