@@ -310,6 +310,16 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(result.finalUrl?.endsWith("#")).toBe(false);
   });
 
+  check("Gate B3 r5 flags duplicate h1 after 5-level or mixed wrapper div while exempting pure h1..h6 specimens", async () => {
+    const fiveLevels = await verify(`<div id="wrap"><h1>A</h1><h2>B</h2><h3>C</h3><h4>D</h4><h5>E</h5></div><h1 id="dup">Second</h1>`);
+    expect(fiveLevels.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup:multiple-h1"]);
+
+    const mixedSix = await verify(`<div id="mixed"><h1>1</h1><h2>2</h2><h3>3</h3><h4>4</h4><h5>5</h5><h6>6</h6><p>Note</p></div><h1 id="dup2">Second</h1>`);
+    expect(mixedSix.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup2:multiple-h1"]);
+  });
+
   const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
     Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
 

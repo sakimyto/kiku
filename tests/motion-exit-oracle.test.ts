@@ -3081,4 +3081,125 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       await server.stop(true);
     }
   }, 30000);
+
+  check(`Gate B3 r5 ${browser} measures Firefox borderline Escape exits and waits for the 350ms cap on early probe failure`, async () => {
+    const borderlineHtml = (closeMode: "never" | "timely" | "overdue", color = "red") => `<!doctype html>
+      <html lang="en"><head><meta charset="utf-8"><title>Escape borderline</title>
+      <style>
+        body{margin:0;background:#fff;color:#111;font:16px Arial}
+        button{min-width:88px;min-height:48px}
+        #panel{position:fixed;inset:120px auto auto 32px;padding:20px;background:#111;color:#fff}
+        @keyframes ht-exit{from{opacity:1}to{opacity:0.1}}
+        .ht::after{display:block;height:30px;color:${color};content:"X";width:28px;font:20px/30px Arial;text-align:right;text-align-last:left}
+        #panel.closing .ht::after{animation:ht-exit ${closeMode === "timely" ? "180ms" : "60ms"} linear forwards}
+      </style></head><body>
+      <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Details</button>
+      <div id="panel" role="dialog" aria-modal="true" aria-label="Details" hidden>
+        <button id="inside">Continue</button>
+        <div style="position:relative;width:14px;height:40px;overflow:clip"><div class="ht"></div></div>
+      </div>
+      <script>
+        const trigger = document.getElementById("trigger");
+        const panel = document.getElementById("panel");
+        const inside = document.getElementById("inside");
+        const closePanel = () => {
+          window.recordClose?.();
+          panel.classList.remove("closing");
+          panel.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+          trigger.focus();
+        };
+        panel.addEventListener("keydown", e => {
+          if (e.key === "Tab") { e.preventDefault(); inside.focus(); }
+        });
+        trigger.onclick = () => {
+          trigger.setAttribute("aria-expanded", "true");
+          panel.hidden = false;
+          inside.focus();
+        };
+        addEventListener("keydown", e => {
+          if (e.key !== "Escape" || panel.hidden) return;
+          panel.classList.add("closing");
+          ${closeMode === "timely"
+            ? 'panel.addEventListener("animationend", closePanel, { once: true });'
+            : closeMode === "overdue"
+              ? "setTimeout(closePanel, 520);"
+              : ""}
+        });
+      </script></body></html>`;
+
+    let currentDoc = "";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(currentDoc, { headers: { "Content-Type": "text/html; charset=utf-8" } }),
+    });
+    const engine = new KikuOracleEngine({ browser });
+    try {
+      for (const color of ["red", "#ffffff"]) {
+        currentDoc = borderlineHtml("never", color);
+        const unclosed = await engine.verify({
+          url: `${server.url.origin}/?real=never&c=${encodeURIComponent(color)}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+        expect(unclosed.partial, `${browser} real never ${color}`).toBe(false);
+        expect(unclosed.violations.map(v => v.code), `${browser} real never ${color}`).toContain("ESCAPE_NOT_CLOSED");
+        expect(unclosed.violations.map(v => v.code), `${browser} real never ${color}`).toContain("REDUCED_MOTION_IGNORED");
+      }
+
+      currentDoc = borderlineHtml("timely", "#ffffff");
+      const timely = await timedEscape(engine, "timely", currentDoc, (doc, attempt) => {
+        currentDoc = doc;
+        return engine.verify({
+          url: `${server.url.origin}/?real=timely&attempt=${attempt}`,
+          viewports: ["1280x800"],
+          timeoutBudgetMs: 10000,
+        });
+      });
+      expect(timely.partial, `${browser} real timely`).toBe(false);
+      expect(timely.violations.map(v => v.code), `${browser} real timely`).not.toContain("ESCAPE_NOT_CLOSED");
+      expect(timely.violations.map(v => v.code), `${browser} real timely`).toContain("REDUCED_MOTION_IGNORED");
+
+      const probeOwner = engine as unknown as {
+        measureIsolatedShadowPainted: (...args: unknown[]) => Promise<boolean | null>;
+        shadowProbeCache: Map<string, boolean>;
+      };
+      const origMeasure = probeOwner.measureIsolatedShadowPainted.bind(engine);
+      probeOwner.measureIsolatedShadowPainted = async () => null;
+      try {
+        for (const mode of ["never", "overdue"] as const) {
+          probeOwner.shadowProbeCache.clear();
+          currentDoc = borderlineHtml(mode, "red");
+          const failedProbeOpen = await engine.verify({
+            url: `${server.url.origin}/?null=${mode}`,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 10000,
+          });
+          expect(failedProbeOpen.partial, `${browser} early-null ${mode}`).toBe(false);
+          expect(failedProbeOpen.violations.map(v => v.code), `${browser} early-null ${mode}`).toContain("ESCAPE_NOT_CLOSED");
+        }
+
+        probeOwner.shadowProbeCache.clear();
+        currentDoc = borderlineHtml("timely", "red");
+        const failedProbeTimely = await timedEscape(engine, "delayed-observer", currentDoc, (doc, attempt) => {
+          probeOwner.shadowProbeCache.clear();
+          currentDoc = doc;
+          return engine.verify({
+            url: `${server.url.origin}/?null=timely&attempt=${attempt}`,
+            viewports: ["1280x800"],
+            timeoutBudgetMs: 10000,
+          });
+        });
+        expect(failedProbeTimely.partial, `${browser} early-null timely`).toBe(true);
+        expect(failedProbeTimely.partialReasons, `${browser} early-null timely`).toEqual(["escape-observation-timeout"]);
+        expect(failedProbeTimely.violations.map(v => v.code), `${browser} early-null timely`).not.toContain("ESCAPE_NOT_CLOSED");
+      } finally {
+        probeOwner.measureIsolatedShadowPainted = origMeasure;
+      }
+    } finally {
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 40000);
 }
