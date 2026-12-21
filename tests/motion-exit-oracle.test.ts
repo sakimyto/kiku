@@ -1,8 +1,75 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type Browser, chromium, firefox, type Page, webkit } from "playwright-core";
+import { type Browser, type BrowserContext, chromium, firefox, type Page, webkit } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT } from "../src/browser-probe.ts";
 import { chromiumSandboxOptions, KikuOracleEngine, resolveBrowserExecutable } from "../src/oracle.ts";
+import type { KikuOracleReport } from "../src/types.ts";
+
+type EscapeRegion = "timely" | "late" | "no-motion";
+type EscapeReport = Pick<KikuOracleReport, "violations" | "partial" | "partialReasons">;
+type EscapeSnapshot = { stillOpen?: boolean; capReason?: string };
+
+// Record the DOM change synchronously. A mutation observer may run after a fixture's stall.
+const escapeClock = `<script>
+  window.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const keyAt = performance.now();
+    window.recordClose = () => {
+      const elapsed = performance.now() - keyAt;
+      delete window.recordClose;
+      console.debug("fixture-close=" + elapsed);
+    };
+  }, true);
+  window.addEventListener("keydown", e => { if (e.key === "Escape") console.debug("fixture-escape"); });
+</script>`;
+
+async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
+  engine: KikuOracleEngine, intended: EscapeRegion, document: string,
+  run: (measured: string, attempt: number) => Promise<T>,
+) {
+  const history: string[] = [];
+  const limit = 6;
+  // A stationary or clipped effect earns only the initial 120ms grace.
+  const cap = intended === "no-motion" ? 120 : 350;
+  const target = intended === "no-motion" ? "late" : intended;
+  const margin = 15;
+  const measured = document.replace("</title>", "</title>" + escapeClock);
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    const browser = await engine.ensureBrowser() as Browser;
+    let keys = 0;
+    let closeDelta = Infinity;
+    const observe = (context: BrowserContext) => context.on("console", message => {
+      const text = message.text();
+      if (text === "fixture-escape") keys++;
+      if (text.startsWith("fixture-close=")) closeDelta = Number(text.slice("fixture-close=".length));
+    });
+    browser.on("context", observe);
+    let result: T;
+    try {
+      result = await run(measured, attempt);
+    } finally {
+      browser.off("context", observe);
+    }
+    const codes = "violations" in result ? result.violations.map(v => v.code) : [];
+    const error = "violations" in result ? codes.includes("ESCAPE_NOT_CLOSED") : result.stillOpen;
+    const partial = "partial" in result ? result.partial : Boolean(result.capReason);
+    const reasons = "partial" in result ? result.partialReasons : [result.capReason];
+    const region = closeDelta <= cap - margin ? "timely" : closeDelta >= cap + margin ? "late" : "boundary";
+    history.push(JSON.stringify({ keys, closeDelta: !keys ? "no key" : closeDelta === Infinity ? "never" : closeDelta,
+      codes, error, partial, reasons }));
+    const evidence = history.join("\n");
+    if (keys || !partial) {
+      expect(keys, evidence).toBe(1);
+      if (region === "timely" && error) throw new Error("S1: false Escape error\n" + evidence);
+      if (region === "late" && !error && !(partial && reasons?.some(r => r?.startsWith("escape-")))) {
+        throw new Error("S2: false Escape pass\n" + evidence);
+      }
+      if (region === target && !partial) return result;
+    }
+    if (attempt < limit && process.env.KIKU_ESCAPE_CENSUS) console.error("kiku-escape-retry");
+  }
+  throw new Error(`No complete ${intended} Escape observation in ${limit} attempts\n${history.join("\n")}`);
+}
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
 <meta charset="utf-8"><title>Motion oracle</title><style>
@@ -24,7 +91,7 @@ function dialog(exit: string, panelContent = "", css = "") {
     const trigger = document.querySelector('#trigger');
     const panel = document.querySelector('#panel');
     trigger.onclick = () => { trigger.setAttribute('aria-expanded', 'true'); panel.hidden = false; panel.firstElementChild.focus(); };
-    function close(restore = true) { panel.remove(); trigger.setAttribute('aria-expanded', 'false'); if (restore) trigger.focus(); }
+    function close(restore = true) { panel.remove(); window.recordClose?.(); trigger.setAttribute('aria-expanded', 'false'); if (restore) trigger.focus(); }
     addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isConnected && !panel.hidden) { ${exit} } });
   `);
 }
@@ -1240,6 +1307,29 @@ for (const browser of ["chromium", "webkit"] as const) {
         proto.evaluate = origEvaluate;
       }
     }), 45_000);
+
+    test("a timed-out shadow screenshot cannot turn a timely Escape close into an error", () => withIsolatedEngine(async isolated => {
+      const browser = await isolated.ensureBrowser() as Browser;
+      let interrupted = false;
+      browser.on("context", context => context.on("page", page => {
+        if (page.viewportSize()?.width !== 160) return;
+        const screenshot = page.screenshot.bind(page);
+        page.screenshot = async options => {
+          // Let the blank reference through. Fail only the first measurement.
+          if (options?.timeout && !interrupted) {
+            interrupted = true;
+            throw new Error("Timeout while measuring isolated paint");
+          }
+          return screenshot(options);
+        };
+      }));
+      const fixture = dialog(coldShadowExit,
+        '<div class="cold-sh" style="width:32px;height:32px;box-shadow:2px 0 2px -2px red"></div>');
+      const result = await timedEscape(isolated, "timely", fixture, doc => verifyFixture(doc, ["1280x800"], 10_000, isolated));
+      expect(interrupted).toBe(true);
+      expect(result.violations.filter(v => v.code === "ESCAPE_NOT_CLOSED" || v.code === "FOCUS_NOT_RESTORED")).toEqual([]);
+      expect(result.violations.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs).toBe(180);
+    }), 30_000);
 
     test("anchors the 350ms Escape settle cap to key delivery rather than pre-press driver latency", () => withIsolatedEngine(async testEngine => {
       const b = await testEngine.ensureBrowser() as Browser;
