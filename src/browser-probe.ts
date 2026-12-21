@@ -3127,6 +3127,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         tapTargets.set(el, el.getBoundingClientRect());
       }
     }
+    function isInlineProseLink(el, st, rect) {
+      if (el.tagName !== "A") return false;
+      if (st.display === "inline-block") {
+        const lineHeight = parseFloat(st.lineHeight) || (parseFloat(st.fontSize) || 16) * 1.5;
+        if (parseRgba(st.backgroundColor)?.a > 0 || st.backgroundImage !== "none" ||
+            parseFloat(st.borderTopWidth) || parseFloat(st.borderBottomWidth) ||
+            parseFloat(st.paddingTop) + parseFloat(st.paddingBottom) > 2 || rect.height > lineHeight + 2) return false;
+      } else if (st.display !== "inline") return false;
+      const prose = el.closest("p, li, blockquote, dd, figcaption, small, cite");
+      if (!prose) return false;
+      const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.parentElement.closest("a, button") && /[\\p{L}\\p{N}]/u.test(node.data)) return true;
+      }
+      return false;
+    }
+
+    const buttonMetrics = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth", "fontSize"];
+    let nativeButton;
+    function matchesNativeButton(el, st, rect) {
+      if (!el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') ||
+          st.appearance === "none" || rect.width < 24 || !hasTapClearance(el, rect)) return false;
+      if (!nativeButton) {
+        const ref = document.createElement("button");
+        ref.type = "button";
+        ref.textContent = "Mg";
+        ref.style.cssText = "all:revert!important;position:fixed!important;left:-9999px!important;top:0!important;visibility:hidden!important;pointer-events:none!important";
+        document.body.append(ref);
+        try {
+          const style = getComputedStyle(ref);
+          nativeButton = { height: ref.getBoundingClientRect().height, backgroundColor: style.backgroundColor };
+          for (const key of buttonMetrics) nativeButton[key] = parseFloat(style[key]);
+        } finally {
+          ref.remove();
+        }
+      }
+      return Math.abs(rect.height - nativeButton.height) <= 1.5 && st.backgroundColor === nativeButton.backgroundColor &&
+        buttonMetrics.every(key => Math.abs(parseFloat(st[key]) - nativeButton[key]) <= 0.5);
+    }
+
     function hasTapClearance(el, rect) {
       const x = (rect.left + rect.right) / 2;
       const y = (rect.top + rect.bottom) / 2;
@@ -3314,11 +3354,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
       // 4. Tap target size (mobile)
       if (tapTargets.has(el)) {
-        const prose = el.tagName === "A" && st.display === "inline" && el.closest("p, li, blockquote");
-        const isInlineProseLink = prose && Array.from(prose.childNodes).some(
-          node => node.nodeType === Node.TEXT_NODE && /[\\p{L}\\p{N}]/u.test(node.textContent ?? "")
-        );
-        if (isInlineProseLink) {
+        if (isInlineProseLink(el, st, rect) ||
+            ((rect.width < 44 || rect.height < 44) && matchesNativeButton(el, st, rect))) {
           suppressedCount++;
         } else if ((rect.width < 24 || rect.height < 24) && !hasTapClearance(el, rect)) {
           findings.push({
@@ -3396,18 +3433,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const textLen = (el.textContent || "").trim().length;
           if (textLen >= 10) bodySizes.push(fontSize);
           if (window.innerWidth >= 1024 && textLen >= 80) {
-            const maxPx = fontSize * 0.55 * aesthetics.maxProseLineWidthCh;
-            if (rect.width > maxPx) {
+            const ch = getCanvasMetricCtx(st, fontSize)?.measureText("0").width;
+            const maxPx = (ch > 0 ? ch : fontSize * 0.58) * aesthetics.maxProseLineWidthCh * 1.05;
+            const width = rect.width - (parseFloat(st.paddingLeft) || 0) - (parseFloat(st.paddingRight) || 0)
+              - (parseFloat(st.borderLeftWidth) || 0) - (parseFloat(st.borderRightWidth) || 0);
+            if (width > maxPx) {
               findings.push({
                 code: "EXCESSIVE_PROSE_MEASURE",
                 severity: "warn",
                 target: targetMeta(el),
                 measured: {
-                  widthPx: Math.round(rect.width),
+                  widthPx: Math.round(width),
                   maxAllowedPx: Math.round(maxPx),
                   maxCh: aesthetics.maxProseLineWidthCh,
                 },
-                cause: "Prose paragraph width " + Math.round(rect.width) + "px exceeds ~" + aesthetics.maxProseLineWidthCh + "ch measure",
+                cause: "Prose paragraph width " + Math.round(width) + "px exceeds ~" + aesthetics.maxProseLineWidthCh + "ch measure",
               });
             }
           }
@@ -3895,12 +3935,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (!isVisible(el)) continue;
           const st = getComputedStyle(el);
           if (st.pointerEvents === "none") continue;
-          if (el.tagName === "A" && st.display === "inline") {
-            const prose = el.closest("p, li, blockquote, dd, figcaption");
-            if (prose && Array.from(prose.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && /[\\p{L}\\p{N}]/u.test(node.textContent ?? ""))) {
-              continue;
-            }
-          }
+          if (el.tagName === "A" && isInlineProseLink(el, st, el.getBoundingClientRect())) continue;
           // For checkbox/radio wrapped inside a <label>, the effective touch hit target is the <label>.
           let hitEl = el;
           if (el.tagName === "INPUT") {
@@ -3967,9 +4002,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
         // 9. Heading hierarchy & document language structure
         const headingEls = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]'));
-        let prevLevel = 0;
-        let h1Count = 0;
-        let visibleHeadingCount = 0;
+        const outlines = new Map();
+        const levelsByParent = new Map();
+        const visibleHeadings = [];
         for (const h of headingEls) {
           if (h.closest('[data-kiku-ignore], [aria-hidden="true"]')) continue;
           const explicitRole = (h.getAttribute("role") || "").trim().toLowerCase();
@@ -3993,18 +4028,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   ? 2
                   : NaN;
           if (!Number.isInteger(level) || level < 1 || level > 6) continue;
-          visibleHeadingCount++;
-          if (level === 1) {
-            h1Count++;
-            if (h1Count > 1) {
-              findings.push({
-                code: "HEADING_HIERARCHY_BROKEN",
-                severity: "warn",
-                target: targetMeta(h),
-                measured: { reason: "multiple-h1", h1Count },
-                cause: "Multiple visible <h1> headings (" + h1Count + ") weaken document outline clarity",
-              });
-            }
+          visibleHeadings.push({ h, level });
+          if (nativeLevel >= 1 && nativeLevel <= 6) {
+            const levels = levelsByParent.get(h.parentElement) || new Set();
+            levels.add(nativeLevel);
+            levelsByParent.set(h.parentElement, levels);
+          }
+        }
+        for (const { h, level } of visibleHeadings) {
+          if (levelsByParent.get(h.parentElement)?.size >= 4) continue;
+          const section = h.closest("article, section, aside, nav, dialog") || document.body;
+          const { h1Count: previousH1s, prevLevel } = outlines.get(section) || { h1Count: 0, prevLevel: 0 };
+          const h1Count = previousH1s + (level === 1 ? 1 : 0);
+          outlines.set(section, { h1Count, prevLevel: level });
+          if (level === 1 && h1Count > 1) {
+            findings.push({
+              code: "HEADING_HIERARCHY_BROKEN",
+              severity: "warn",
+              target: targetMeta(h),
+              measured: { reason: "multiple-h1", h1Count },
+              cause: "Multiple visible <h1> headings (" + h1Count + ") weaken document outline clarity",
+            });
           }
           if (prevLevel > 0 && level > prevLevel + 1) {
             findings.push({
@@ -4015,11 +4059,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               cause: "Heading level skips from h" + prevLevel + " directly to h" + level,
             });
           }
-          prevLevel = level;
         }
         if (
           !opts?.rootSelector &&
-          visibleHeadingCount > 0 &&
+          visibleHeadings.length > 0 &&
           Boolean((document.title || "").trim()) &&
           document.querySelector('main, [role="main"]') &&
           !document.documentElement.hasAttribute("data-kiku-ignore") &&
@@ -4491,6 +4534,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return el.getRootNode().getElementById(id) || document.getElementById(id);
   }
 
+  function fragmentTarget(trigger, href, fallbackId) {
+    if (!href.startsWith("#") || href.length < 2 || href.startsWith("#!") || href.startsWith("#/")) return null;
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* A literal percent sign is valid in an id. */ }
+    return triggerTarget(trigger, id) || (fallbackId && triggerTarget(trigger, fallbackId));
+  }
+
   function visibleDialogs(trigger) {
     const root = trigger.getRootNode();
     const dialogs = Array.from(root.querySelectorAll(dialogSelector));
@@ -4575,6 +4625,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return { panel, positioner };
         }
       }
+    }
+    if (trigger.tagName === "A" && (kind === "tabs" || kind === "popover" || kind === "accordion")) {
+      const panel = fragmentTarget(trigger, (trigger.getAttribute("href") || "").trim());
+      if (panel && !composedContains(panel, trigger)) return { panel, positioner: panel };
     }
     const scope = trigger.closest("[data-role]");
     if (scope) {
@@ -4710,7 +4764,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const href = el.getAttribute("href").trim();
         const allowExplicitModalLink = adapter === "declarative-modal" &&
           (!href || href === "#" || /^javascript:/i.test(href) || href === "#" + modalTargetId(el));
-        if (!declaredDialog && !allowExplicitModalLink) return;
+        const controls = el.getAttribute("aria-controls")?.trim().split(/\\s+/)[0];
+        const localAriaLink = adapter === "aria-generic" &&
+          (kind === "tabs" || (el.hasAttribute("aria-expanded") && el.hasAttribute("aria-controls"))) &&
+          (href === "#" || fragmentTarget(el, href, controls));
+        if (!declaredDialog && !allowExplicitModalLink && !localAriaLink) return;
       }
       if (el.matches('[type="submit" i]')) return;
       seen.add(el);
@@ -9005,11 +9063,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return withScanCache(scanReducedMotionPage);
   }
 
+  // Each changed longhand gets its own transition, even for transition: all.
+  const paintOnlyTransitions = new Set([
+    "color", "background-color", "border-color", "border-top-color", "border-right-color",
+    "border-bottom-color", "border-left-color", "border-block-color", "border-block-start-color",
+    "border-block-end-color", "border-inline-color", "border-inline-start-color", "border-inline-end-color",
+    "outline-color", "text-decoration-color", "fill", "stroke", "caret-color", "accent-color",
+    "column-rule-color", "-webkit-text-fill-color", "box-shadow", "text-shadow",
+  ]);
+
   function scanReducedMotionPage() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
     try {
       const byTarget = new Map();
       for (const animation of motionAt(document)) {
+        if (animation instanceof CSSTransition) {
+          if (paintOnlyTransitions.has(animation.transitionProperty)) continue;
+          // Blurring a control can transition its outline width after the outline stops painting.
+          if (animation.transitionProperty === "outline-width" && animation.effect?.target instanceof Element &&
+              getComputedStyle(animation.effect.target).outlineStyle === "none") continue;
+        }
         const motion = runningMotion(animation);
         if (!motion) continue;
         const { target, duration, activeDuration, animationType, infinite } = motion;
@@ -12517,14 +12590,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     window.removeEventListener("keydown", noteEscapeKey, true);
     const panelState = escapePanel;
     if (!panelState) return;
-    const now = performance.now();
-    // Start both Escape deadlines at in-page delivery. The event timestamp can predate renderer IPC.
-    const pressedAt = now;
+    // The event timestamp can predate renderer IPC. Arm the cap at trusted key delivery.
+    const pressedAt = performance.now();
     panelState.pressedAt = pressedAt;
-    const grace = panelState.grace;
-    if (!grace) return;
-    const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = grace;
+    if (!panelState.grace) return;
     armEscapeCapMonitor(panelState);
+    const { triggerSelector, adapter, kind, firstFrames, extraFrames, budgetMs } = panelState.grace;
     const trigger = queryComposedSelector(triggerSelector);
     if (trigger && kind !== "tooltip") {
       // Listen on the trigger: focus changes within a shadow root may never reach window.
@@ -12607,7 +12678,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         frame = requestAnimationFrame(tick);
       };
-      const deadline = setTimeout(() => finish(read()), Math.max(0, due - now));
+      const deadline = setTimeout(() => finish(read()), Math.max(0, due - performance.now()));
       // Let the key handler commit its DOM changes before requesting the first frame.
       const start = setTimeout(() => { if (!done) frame = requestAnimationFrame(tick); }, 0);
     });
@@ -12845,7 +12916,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return snapshot;
     };
     capRaf = requestAnimationFrame(watchCapFrame);
-    capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, capDue - performance.now()));
+    capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, Math.ceil(capDue - performance.now())));
   }
 
   function resetBorderlineScan() {
@@ -13008,9 +13079,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (!panelState?.grace || !animations.length) return;
     const { triggerSelector, adapter, kind } = panelState.grace;
     if (!isStillOpen(triggerSelector, adapter, kind)) return;
+    // When a key was delivered, let the in-page deadline expire before a screenshot can stall it.
     const capRemaining = panelState.capDue != null
-      ? Math.max(0, Math.floor(panelState.capDue - startAt))
+      ? Math.max(0, Math.ceil(panelState.capDue - startAt) + (panelState.pressedAt != null ? 2 : 0))
       : Math.min(350, availableMs);
+    if (panelState.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     if (budgetMs <= 0) return;
     const { panel, scope } = panelState;
@@ -13024,6 +13097,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         clearTimeout(deadline);
         mutations.disconnect();
         stopPopover();
+        if (panelState.capDue != null && performance.now() > panelState.capDue) panelState.finalizeCapSnapshot?.();
         resolve();
       };
       const onState = () => {

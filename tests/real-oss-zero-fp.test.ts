@@ -65,11 +65,13 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   });
 
   check("Gate B3 distinguishes paint transitions from spatial transitions at rest", async () => {
-    const { violations } = await verify(`<style>nav,aside{transition:all 1s}
+    const { violations } = await verify(`<style>nav,aside,div{transition:all 1s;outline:0 solid}
       @media (prefers-reduced-motion: reduce) {
-        nav{background-color:#eee;box-shadow:0 1px 3px black} aside{transform:translateX(10px)}
-      }</style><nav id="paint">Paint</nav><aside id="move">Move</aside>`);
-    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => v.target.selector)).toEqual(["#move"]);
+        nav{background-color:#eee;box-shadow:0 1px 3px black;outline:medium none;-webkit-text-fill-color:blue}
+        aside{transform:translateX(10px)} div{outline-width:4px}
+      }</style><nav id="paint">Paint</nav><aside id="move">Move</aside><div id="ring">Outline</div>`);
+    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED")
+      .map(v => v.target.selector).sort()).toEqual(["#move", "#ring"]);
   });
 
   check("Gate B3 measures prose in the content box with the paragraph font", async () => {
