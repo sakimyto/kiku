@@ -27,6 +27,8 @@ async function loop(worker: number) {
     let failures = 0;
     let retries = 0;
     for (const line of output.split("\n")) {
+      // Bun repeats failed cases in its footer.
+      if (/^\d+ tests? failed:$/.test(line)) break;
       if (line === "kiku-escape-retry") retries++;
       const match = /^\((pass|fail)\) (.+?)(?: \[[\d.]+ms\])?$/.exec(line);
       if (!match) continue;
