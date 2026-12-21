@@ -3591,7 +3591,6 @@ export class KikuOracleEngine {
           const painted = await this.measureIsolatedShadowPainted(browser, cand, maxDeadline);
           // A cached measurement may leave a missing or closed probe untouched.
           if (coldProbe && this.shadowProbeContexts.get(key)?.page.isClosed() === false) createdProbe = true;
-          // Leave unresolved Escape candidates in the page when measurement failed.
           if (painted === null && maxDeadline !== undefined) continue;
           results.push({ id: cand.id, p: painted === true });
         }

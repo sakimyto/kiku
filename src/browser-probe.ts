@@ -12707,9 +12707,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
       };
-      // A short exit can finish between the first paint and the observation
-      // frame scheduled by the timer. Only verified motion can advance to the
-      // longer settle window. Otherwise keep the original frame grace.
       const firstPaint = requestAnimationFrame(() => {
         if (done || !panel?.isConnected) return;
         const state = read();
@@ -13227,8 +13224,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (panelState?.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
-      // A missing pixel measurement cannot rule out an exit. Keep independent
-      // evidence from other motion or a panel known to be open at the cap.
       if (!verifiedMotion && panelState?.grace && !panelState.capSnapshot?.stillOpen &&
           [...borderlineGroups.values()].some(items => items.some(item => item.escapeMotion))) {
         return { finding: null, capReason: "escape-observation-timeout" };

@@ -1,4 +1,3 @@
-// bun run scripts/audit/escape-timing-census.ts [runs] [parallel] [--background]
 export {};
 const args = process.argv.slice(2);
 const background = args.at(-1) === "--background";
@@ -27,7 +26,6 @@ async function loop(worker: number) {
     let failures = 0;
     let retries = 0;
     for (const line of output.split("\n")) {
-      // Bun repeats failed cases in its footer.
       if (/^\d+ tests? failed:$/.test(line)) break;
       if (line === "kiku-escape-retry") retries++;
       const match = /^\((pass|fail)\) (.+?)(?: \[[\d.]+ms\])?$/.exec(line);
