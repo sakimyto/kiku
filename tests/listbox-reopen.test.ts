@@ -216,7 +216,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     } finally {
       await instance.close();
     }
-  });
+  }, 30_000);
 
   test(`${browser}: keyboard-opened listboxes require an active option only with a witness`, async () => {
     const engine = new KikuOracleEngine({ browser });

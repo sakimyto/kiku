@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
+- Block logout requests from embedded frames and loopback fetch redirects during dialog discovery. Restore non-ASCII locale cookies between WebKit viewports.
+- Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
+- Skip unmarked sign-out and account deletion buttons. Block delayed navigation, popups, tab closure and common logout requests during dialog discovery, including while another viewport runs.
+- Restore script-set theme and locale cookies even when the server echoes them. Keep server-rotated sessions across redirects and loopback checks.
+- Avoid reporting `FOCUS_TRAP_ESCAPE` when Tab stays in browser chrome for a native modal with no focusable controls.
+- Keep the original route and HTTP status for `--crawl`. Reopen the page if a form or an earlier navigation blocks a dialog trigger.
+- Finish form and tooltip checks across parallel viewports before trying unmarked buttons. Restore browser storage so theme switches do not affect later viewports.
+- Reserve time for later viewports before trying optional checks. Ignore fetch cancellations caused by a probe reload.
+- Keep Escape checks for modal toggles that also use `aria-expanded`. Exclude text outside an open popup’s scrollport from clipping reports.
+- Respect non-modal `dialog.show()` behavior. Let `delta` confirm repairs when a dialog becomes non-modal or a popover becomes an in-flow disclosure.
+- Keep Escape checks for nested popups while ignoring decorative badges and inline grids in disclosures.
+- Detect clipped inline text without flagging fully displaced replacement text or adjacent heading line boxes. Check contrast for links in disabled labels and text beside disabled inputs.
 - `kiku init --harness` now verifies UI states without creating a design contract by default. Use `--contract` to scaffold one.
 - Detect local ports from `scripts.dev` and preserve each existing stop hook’s `--url` on reruns. Use `--no-url` to disable live checks.
 - Show interaction steps in hook feedback and keep the full `Recheck:` command when the error list is long.

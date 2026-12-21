@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, openSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Browser, BrowserContext, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
-import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
+import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
+import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
@@ -92,6 +92,8 @@ interface DiscoveredWidgetDto {
   textPreview: string | null;
 }
 
+const isDeclaredWidget = (widget: DiscoveredWidgetDto) => widget.adapter !== "native-unannotated";
+
 async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, inputReserveMs = 0, separateVisit }: {
   original: DiscoveredWidgetDto[]; target?: string; maxMs: number; inputMsPerWidget: number; inputReserveMs?: number; separateVisit: boolean;
 }) {
@@ -116,10 +118,11 @@ async function discoverLateWidgets({ original, target, maxMs, inputMsPerWidget, 
     // passive discovery to browser input before the next recurring tick.
     const reserve = window.__kikuInputReserveMs ?? (widgets.length ? inputReserveMs : 0);
     const observingMs = remaining - reserve - widgets.length * inputMsPerWidget;
-    // An unrelated long-poll must not delay probes after startup has produced widgets.
-    const awaitingGet = load.gets.length > 0 && (!widgets.length || load.pendingTimerGet);
+    // An unmarked button does not establish that the app has mounted its widgets.
+    const hasDeclared = widgets.some(w => w.adapter !== "native-unannotated");
+    const awaitingGet = load.gets.length > 0 && (!hasDeclared || load.pendingTimerGet);
     if (observingMs <= 0 || (!awaitingGet && timer >= observingMs)) {
-      cutOffActivePoll = widgets.length > 0 && (
+      cutOffActivePoll = hasDeclared && (
         (load.nextRecurringTimerMs ?? Infinity) < remaining || load.pendingTimerGet
       );
       break;
@@ -1814,7 +1817,8 @@ export class KikuOracleEngine {
       route: Route,
       req: ReturnType<Route["request"]>,
       method: string,
-      reqUrl: string
+      reqUrl: string,
+      shouldBlockRedirect?: (url: string) => boolean,
     ) => {
       if (!isStrictLoopbackUrl(reqUrl)) {
         blockedMutationsLog.push(`${method} ${reqUrl}`);
@@ -1901,6 +1905,11 @@ export class KikuOracleEngine {
           if (!isStrictLoopbackUrl(next.href) || hop === 10) {
             blockedMutationsLog.push(`${currentMethod} ${next.href}`);
             await route.abort("blockedbyclient");
+            return;
+          }
+          if (shouldBlockRedirect?.(next.href)) {
+            blockedMutationsLog.push(`${currentMethod} ${next.href}`);
+            await route.fulfill({ status: 204, body: "" });
             return;
           }
           if (status === 303 || ((status === 301 || status === 302) && currentMethod === "POST")) {
@@ -2063,6 +2072,81 @@ export class KikuOracleEngine {
     let finalUrl: string | undefined;
     const contextOptions = { storageState: options.storageStatePath, bypassCSP: true, serviceWorkers: "block" } as const;
     const context = await browser.newContext(contextOptions);
+    await context.addInitScript(() => {
+      const inSpeculativePhase = () => {
+        try { return Boolean(window.__kikuSpeculativePhase || window.top?.__kikuSpeculativePhase); }
+        catch { return Boolean(window.__kikuSpeculativePhase); }
+      };
+      const originalClose = window.close;
+      const originalOpen = window.open;
+      function close(this: Window) {
+        if (!inSpeculativePhase()) originalClose.call(this);
+      }
+      function open(this: Window, ...args: Parameters<Window["open"]>) {
+        return inSpeculativePhase() ? null : originalOpen.apply(this, args);
+      }
+      window.close = close;
+      window.open = open;
+      for (const [key, value] of [["close", close], ["open", open]] as const) {
+        if (Object.getOwnPropertyDescriptor(Window.prototype, key)?.configurable) {
+          Object.defineProperty(Window.prototype, key, { value });
+        }
+      }
+
+      const noteCookie = (name: string, value: string | null) => {
+        let owner: Window = window;
+        try { if (window.top && window.top.location.origin === window.location.origin) owner = window.top; }
+        catch {}
+        (owner.__kikuScriptCookieLog ??= []).push([name, value]);
+        void owner.__kikuNoteScriptCookie?.(name, value);
+      };
+      for (const proto of new Set([Document.prototype, HTMLDocument.prototype])) {
+        const descriptor = Object.getOwnPropertyDescriptor(proto, "cookie");
+        if (!descriptor?.configurable || !descriptor.set || !descriptor.get) continue;
+        const { get, set } = descriptor;
+        Object.defineProperty(proto, "cookie", {
+          ...descriptor,
+          set(this: Document, raw: string) {
+            set.call(this, raw);
+            if (!inSpeculativePhase()) return;
+            const pair = String(raw).split(";", 1)[0]!;
+            const separator = pair.indexOf("=");
+            const name = separator < 0 ? "" : pair.slice(0, separator).trim();
+            const cookies: string = get.call(this);
+            const items = cookies ? cookies.split(/;\s*/) : [];
+            const current = name === ""
+              ? items.find(item => item.length > 0 && !item.includes("="))
+              : items.find(item => item.startsWith(name + "="))?.slice(name.length + 1);
+            noteCookie(name, current ?? null);
+          },
+        });
+      }
+      if (typeof CookieStore !== "undefined") {
+        const { set, delete: remove } = CookieStore.prototype;
+        CookieStore.prototype.set = async function(...args: [string, string] | [CookieInit]) {
+          await Reflect.apply(set, this, args);
+          if (!inSpeculativePhase()) return;
+          const name = args.length === 2 ? args[0] : args[0].name;
+          const current = await this.get(name).catch(() => null);
+          noteCookie(name, current?.value ?? null);
+        };
+        CookieStore.prototype.delete = async function(input: string | CookieStoreDeleteOptions) {
+          await Reflect.apply(remove, this, [input]);
+          if (inSpeculativePhase()) noteCookie(typeof input === "string" ? input : input.name, null);
+        };
+      }
+      const dirty = () => { window.__kikuCrossTabDirty = true; };
+      window.addEventListener("storage", dirty);
+      if (typeof BroadcastChannel !== "undefined") {
+        window.BroadcastChannel = class extends BroadcastChannel {
+          constructor(name: string) {
+            super(name);
+            this.addEventListener("message", dirty);
+          }
+        };
+      }
+    });
+
     await installLoopbackContextGuards(context);
 
     const rawViolations: OracleViolation[] = [];
@@ -2116,6 +2200,8 @@ export class KikuOracleEngine {
 
     const addFinding = recordFinding.bind(null, rawViolations);
     const newSample = () => ({
+      finalUrl: undefined as string | undefined,
+      httpStatus: undefined as number | undefined,
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
       checks: new Map<string, boolean>(),
       actions: new Map<string, ActionDetail>(),
@@ -2132,11 +2218,10 @@ export class KikuOracleEngine {
       } finally {
         creatingOwnedPage--;
       }
-      if (loopbackOnly) {
-        page.on("popup", popup => {
-          void popup.close().catch(() => {});
-        });
-      }
+      let blockSpeculativeNavigations = false;
+      page.on("popup", popup => {
+        if (loopbackOnly || blockSpeculativeNavigations) void popup.close().catch(() => {});
+      });
       let probeBlockingActive = observer || blockMutations === "always";
       let workerCount = 0;
       const workerGuards = new WeakMap<PageWorker, Promise<void>>();
@@ -2155,8 +2240,64 @@ export class KikuOracleEngine {
         if (probeBlockingActive) void guardExistingWorker(worker).catch(() => {});
       });
       let lastSyntheticBlockTs = -Infinity;
+      const scriptCookies = new Map<string, string | null>();
+      const flushScriptCookies = async () => {
+        const entries = await page.evaluate(() => window.__kikuScriptCookieLog?.splice(0)).catch(() => undefined);
+        for (const [name, value] of entries ?? []) scriptCookies.set(name, value);
+      };
+      const restoreScriptCookies = async (savedCookies: Awaited<ReturnType<typeof context.cookies>> | null) => {
+        await flushScriptCookies();
+        if (!savedCookies || !scriptCookies.size) return;
+        const currentCookies = await context.cookies().catch(() => null);
+        if (!currentCookies) return;
+        // Undo only writes still visible at cleanup. A server rotation supersedes the script.
+        for (const [name, value] of scriptCookies) {
+          const now = currentCookies.filter(c => c.name === name);
+          if (now.some(c => c.httpOnly)) continue;
+          // WebKit can expose the UTF-8 bytes of a script cookie as Latin-1.
+          const matching = now.filter(c => value !== null && (c.value === value ||
+            (activeBrowser === "webkit" && Buffer.from(value, "utf8").toString("latin1") === c.value)));
+          if (value === null ? now.length > 0 : !matching.length) continue;
+          for (const { domain, path } of matching) {
+            await context.clearCookies({ name, domain, path }).catch(() => {});
+          }
+          const prior = savedCookies.filter(c => !c.httpOnly && c.name === name);
+          if (prior.length) await context.addCookies(prior).catch(() => {});
+        }
+      };
+      let kikuReloadTargetUrl: string | null = null;
+      const isKikuReloadRequest = (req: ReturnType<Route["request"]>) => {
+        let cur: typeof req | null = req;
+        while (cur?.redirectedFrom()) cur = cur.redirectedFrom();
+        return kikuReloadTargetUrl !== null && cur?.url().split("#", 1)[0] === kikuReloadTargetUrl.split("#", 1)[0];
+      };
+      let reloadingOldDocument = false;
+      let lastReloadStartTs = -Infinity;
+      const reloadDocument = async (url: string, timeout: number) => {
+        const targetHref = requireHttpUrl(url).href;
+        if (blockSpeculativeNavigations) await flushScriptCookies();
+        const committed = (frame: Frame) => {
+          if (frame === page.mainFrame()) reloadingOldDocument = false;
+        };
+        reloadingOldDocument = true;
+        lastReloadStartTs = performance.now();
+        page.on("framenavigated", committed);
+        try {
+          kikuReloadTargetUrl = targetHref;
+          const load = { waitUntil: "domcontentloaded" as const, timeout };
+          if (page.url() !== url) await page.goto(targetHref, load);
+          else await page.reload(load);
+        } finally {
+          kikuReloadTargetUrl = null;
+          page.off("framenavigated", committed);
+          reloadingOldDocument = false;
+        }
+      };
       page.on("pageerror", error => {
-        if (observer) return;
+        if (observer || reloadingOldDocument) return;
+        // Firefox and WebKit can deliver the old document's fetch rejection after commit.
+        if (performance.now() - lastReloadStartTs < 1000 &&
+            /AbortError|NetworkError when attempting to fetch|Load failed|Failed to fetch|Fetch is aborted|The operation was aborted|cancelled/i.test(`${error.name}: ${error.message}`)) return;
         const fromBlocked204 = performance.now() - lastSyntheticBlockTs < 1000
           && /unexpected end of json input|json\.parse|json parse error|end of data|unexpected token|did not match the expected pattern/i.test(error.message);
         if (!fromBlocked204) pageErrors.add(error.message);
@@ -2191,12 +2332,37 @@ export class KikuOracleEngine {
       const entries = new Map<string, boolean[]>();
       const guard = `(${blockWorkerSockets.toString()})()`;
       const guardPath = `/${randomUUID()}.js`;
+      await page.exposeFunction("__kikuNoteScriptCookie", (name: string, value: string | null) => {
+        if (blockSpeculativeNavigations && typeof name === "string" && (value === null || typeof value === "string")) {
+          scriptCookies.set(name, value);
+        }
+      });
       await page.exposeFunction("__kikuWorkerEntry", (url: string, module: boolean) => {
         if (typeof url !== "string" || typeof module !== "boolean") return;
         const queue = entries.get(url) ?? [];
         queue.push(module);
         entries.set(url, queue);
       });
+      const preSpeculationGets = new Set<string>();
+      const assetPath = /\.(?:css|m?js|cjs|jsx|tsx?|map|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mp3)$/i;
+      const isAssetValue = (raw: string) => {
+        const clean = raw.split(/[?#]/, 1)[0]!;
+        if (assetPath.test(clean)) return true;
+        try { return assetPath.test(decodeURIComponent(clean).split(/[?#]/, 1)[0]!); }
+        catch { return false; }
+      };
+      const sessionAction = /(?:^|[\/_.-])(?:log[-_]?(?:out|off)|sign[-_]?out|unsubscribe|delete[-_]?account|revoke[-_]?session|end[-_]?session)(?:$|[\/?_.-])/i;
+      const matchSession = (s: string) => sessionAction.test(s.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
+      const isSessionAction = (url: string) => {
+        if (!/^https?:/i.test(url)) return false;
+        const { pathname, searchParams } = new URL(url);
+        if (isAssetValue(pathname)) return false;
+        if (matchSession(pathname)) return true;
+        for (const [key, value] of searchParams) {
+          if (matchSession(key) || (matchSession(value) && !isAssetValue(value))) return true;
+        }
+        return false;
+      };
       await page.route("**/*", async (route) => {
         const req = route.request();
         const reqUrl = req.url();
@@ -2204,6 +2370,28 @@ export class KikuOracleEngine {
         if (req.isNavigationRequest() && req.frame() === page.mainFrame() && !/^https?:/i.test(reqUrl)) {
           blockedMutationsLog.push(`${method} ${reqUrl}`);
           await route.abort("blockedbyclient");
+          return;
+        }
+        const requestHeaders = req.headers();
+        const dest = requestHeaders["sec-fetch-dest"];
+        // In Chromium only the worker entry has no User-Agent at interception.
+        // A script tag using the same URL must never consume a pending entry.
+        const workerEntry = dest === "worker" || dest === "sharedworker" ||
+          (!dest && !requestHeaders["user-agent"] && req.resourceType() === "script");
+        const isPrefetch = /prefetch|preload/i.test(`${requestHeaders["purpose"] ?? ""} ${requestHeaders["sec-purpose"] ?? ""}`) ||
+          requestHeaders["next-router-prefetch"] === "1";
+        if (!blockSpeculativeNavigations && method === "GET" && /^https?:/i.test(reqUrl) && !isPrefetch) {
+          preSpeculationGets.add(reqUrl.split("#", 1)[0]!);
+        }
+        const nonSessionResource = workerEntry || ["script", "stylesheet", "font", "media", "manifest"].includes(req.resourceType());
+        const seenBeforeSpeculation = method === "GET" && preSpeculationGets.has(reqUrl.split("#", 1)[0]!);
+        // A local 204 keeps the document alive even for external links on Firefox.
+        if (blockSpeculativeNavigations && !isKikuReloadRequest(req) &&
+            ((req.isNavigationRequest() && req.frame() === page.mainFrame()) ||
+             (!nonSessionResource && !seenBeforeSpeculation && isSessionAction(reqUrl)))) {
+          lastSyntheticBlockTs = performance.now();
+          blockedMutationsLog.push(`${method} ${reqUrl}`);
+          await route.fulfill({ status: 204, body: "" });
           return;
         }
         if (loopbackOnly && /^https?:/i.test(reqUrl) && !isStrictLoopbackUrl(reqUrl)) {
@@ -2226,12 +2414,6 @@ export class KikuOracleEngine {
             return;
           }
           const queue = entries.get(reqUrl);
-          const requestHeaders = req.headers();
-          const dest = requestHeaders["sec-fetch-dest"];
-          // In Chromium only the worker entry has no User-Agent at interception.
-          // A script tag using the same URL must never consume a pending entry.
-          const workerEntry = dest === "worker" || dest === "sharedworker" ||
-            (!dest && !requestHeaders["user-agent"] && req.resourceType() === "script");
           if (probeBlockingActive && method === "GET" && workerEntry && queue?.length) {
             const module = queue.shift();
             if (!queue.length) entries.delete(reqUrl);
@@ -2265,7 +2447,12 @@ export class KikuOracleEngine {
             return;
           }
           if (loopbackOnly && /^https?:/i.test(reqUrl)) {
-            await handleLoopbackFetch(route, req, method, reqUrl);
+            const guardRedirect = !nonSessionResource && !seenBeforeSpeculation && !isKikuReloadRequest(req);
+            await handleLoopbackFetch(route, req, method, reqUrl, guardRedirect ? url => {
+              if (!blockSpeculativeNavigations || preSpeculationGets.has(url.split("#", 1)[0]!) || !isSessionAction(url)) return false;
+              lastSyntheticBlockTs = performance.now();
+              return true;
+            } : undefined);
             return;
           }
           await route.continue();
@@ -2746,13 +2933,17 @@ export class KikuOracleEngine {
         }
         await Promise.all(page.workers().map(guardExistingWorker));
       };
-      return { page, blockWrites, observer };
+      // Sibling viewports can still be probing when this page's timers fire.
+      const beginSpeculation = () => { blockSpeculativeNavigations = true; };
+      return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies };
     };
 
     type Viewport = { width: number; height: number; label: string };
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
-    const inspectViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
+    const inspectViewport = async (vp: Viewport, viewportIdx: number, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
       const { partialReasons } = sample;
+      const isPrimary = viewportIdx === 0;
+      const isDesktopPrimary = viewportIdx === desktopPrimaryIdx;
       // Only keys that survive the probe's retry and publication rules count.
       const describe = (key: string, action: string, target: string, context?: string) => {
         if (options.trackActions) sample.actions.set(key, { action, target, viewport: vp.label, context });
@@ -2766,6 +2957,8 @@ export class KikuOracleEngine {
         recordFinding(sample.findings, finding, viewport, path);
       };
       const remaining = () => probeStart + budgetMs - performance.now();
+      let speculativeReserveMs = 0;
+      const speculativeRemaining = () => remaining() - speculativeReserveMs;
       // Passive startup observation shares the visit budget with real browser input.
       const inputReserveMs = Math.min(150, budgetMs / 10);
       const inputMsPerWidget = Math.min(50, inputReserveMs);
@@ -3277,7 +3470,8 @@ export class KikuOracleEngine {
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
-          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(recovery || widgets.length > 0) };
+          const seal = recovery || widgets.some(w => w.adapter !== "native-unannotated");
+          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(seal) };
         },
         { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
       );
@@ -3295,7 +3489,8 @@ export class KikuOracleEngine {
       const unfinished = hasPendingTimer(initial.loading) || initial.loading.gets.length > 0;
       // Keep an untouched startup document while normal input probes run. If there
       // are no ready widgets, the current page already serves that purpose.
-      if (unfinished && !widgets.length) {
+      const declaredInitial = initial.widgets.filter(isDeclaredWidget);
+      if (unfinished && !declaredInitial.length) {
         try {
           const startup = await page.evaluate(discoverLateWidgets, {
             original: [], target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, inputReserveMs, separateVisit: false,
@@ -3542,11 +3737,9 @@ export class KikuOracleEngine {
       const visitedNestedWidgetIds = new Set<string>(widgets.map((x) => x.id));
       const restoreWidgetDocument = async (fresh: boolean): Promise<boolean> => {
         const started = performance.now();
-        const timeout = Math.max(1, Math.ceil(budgetMs - (started - probeStart)));
-        const load = { waitUntil: "domcontentloaded" as const, timeout };
+        const timeout = Math.max(1, Math.ceil(speculativeRemaining()));
         try {
-          if (page.url() !== widgetUrl) await page.goto(requireHttpUrl(widgetUrl).href, load);
-          else if (fresh) await page.reload(load);
+          if (fresh || page.url() !== widgetUrl) await created.reloadDocument(widgetUrl, timeout);
           else await page.waitForLoadState("domcontentloaded", { timeout });
           if (!widgetPath(page.url())) return false;
           await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
@@ -3613,10 +3806,11 @@ export class KikuOracleEngine {
         observation: Observation,
         parentOverlay?: ParentOverlayContext,
         activeTriggers: ReadonlySet<string> = new Set()
-      ): Promise<{ parentClosed?: boolean } | void> => {
+      ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
-        if (performance.now() - probeStart >= budgetMs) {
-          partialReasons.add("budget-exhausted");
+        const speculative = !isDeclaredWidget(w);
+        if (remaining() <= 0) {
+          if (!speculative) partialReasons.add("budget-exhausted");
           return;
         }
         const currentAncestors = new Set(activeTriggers);
@@ -3646,13 +3840,16 @@ export class KikuOracleEngine {
 
         const trigger = page.locator(w.triggerSelector).first();
         const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu" || w.kind === "combobox";
-        const triggerState = () => page.evaluate(sel => {
-          const disabled = !!window.__kikuProbe.queryComposed(sel)?.closest(':disabled, [inert], [aria-disabled="true"]');
+        const triggerState = (remember = false) => page.evaluate(({ sel, remember }) => {
+          const el = window.__kikuProbe.queryComposed(sel);
+          if (remember && el) window.__kikuProbe.rememberDialogs(el);
+          const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
-        }, w.triggerSelector);
+        }, { sel: w.triggerSelector, remember });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
-        const before = overlay ? await triggerState() : undefined;
+        const inferredDialog = speculative || w.adapter === "declarative-modal";
+        const before = overlay ? await triggerState(inferredDialog) : undefined;
         const wasInitiallyOpen =
           w.kind === "combobox"
             ? await page.evaluate(
@@ -3815,7 +4012,7 @@ export class KikuOracleEngine {
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
               const isNativeClickable =
                 el.tagName === "BUTTON" ||
-                el.tagName === "A" ||
+                el.matches("a[href]") ||
                 el.tagName === "SUMMARY" ||
                 (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
               if (!isNativeClickable) return false;
@@ -3979,7 +4176,7 @@ export class KikuOracleEngine {
               await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
               if (!(await onWidgetDocument())) return;
               const delivery = await readDelivery();
-              if (!delivery?.canRetry || delivery.click) return;
+              if (!delivery?.canRetry || delivery.click || speculative) return;
               if (!delivery.pointer) {
                 await page.evaluate(() => window.__kikuClickDelivery?.target.click()).catch(() => {});
               } else if (overlay) {
@@ -4007,6 +4204,7 @@ export class KikuOracleEngine {
         try {
           await click();
         } catch (error) {
+          if (speculative) return;
           if (!overlay) {
             if (checkTabArrow && await onWidgetDocument()) partialReasons.add("trigger-click-failed");
             return;
@@ -4310,7 +4508,7 @@ export class KikuOracleEngine {
           // Multi-step state-graph exploration: discover & probe widgets newly revealed inside opened
           // tabpanels, accordions, or disclosures (up to depth 3) BEFORE ArrowRight switches away from this tab.
           if (
-            (w.kind === "tabs" || w.kind === "accordion" || w.kind === "disclosure") &&
+            (w.kind === "tabs" || w.kind === "accordion" || w.kind === "disclosure" || inspection.inFlowDisclosure) &&
             depth < 3 &&
             inspection.panelSelector &&
             remaining() > 350
@@ -4411,18 +4609,19 @@ export class KikuOracleEngine {
         if (inspection.open) {
           // Keep resolving by the original trigger kind after unmount. The dialog
           // fallback could otherwise mistake another open dialog for this one.
-          const panelRole = inspection.controlledModal ? "dialog" : w.kind;
+          const panelRole = inspection.inFlowDisclosure ? "disclosure" : inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
             action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
+            role = panelRole,
           ) => {
             // Keep the existing dialog keys compatible with saved snapshots.
-            const key = (panelRole === "dialog" ? "" : "overlay:") + createHash("sha256").update(JSON.stringify([
+            const key = (role === "dialog" ? "" : "overlay:") + createHash("sha256").update(JSON.stringify([
               activeBrowser, vp.label, inspection.panelTrigger, inspection.panelSelector, action,
-              ...(panelRole === "dialog" ? [] : [panelRole]),
+              ...(role === "dialog" ? [] : [role]),
               ...(action === "parent" ? [parentOverlay?.panelSelector] : []),
             ])).digest("hex").slice(0, 32);
-            if (options.trackActions) {
+            if (options.trackActions && role === panelRole) {
               const labels = {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
                 "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
@@ -4430,10 +4629,16 @@ export class KikuOracleEngine {
                 "listbox-reopen": "Listbox keyboard reopen",
               };
               describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
-                JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, panelRole]));
+                JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, role]));
             }
             observation.panelChecks.set(key, failed || observation.panelChecks.get(key) === true);
           };
+          // A verified in-flow panel retires its previous popover obligations.
+          if (inspection.inFlowDisclosure && w.kind === "popover") {
+            notePanelCheck("escape", false, "popover");
+            notePanelCheck("return", false, "popover");
+            if (parentOverlay) notePanelCheck("parent", false, "popover");
+          }
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
             if (w.kind === "combobox") {
@@ -4559,7 +4764,7 @@ export class KikuOracleEngine {
               );
             }
 
-            if (w.isModal || inspection.controlledModal) {
+            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -4597,7 +4802,9 @@ export class KikuOracleEngine {
               }
               if (!escaped) {
                 for (let t = 0; t < tabs; t++) {
-                  if (await pressTrapKey(tabKey) !== "inside") {
+                  const trapState = await pressTrapKey(tabKey);
+                  if (inspection.focusableCount === 0 && trapState === "chrome") break;
+                  if (trapState !== "inside") {
                     escaped = true;
                     escapeDirection = "forward";
                     break;
@@ -4627,6 +4834,9 @@ export class KikuOracleEngine {
                   [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
+            } else {
+              notePanelCheck("backward", false);
+              notePanelCheck("forward", false);
             }
 
             // Nested depth 2..3: popover/menu/dialog inside open dialog
@@ -4662,12 +4872,27 @@ export class KikuOracleEngine {
             if (parentClosedByChild) return;
           }
 
-          // Close via Escape with staged fallback cleanup
-          if (
-            w.kind === "dialog" ||
-            w.kind === "popover" ||
-            w.kind === "menu" ||
-            (w.kind === "combobox" && !wasInitiallyOpen)
+          if (panelRole === "dialog" && inferredDialog && inspection.nonModalNativeDialog) {
+            notePanelCheck("escape", false);
+            notePanelCheck("return", false);
+            if (parentOverlay) notePanelCheck("parent", false);
+            const close = await page.evaluate(({ panel, trigger }) =>
+              window.__kikuProbe.getFallbackCloseSelector(panel, trigger),
+              { panel: inspection.panelSelector, trigger: w.triggerSelector });
+            if (close && close !== w.triggerSelector) {
+              await page.locator(close).first().click({ timeout: 300 }).catch(() => {});
+            }
+            if (inspection.panelSelector && await onWidgetDocument()) {
+              await page.evaluate(sel => {
+                const dialog = window.__kikuProbe.queryComposed(sel);
+                if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close();
+              }, inspection.panelSelector);
+            }
+          } else if (
+            panelRole === "dialog" ||
+            panelRole === "popover" ||
+            panelRole === "menu" ||
+            (panelRole === "combobox" && !wasInitiallyOpen)
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
@@ -4784,8 +5009,18 @@ export class KikuOracleEngine {
                 windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
               });
               if (!(await onWidgetDocument())) return;
+              const missedReturn = focus.status === "not-restored" && (w.adapter !== "declarative-modal" ||
+                await page.evaluate(sel => {
+                  const el = window.__kikuProbe.queryComposed(sel);
+                  if (!(el instanceof HTMLElement)) return false;
+                  const previous = document.activeElement;
+                  el.focus({ preventScroll: true });
+                  const focusable = window.__kikuProbe.isFocusOnTrigger(sel);
+                  if (focusable && previous instanceof HTMLElement && previous !== el) previous.focus({ preventScroll: true });
+                  return focusable;
+                }, w.triggerSelector));
               if (focus.status === "timeout") partialReasons.add("focus-return-timeout");
-              else notePanelCheck("return", focus.status === "not-restored");
+              else notePanelCheck("return", missedReturn);
               if (focus.status === "restored" && (!options.targetSelector || depth === 1)) {
                 sample.maxFocusReturnMs = Math.max(sample.maxFocusReturnMs, focus.elapsedMs);
               }
@@ -4849,7 +5084,7 @@ export class KikuOracleEngine {
                   await captureEvidence(finding);
                 }
               }
-              if (focus.status === "not-restored") {
+              if (missedReturn) {
                 record(
                   {
                     code: "FOCUS_NOT_RESTORED",
@@ -4870,6 +5105,7 @@ export class KikuOracleEngine {
               }
             }
           }
+          if (speculative) return { openedDialog: true };
         }
       };
 
@@ -4925,19 +5161,53 @@ export class KikuOracleEngine {
         }
       }
       const deferredGroups = new Set<DiscoveredWidgetDto>();
+      let resetAfterCandidate = false;
+      let snapshotDocumentId: number | undefined;
+      const estimateReload = () => Math.max(restoreCostMs, documentLoadMs, 100);
+      const snapshotCandidateTargets = async () => {
+        const current = restored;
+        const selectors = speculativeWidgets.map(w => current
+          ? findRestoredWidget(w, current.widgets)?.target?.triggerSelector ?? ""
+          : w.triggerSelector);
+        await page.evaluate(selectors => {
+          window.__kikuTargetsImpaired = window.__kikuProbe.snapshotProbeTargets(selectors);
+        }, selectors);
+        snapshotDocumentId = widgetDocumentId;
+      };
+      const readStorage = () => page.evaluate(expected => {
+        if (location.origin !== expected) return null;
+        try {
+          return { origin: location.origin, local: Object.entries(localStorage), session: Object.entries(sessionStorage) };
+        } catch {
+          return null;
+        }
+      }, origin).catch(() => null);
+      let savedStorage: Awaited<ReturnType<typeof readStorage>> = null;
+      const closedTarget = (error: unknown) => page.isClosed() ||
+        (error instanceof Error && /Target page, context or browser has been closed|page has been closed/i.test(error.message));
+      const markSpeculativeDocument = () =>
+        page.evaluate(() => { window.__kikuSpeculativePhase = true; }).catch(() => {});
       const runPass = async (pass: Pass, work: Iterable<DiscoveredWidgetDto>) => {
         const replay = pass === "replay";
         for (const widget of work) {
-          if (performance.now() - probeStart >= budgetMs) {
+          const speculative = !isDeclaredWidget(widget);
+          if (speculative && (page.isClosed() || speculativeRemaining() <= 150)) break;
+          if (remaining() <= 0) {
             partialReasons.add("budget-exhausted");
             break;
           }
-          if (replay || !(await onWidgetDocument())) {
-            if (!(await restoreWidgetDocument(replay))) {
-              await visit.settle(true);
+          if (replay || resetAfterCandidate || !(await onWidgetDocument())) {
+            if (speculative && speculativeRemaining() <= estimateReload() + 150) break;
+            if (!(await restoreWidgetDocument(replay || resetAfterCandidate))) {
+              if (!speculative) await visit.settle(true);
               break;
             }
+            if (speculative) {
+              await markSpeculativeDocument();
+              savedStorage ??= await readStorage();
+            }
             earlierClick = false;
+            resetAfterCandidate = false;
           }
           const probeStarted = performance.now();
           const queueReplay = (action?: PanelAction) => {
@@ -4958,8 +5228,11 @@ export class KikuOracleEngine {
             pending.length = 0;
           };
           let action: PanelAction | undefined;
+          let candidateTrigger: string | undefined;
+          let openedDialog = false;
           try {
             const match = await resolveWidget(widget, pass);
+            if (speculative && (!match?.complete || !match.target)) continue;
             if (pass === "initial" && match && !match.complete) {
               // Waiting on each returning page would spend the budget of unrelated, ready widgets.
               deferredGroups.add(widget);
@@ -4971,7 +5244,12 @@ export class KikuOracleEngine {
               continue;
             }
             if (!match.complete) partialReasons.add("widget-unavailable");
-            await probeWidget(match.target, [], 1, {
+            if (speculative && widget !== speculativeWidgets.at(-1)) {
+              if (snapshotDocumentId !== widgetDocumentId) await snapshotCandidateTargets();
+              if (speculativeRemaining() <= 150) break;
+              candidateTrigger = match.target.triggerSelector;
+            }
+            const result = await probeWidget(match.target, [], 1, {
               id: widget.id, panelChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
@@ -4989,21 +5267,33 @@ export class KikuOracleEngine {
                 return !(replay && next === "cleanup");
               },
             });
+            openedDialog = !!result?.openedDialog;
           } catch (error) {
+            if (speculative && closedTarget(error)) break;
             if (await onWidgetDocument()) throw error;
           }
+          if (speculative && page.isClosed()) break;
           if (await onWidgetDocument()) {
+            if (candidateTrigger) {
+              resetAfterCandidate = await page.evaluate(({ sel, openedDialog, index }) => {
+                return openedDialog ? window.__kikuProbe.isStillOpen(sel, "native-unannotated", "dialog")
+                  : window.__kikuTargetsImpaired!(index);
+              }, { sel: candidateTrigger, openedDialog, index: speculativeWidgets.indexOf(widget) });
+            }
             publish();
             earlierClick = true;
-          } else if (!replay && (earlierClick || (action && pending.length))) {
+          } else if (!speculative && !replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
-          } else if (pending.length > 0) {
+          } else if (!speculative && pending.length > 0) {
             await visit.settle(true);
           }
         }
       };
-      const inspectWidgets = async (batch: DiscoveredWidgetDto[]) => {
-        await runPass("initial", batch);
+      // Reloading after a speculative click would invalidate pending tab checks.
+      const speculativeWidgets: DiscoveredWidgetDto[] = [];
+      const inspectDeclaredWidgets = async (batch: DiscoveredWidgetDto[]) => {
+        speculativeWidgets.push(...batch.filter(w => !isDeclaredWidget(w)));
+        await runPass("initial", batch.filter(isDeclaredWidget));
         await runPass("render", deferredGroups);
         deferredGroups.clear();
       };
@@ -5020,7 +5310,7 @@ export class KikuOracleEngine {
       }
 
       function startCleanObservation() {
-        if (observation || !initial.widgets.length) return;
+        if (observation || !declaredInitial.length) return;
         if (remaining() <= 0) {
           partialReasons.add("budget-exhausted");
           return;
@@ -5037,7 +5327,7 @@ export class KikuOracleEngine {
           observerPage = observer;
           if (needCleanConfirmation.length || retry.size || lateTabs.size) await reserveInputTime(observer);
           const startup = await observer.evaluate(discoverLateWidgets, {
-            original: initial.widgets, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
+            original: declaredInitial, target: options.targetSelector, maxMs: remaining(), inputMsPerWidget, separateVisit: true,
           });
           observedLate = startup.widgets;
           if (differentRoute(widgetUrl, observer.url())) await visit.settle(true);
@@ -5086,7 +5376,7 @@ export class KikuOracleEngine {
 
       if (unfinished) startCleanObservation();
       try {
-        await inspectWidgets(widgets);
+        await inspectDeclaredWidgets(widgets);
         if (observation && startupTimerDue && !retry.size && !(await onWidgetDocument())) {
           // Start the real return while the read-only visit watches its startup timer.
           await restoreWidgetDocument(false);
@@ -5113,7 +5403,7 @@ export class KikuOracleEngine {
                 }
                 if (ready.size) {
                   sample.totalWidgets += ready.size;
-                  await inspectWidgets([...ready]);
+                  await inspectDeclaredWidgets([...ready]);
                 } else {
                   if (!current.loading.gets.length && !hasPendingTimer(current.loading)) {
                     unvisited.clear(); // The actual document settled without these triggers.
@@ -5126,7 +5416,7 @@ export class KikuOracleEngine {
               if (await onWidgetDocument()) throw error;
             }
           }
-          if (unvisited.size) partialReasons.add(remaining() <= 0 ? "budget-exhausted" : "startup-incomplete");
+          if ([...unvisited].some(isDeclaredWidget)) partialReasons.add(remaining() <= 0 ? "budget-exhausted" : "startup-incomplete");
         }
         await confirmTabs();
         if (retry.size) {
@@ -5148,7 +5438,9 @@ export class KikuOracleEngine {
           if (!original || !observerPage || remaining() <= 0 ||
               !await respondsWithoutOtherInput(observerPage, widgetUrl, original, options.targetSelector)) addFinding(...args);
         }
-        if (widgets.length === 0) await visit.settle();
+        if (!widgets.some(isDeclaredWidget)) await visit.settle();
+
+        if (speculativeWidgets.length && await onWidgetDocument()) await snapshotCandidateTargets();
 
         // Phase 2c: Safe client-side form empty-submit validation oracle (runs under active write + submit-navigation blocking)
         if (
@@ -5770,13 +6062,64 @@ export class KikuOracleEngine {
             }
           }
         }
+
+        sample.finalUrl = page.url();
+        sample.httpStatus = visit.response?.status();
+        if (!speculativeWidgets.length) return;
+
+        // Phase 2e runs after every parallel viewport has finished its declared checks.
+        return async () => {
+          if (sequentialViewports) {
+            speculativeReserveMs = (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250);
+          }
+          if (page.isClosed() || speculativeRemaining() <= 150) return;
+          if (await onWidgetDocument()) {
+            resetAfterCandidate = await page.evaluate(checkTargets =>
+              Boolean(window.__kikuCrossTabDirty || (checkTargets && window.__kikuTargetsImpaired?.(-1))),
+              snapshotDocumentId === widgetDocumentId).catch(() => false);
+          }
+          const savedCookies = await context.cookies().catch(() => null);
+          savedStorage = await readStorage();
+          created.beginSpeculation();
+          try {
+            await markSpeculativeDocument();
+            await runPass("initial", speculativeWidgets);
+          } catch (error) {
+            if (!closedTarget(error) && !(error instanceof DocumentChange) && !interruptedDocument(error)) throw error;
+          } finally {
+            if (!page.isClosed()) {
+              await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, Math.min(200, speculativeRemaining())) }).catch(() => {});
+            }
+            if (savedStorage && !page.isClosed()) {
+              const leftOrigin = (() => {
+                try { return new URL(page.url()).origin !== savedStorage.origin; }
+                catch { return true; }
+              })();
+              if (leftOrigin && speculativeRemaining() > estimateReload() + 150) {
+                await created.reloadDocument(widgetUrl, Math.max(1, Math.ceil(speculativeRemaining()))).catch(() => {});
+              }
+              if (!page.isClosed()) await page.evaluate(({ origin, local, session }) => {
+                if (location.origin !== origin) return;
+                const restore = (storage: Storage, entries: [string, string][]) => {
+                  const original = new Map(entries);
+                  for (const key of Object.keys(storage)) if (!original.has(key)) storage.removeItem(key);
+                  for (const [key, value] of original) if (storage.getItem(key) !== value) storage.setItem(key, value);
+                };
+                restore(localStorage, local);
+                restore(sessionStorage, session);
+              }, savedStorage).catch(() => {});
+            }
+            await created.restoreScriptCookies(savedCookies);
+          }
+        };
       } finally {
         await observation;
       }
     };
 
     const desktopPrimaryIdx = viewports.findIndex((v) => v.width >= 640);
-    const runViewport = async (vp: Viewport, isPrimary: boolean, isDesktopPrimary: boolean, created: CreatedPage) => {
+    const runViewport = async (vp: Viewport, idx: number, created: CreatedPage) => {
+      let probeCandidates: Awaited<ReturnType<typeof inspectViewport>>;
       let clean: typeof context | undefined;
       let prepared: Promise<Page> | undefined;
       const prepare = async (url: string) => {
@@ -5815,7 +6158,7 @@ export class KikuOracleEngine {
               }
             }
             await visit.settle();
-            await inspectViewport(vp, isPrimary, isDesktopPrimary, created, visit, sample, documentLoadMs, url => prepared ??= prepare(url));
+            probeCandidates = await inspectViewport(vp, idx, created, visit, sample, documentLoadMs, url => prepared ??= prepare(url));
             break;
           } catch (cause) {
             const change = await visit.classify(cause);
@@ -5831,27 +6174,33 @@ export class KikuOracleEngine {
           }
         }
       } finally {
-        rawViolations.push(...sample.findings);
-        for (const [key, failed] of sample.checks) {
-          observedChecks.set(key, failed);
-          const detail = sample.actions.get(key);
-          if (detail) actions.set(key, detail);
-        }
-        for (const reason of sample.partialReasons) partialReasons.add(reason);
-        totalStatesExplored += sample.totalStatesExplored;
-        maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
-        totalSuppressed += sample.totalSuppressed;
-        totalSkippedComplexBg += sample.totalSkippedComplexBg;
-        totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
-        if (isPrimary) {
+        if (idx === 0) {
           observedIgnoreCount = sample.observedIgnoreCount;
           observedAllowOverflowCount = sample.observedAllowOverflowCount;
-          finalUrl = created.page.url();
-          httpStatus = visit.response?.status();
+          finalUrl = sample.finalUrl ?? created.page.url();
+          httpStatus = sample.httpStatus ?? visit.response?.status();
         }
         await prepared?.catch(() => {});
         await clean?.close();
       }
+      return async () => {
+        try {
+          await probeCandidates?.();
+        } finally {
+          rawViolations.push(...sample.findings);
+          for (const [key, failed] of sample.checks) {
+            observedChecks.set(key, failed);
+            const detail = sample.actions.get(key);
+            if (detail) actions.set(key, detail);
+          }
+          for (const reason of sample.partialReasons) partialReasons.add(reason);
+          totalStatesExplored += sample.totalStatesExplored;
+          maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
+          totalSuppressed += sample.totalSuppressed;
+          totalSkippedComplexBg += sample.totalSkippedComplexBg;
+          totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
+        }
+      };
     };
 
     try {
@@ -5863,7 +6212,8 @@ export class KikuOracleEngine {
           const vp = viewports[idx]!;
           const created = await createPage(context, vp, false);
           try {
-            await runViewport(vp, idx === 0, idx === desktopPrimaryIdx, created);
+            const finish = await runViewport(vp, idx, created);
+            await finish();
           } finally {
             await created.page.close().catch(() => {});
           }
@@ -5876,8 +6226,11 @@ export class KikuOracleEngine {
           ? [await createPage(context, viewports[0]!, false)] : [];
         const createdPages = first.concat(await Promise.all(viewports.slice(first.length).map(vp => createPage(context, vp, false))));
         probeStart = performance.now();
-        const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx === 0, idx === desktopPrimaryIdx, createdPages[idx]!)));
-        for (const result of results) if (result.status === "rejected") throw result.reason;
+        const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx, createdPages[idx]!)));
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+          await result.value();
+        }
       }
 
       // Resolve generated JS stack coordinates (e.g. React 19 _debugStack) through same-origin source maps.
@@ -6527,6 +6880,11 @@ declare global {
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
+    __kikuCrossTabDirty?: boolean;
+    __kikuSpeculativePhase?: boolean;
+    __kikuNoteScriptCookie?: (name: string, value: string | null) => Promise<void>;
+    __kikuScriptCookieLog?: [string, string | null][];
+    __kikuTargetsImpaired?: (index: number) => boolean;
     __kikuClickDelivery?: { target: HTMLElement; pointer: boolean; click: boolean; listener: (event: Event) => void };
     __kikuLastMutationTs?: number;
     __kikuProbe: {
@@ -6553,6 +6911,7 @@ declare global {
       };
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
+      rememberDialogs: (trigger: Element) => void;
       discoverWidgets: (rootSelector?: string, targetSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
@@ -6576,6 +6935,9 @@ declare global {
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
+        actualModal?: boolean;
+        nonModalNativeDialog?: boolean;
+        inFlowDisclosure?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
         focusInsidePanel: boolean;
@@ -6670,6 +7032,7 @@ declare global {
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => RawFinding | null;
       clearHoverProbeAttrs: () => void;
+      snapshotProbeTargets: (selectors: string[]) => (index: number) => boolean;
       discoverTestableForms: (
         isMobile: boolean,
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
