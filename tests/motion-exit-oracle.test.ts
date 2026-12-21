@@ -1308,6 +1308,25 @@ for (const browser of ["chromium", "webkit"] as const) {
       }
     }), 45_000);
 
+    test("retains a visible exit that finishes before the delayed Escape observation frame", async () => {
+      const fixture = dialog(`
+        const anim = panel.animate([{ opacity: 1 }, { opacity: .2 }], 180);
+        // The first paint can be the only one before the observation timer gets its turn.
+        requestAnimationFrame(() => anim.finish());
+        const probe = window.__kikuProbe;
+        const settle = probe.settleEscapeMotion;
+        probe.settleEscapeMotion = async ms => {
+          await anim.finished;
+          setTimeout(() => close(), 0);
+          return settle(ms);
+        };
+      `);
+      const report = await timedEscape(engine, "timely", fixture, doc => verifyFixture(doc));
+      const findings = motionFindings(report);
+      expect(findings.map(v => v.code)).toEqual(["REDUCED_MOTION_IGNORED"]);
+      expect(findings[0]?.measured.durationMs).toBe(180);
+    }, 20_000);
+
     test("a timed-out shadow screenshot cannot turn a timely Escape close into an error", () => withIsolatedEngine(async isolated => {
       const browser = await isolated.ensureBrowser() as Browser;
       let interrupted = false;
