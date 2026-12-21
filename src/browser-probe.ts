@@ -4045,7 +4045,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         function isSpecimenParent(parent) {
           if (!parent || parent === document.body || parent.matches('main, [role="main"], article')) return false;
           const seq = seqByParent.get(parent);
-          return Boolean(seq && seq.length >= 5 && seq.every((lvl, idx) => lvl === idx + 1));
+          return Boolean(
+            seq &&
+            seq.length === 6 &&
+            seq.every((lvl, idx) => lvl === idx + 1) &&
+            Array.from(parent.children).every(c => /^H[1-6]$/.test(c.tagName))
+          );
         }
         for (const { h, level } of visibleHeadings) {
           if (isSpecimenParent(h.parentElement)) continue;
@@ -13162,18 +13167,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       : Math.min(350, availableMs);
   }
 
-  async function waitEscapePendingMotion(availableMs) {
-    const startAt = performance.now();
-    const panelState = escapePanel;
-    const animations = panelState?.pendingBorderlineAnimations ? [...panelState.pendingBorderlineAnimations] : [];
-    if (!panelState?.grace || !animations.length) return;
+  async function waitEscapeCapOrClosed(panelState, budgetMs, animations = []) {
+    if (!panelState?.grace || budgetMs <= 0) return;
     const { triggerSelector, adapter, kind } = panelState.grace;
     if (!isStillOpen(triggerSelector, adapter, kind)) return;
-    // When a key was delivered, let the in-page deadline expire before a screenshot can stall it.
-    const capRemaining = escapeCapRemainingMs(panelState, startAt, availableMs);
-    if (panelState.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
-    const budgetMs = Math.min(availableMs, capRemaining);
-    if (budgetMs <= 0) return;
     const { panel, scope } = panelState;
     const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await new Promise((resolve) => {
@@ -13203,11 +13200,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const stopPopover = observeEscapePopover(panel, onState, () => {});
       if (!isStillOpen(triggerSelector, adapter, kind)) { done(); return; }
       deadline = setTimeout(done, budgetMs);
-      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
-        panelState?.noteCapState?.();
-        return painted();
-      }).then(done);
+      if (animations.length) {
+        Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+          panelState?.noteCapState?.();
+          return painted();
+        }).then(done);
+      }
     });
+  }
+
+  async function waitEscapePendingMotion(availableMs) {
+    const startAt = performance.now();
+    const panelState = escapePanel;
+    const animations = panelState?.pendingBorderlineAnimations ? [...panelState.pendingBorderlineAnimations] : [];
+    if (!panelState?.grace || !animations.length) return;
+    const { triggerSelector, adapter, kind } = panelState.grace;
+    if (!isStillOpen(triggerSelector, adapter, kind)) return;
+    const capRemaining = escapeCapRemainingMs(panelState, startAt, availableMs);
+    if (panelState.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
+    const budgetMs = Math.min(availableMs, capRemaining);
+    if (budgetMs <= 0) return;
+    await waitEscapeCapOrClosed(panelState, budgetMs, animations);
   }
 
   async function settleEscapeMotion(availableMs) {
@@ -13224,9 +13237,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (panelState?.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
     try {
-      if (!verifiedMotion && panelState?.grace && !panelState.capSnapshot?.stillOpen &&
-          [...borderlineGroups.values()].some(items => items.some(item => item.escapeMotion))) {
-        return { finding: null, capReason: "escape-observation-timeout" };
+      const unresolvedEscape = !verifiedMotion && Boolean(panelState?.grace) &&
+        [...borderlineGroups.values()].some(items => items.some(item => item.escapeMotion));
+      if (unresolvedEscape) {
+        if (!panelState.capSnapshot && budgetMs > 0) {
+          await waitEscapeCapOrClosed(panelState, budgetMs);
+        }
+        const cap = panelState.capDue == null || performance.now() > panelState.capDue
+          ? panelState.finalizeCapSnapshot?.()
+          : panelState.capSnapshot;
+        const stillOpen = cap && !("reason" in cap)
+          ? cap.stillOpen
+          : (panelState.capDue == null && availableMs >= 350 &&
+             isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind));
+        if (!stillOpen) {
+          return { finding: null, capReason: "escape-observation-timeout" };
+        }
       }
       const waitForCloseHandlers = async (remainingBudget, animations = []) => {
         let waitDone = false;
@@ -13270,7 +13296,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         ({ found: animations, maxMotion: longest } = collect());
       }
       if (!animations.length || !longest) {
-        if (!verifiedMotion) return null;
+        if (!verifiedMotion) return unresolvedEscape ? settled(null) : null;
         const remainingBudget = Math.min(availableMs, escapeCapRemainingMs(panelState, performance.now(), availableMs));
         if (remainingBudget > 0 && panelState?.grace &&
             isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {

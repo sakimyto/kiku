@@ -15,10 +15,11 @@ const tests: Record<string, { runs: number; failures: number; retries: number }>
 let failedRuns = 0;
 let incompleteRuns = 0;
 
+const { CLAUDECODE: _cc, ...baseEnv } = process.env;
 async function loop(worker: number) {
   for (let i = worker; i < runs; i += parallel) {
     const child = Bun.spawn(cmd, {
-      env: { ...process.env, NO_COLOR: "1", KIKU_ESCAPE_CENSUS: "1" },
+      env: { ...baseEnv, NO_COLOR: "1", KIKU_ESCAPE_CENSUS: "1" },
       stdout: "ignore", stderr: "pipe",
     });
     const output = await new Response(child.stderr).text();

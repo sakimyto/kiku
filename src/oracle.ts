@@ -1198,8 +1198,8 @@ export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
   private closeGeneration = 0;
-  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>();
-  private shadowProbeLaunches = new Map<number, Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }>>();
+  private shadowProbeContexts = new Map<number, { context: BrowserContext; page: Page; blank: Buffer; blankDark: Buffer | null; queue: Promise<void> }>();
+  private shadowProbeLaunches = new Map<number, Promise<{ context: BrowserContext; page: Page; blank: Buffer; blankDark: Buffer | null; queue: Promise<void> }>>();
   private shadowProbeCache = new Map<string, boolean>();
   private lastViolationsById = new Map<string, OracleViolation>();
   private lastViolationContextById = new Map<string, CachedViolationContext>();
@@ -1306,7 +1306,7 @@ export class KikuOracleEngine {
   private async getShadowProbe(
     browser: Browser,
     dpr: number,
-  ): Promise<{ context: BrowserContext; page: Page; blank: Buffer; queue: Promise<void> }> {
+  ): Promise<{ context: BrowserContext; page: Page; blank: Buffer; blankDark: Buffer | null; queue: Promise<void> }> {
     const key = Math.round(dpr * 100) / 100 || 1;
     const existing = this.shadowProbeContexts.get(key);
     if (existing && !existing.page.isClosed() && !existing.context.isClosed?.() &&
@@ -1325,15 +1325,28 @@ export class KikuOracleEngine {
       });
       try {
         const page = await context.newPage();
+        const omitBackground = browser.browserType().name() !== "firefox";
         await page.setContent(
-          '<!doctype html><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style>' +
+          `<!doctype html><style>html,body{margin:0;padding:0;background:${omitBackground ? "transparent" : "#fff"};overflow:hidden}</style>` +
           '<div id="root" style="position:fixed;left:0;top:0;width:160px;height:160px;overflow:hidden"></div>',
         );
-        const blank = await page.screenshot({ omitBackground: true });
+        const blank = await page.screenshot(omitBackground ? { omitBackground: true } : undefined);
+        let blankDark: Buffer | null = null;
+        if (!omitBackground) {
+          await page.evaluate(() => {
+            document.documentElement.style.background = "#000";
+            document.body.style.background = "#000";
+          });
+          blankDark = await page.screenshot();
+          await page.evaluate(() => {
+            document.documentElement.style.background = "#fff";
+            document.body.style.background = "#fff";
+          });
+        }
         if (this.closeGeneration !== gen) {
           throw new Error("Oracle engine closed while creating shadow probe");
         }
-        const entry = { context, page, blank, queue: Promise.resolve() };
+        const entry = { context, page, blank, blankDark, queue: Promise.resolve() };
         // Crashed renderers may still report isClosed() === false.
         page.once("crash", () => {
           if (this.shadowProbeContexts.get(key) === entry) this.shadowProbeContexts.delete(key);
@@ -1405,7 +1418,11 @@ export class KikuOracleEngine {
           if (typeof cachedAfterLock === "boolean") return cachedAfterLock;
           if (this.closeGeneration !== gen || probe.page.isClosed()) return null;
           if (timeLeft() <= 10) return null;
-          await probe.page.evaluate((s) => {
+          await probe.page.evaluate(({ s, opaqueBg }) => {
+          if (opaqueBg) {
+            document.documentElement.style.background = "#fff";
+            document.body.style.background = "#fff";
+          }
           const formatLinear = (ma: number, mb: number, mc: number, md: number): string => {
             const sx = Math.hypot(ma, mb);
             const det = ma * md - mb * mc;
@@ -1646,10 +1663,20 @@ export class KikuOracleEngine {
           placeBox(el, elRel.tx, elRel.ty, elRel.mat, parentBL, parentBT, s.own);
           host.appendChild(el);
           void root.offsetWidth;
-        }, spec);
+        }, { s: spec, opaqueBg: probe.blankDark !== null });
           const shotTimeout = Math.max(10, timeLeft());
-          const shot = await probe.page.screenshot({ omitBackground: true, timeout: shotTimeout });
-          return Buffer.compare(probe.blank, shot) !== 0;
+          const shot = await probe.page.screenshot(
+            probe.blankDark === null ? { omitBackground: true, timeout: shotTimeout } : { timeout: shotTimeout },
+          );
+          if (Buffer.compare(probe.blank, shot) !== 0) return true;
+          if (probe.blankDark === null) return false;
+          if (timeLeft() <= 10) return null;
+          await probe.page.evaluate(() => {
+            document.documentElement.style.background = "#000";
+            document.body.style.background = "#000";
+          });
+          const darkShot = await probe.page.screenshot({ timeout: Math.max(10, timeLeft()) });
+          return Buffer.compare(probe.blankDark, darkShot) !== 0;
         } finally {
           release();
         }
