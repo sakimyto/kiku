@@ -24,6 +24,7 @@ export interface Overlay {
   hash?: string;
   /** The checked URL. `/start` answers with a redirect that sets a cookie, `/script` with one made by a script. */
   path?: "/start" | "/script";
+  viewports?: string[];
 }
 
 export const overlay = ({ escape, setup = "", enter = "panel.firstElementChild.focus()", modal = false, css = "", on = "panel", wrap = ["", ""], before = "", content = `<button${modal ? "" : ' role="menuitem"'}>One</button>` }: Overlay) =>
@@ -51,7 +52,7 @@ export function overlayChecks(browser: (typeof browsers)[number]) {
   const engine = new KikuOracleEngine({ browser });
   afterAll(() => engine.close());
 
-  const codes = async (html: string, partialReasons: string[] = [], hash = "", path = "/") => {
+  const codes = async (html: string, partialReasons: string[] = [], hash = "", path = "/", viewports = ["800x600"]) => {
     const pages: Record<string, string> = {
       "/": html,
       "/script": `<!doctype html><html lang="en"><title>Start</title><script>document.cookie = "active=1"; location.replace("/")</script></html>`,
@@ -63,7 +64,7 @@ export function overlayChecks(browser: (typeof browsers)[number]) {
     } });
     try {
       const report = await engine.verify({
-        url: `${server.url.origin}${path}${hash}`, targetSelector: "#trigger", viewports: ["800x600"], timeoutBudgetMs: 8000,
+        url: `${server.url.origin}${path}${hash}`, targetSelector: "#trigger", viewports, timeoutBudgetMs: 8000,
         allowRedirects: path !== "/",
       });
       expect(report.partialReasons ?? []).toEqual(partialReasons);
@@ -73,6 +74,6 @@ export function overlayChecks(browser: (typeof browsers)[number]) {
     }
   };
   const check = (name: string, page: Overlay, expected: ViolationCode[], partialReasons: string[] = []) =>
-    test(name, async () => { expect(await codes(overlay(page), partialReasons, page.hash, page.path)).toEqual(expected); }, 20_000);
+    test(name, async () => { expect(await codes(overlay(page), partialReasons, page.hash, page.path, page.viewports)).toEqual(expected); }, 20_000);
   return { engine, codes, check };
 }

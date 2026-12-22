@@ -986,13 +986,6 @@ type BorderlineShadowClip =
       own: BorderlineOwnTransform;
     };
 
-/** The storage of an origin. */
-interface StoredEntries {
-  origin: string;
-  local: [string, string][];
-  session: [string, string][];
-}
-
 interface BorderlineTextProbe {
   text: string;
   lang: string;
@@ -2240,17 +2233,19 @@ export class KikuOracleEngine {
     type DialogQuestion = "entry" | "trap" | "escape";
     type Doubt = {
       question: DialogQuestion; violation: OracleViolation; checkKey: string;
-      widget: DiscoveredWidgetDto; url: string; viewportIdx: number; leftBehind: Promise<LeftBehind | null>;
+      widget: DiscoveredWidgetDto; url: string; viewportIdx: number;
     };
-    /** What the visits so far have stored. A page may treat a returning visitor differently. */
-    type LeftBehind = StoredEntries & { cookies: Awaited<ReturnType<typeof context.cookies>> };
     type SecondLook = { widget: DiscoveredWidgetDto; url: string; asks: ReadonlySet<DialogQuestion>; passed: Set<DialogQuestion> };
-    const readLeftBehind = async (page: Page): Promise<LeftBehind> => {
-      const [stored, cookies] = await Promise.all([page.evaluate(() => {
-        const entries = (name: "localStorage" | "sessionStorage") => { try { return Object.entries(window[name]); } catch { return []; } };
-        return { origin: location.origin, local: entries("localStorage"), session: entries("sessionStorage") };
-      }), context.cookies()]);
-      return { ...stored, cookies };
+    // Every visit is a first visit as long as none leaves anything in the browser. Otherwise a second look may differ
+    // from the visit of the finding, so it cannot disprove it.
+    let leftBehind = false;
+    const noteLeftBehind = async (page: Page) => {
+      const stored = Promise.all([page.context().cookies(), ...page.frames().map(frame => frame.evaluate(async () => [
+        ...Object.keys(localStorage), ...Object.keys(sessionStorage), ...await indexedDB.databases(), ...window.caches ? await caches.keys() : [],
+      ]))]).then(found => found.flat().length > 0, () => true);
+      // A frame that never loads never answers.
+      const unanswered = new Promise<boolean>(resolve => setTimeout(resolve, 250, true).unref());
+      leftBehind ||= await Promise.race([stored, unanswered]);
     };
     const doubts: Doubt[] = [];
     const newSample = () => ({
@@ -2264,7 +2259,7 @@ export class KikuOracleEngine {
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
 
-    const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean, stored?: StoredEntries) => {
+    const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
       creatingOwnedPage++;
       let page: Page;
       try {
@@ -2524,16 +2519,10 @@ export class KikuOracleEngine {
       // A worker event is delivered after script execution can start. Install
       // the guard before the entry point, even for a synchronous blob worker.
       const initArgs = {
-        blockWs: probeBlockingActive, guard, guardPath, stored,
+        blockWs: probeBlockingActive, guard, guardPath,
         startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
       };
-      const initPage = ({ blockWs, guard, guardPath, stored, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
-        if (window === window.top && stored?.origin === location.origin) {
-          for (const [storage, entries] of [[localStorage, stored.local], [sessionStorage, stored.session]] as const) {
-            storage.clear();
-            for (const [key, value] of entries) storage.setItem(key, value);
-          }
-        }
+      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -2560,9 +2549,9 @@ export class KikuOracleEngine {
         // schedule descendants during its callback and microtask checkpoint.
         const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
         let keyProbeScheduled = 0;
-        const keyProbeTimers = new Map<number, number>();
+        const keyProbeTimers = new Set<number>();
         const keyProbeInFlight = new Set<symbol>();
-        window.__kikuKeyProbeControl = (action, dueBy = Infinity) => {
+        window.__kikuKeyProbeControl = (action) => {
           if (action === "start" || action === "stop") keyTimerOrigin = undefined;
           if (action === "start") {
             keyProbeActive = true;
@@ -2578,7 +2567,7 @@ export class KikuOracleEngine {
           }
           return {
             scheduled: keyProbeScheduled,
-            pending: Array.from(keyProbeTimers.values()).filter((due) => due <= dueBy).length + keyProbeInFlight.size,
+            pending: keyProbeTimers.size + keyProbeInFlight.size,
           };
         };
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
@@ -2626,7 +2615,7 @@ export class KikuOracleEngine {
             if (trackStartup && timer) timers.set(id, timer);
             if (trackKeyProbe) {
               keyProbeScheduled++;
-              keyProbeTimers.set(id, performance.now() + numericDelay);
+              keyProbeTimers.add(id);
             }
             return id;
           },
@@ -4269,8 +4258,6 @@ export class KikuOracleEngine {
           }
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
-        const tracksOpening = secondLook !== undefined &&
-          await page.evaluate(() => Boolean(window.__kikuKeyProbeControl?.("start"))).catch(() => false);
         try {
           await click();
         } catch (error) {
@@ -4303,10 +4290,7 @@ export class KikuOracleEngine {
             return;
           }
         }
-        await page.evaluate((opening) => new Promise((r) => requestAnimationFrame(() => {
-          if (opening) window.__kikuKeyProbeControl?.("seal");
-          r(null);
-        })), tracksOpening);
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
         sample.totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
 
@@ -4708,9 +4692,7 @@ export class KikuOracleEngine {
             return key;
           };
           const doubt = (question: DialogQuestion, finding: RawFinding, checkKey: string) => {
-            if (depth !== 1) return;
-            const leftBehind = readLeftBehind(page).catch(() => null);
-            doubtful.set(finding, { question, checkKey, widget: observation.widget, url: widgetUrl, viewportIdx, leftBehind });
+            if (depth === 1) doubtful.set(finding, { question, checkKey, widget: observation.widget, url: widgetUrl, viewportIdx });
           };
           // A verified in-flow panel retires its previous popover obligations.
           if (inspection.inFlowDisclosure && w.kind === "popover") {
@@ -4813,12 +4795,16 @@ export class KikuOracleEngine {
 
           let tabbed = false;
           if (panelRole === "dialog" && inspection.panelSelector) {
-            if (secondLook && !inspection.focusInsidePanel) {
-              inspection.focusInsidePanel = await page.evaluate(
-                ({ panel, availableMs, tracksTimers }) => window.__kikuProbe.waitForFocusInside(panel, 500, availableMs, tracksTimers),
-                { panel: inspection.panelSelector, availableMs: Math.max(0, Math.floor(remaining() - 50)), tracksTimers: tracksOpening }
-              );
+            if (secondLook && (secondLook.asks.has("entry") || !inspection.focusInsidePanel)) {
+              // The dialog has half a second to take the focus. What counts is where the focus is then.
+              const entryWindowMs = 500;
+              if (remaining() <= entryWindowMs) return;
+              await page.waitForTimeout(entryWindowMs);
               if (!(await onWidgetDocument())) return;
+              inspection.focusInsidePanel = await page.evaluate(
+                (ps) => window.__kikuProbe.isFocusInside(ps),
+                inspection.panelSelector
+              );
             } else if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
@@ -6267,19 +6253,19 @@ export class KikuOracleEngine {
 
     const desktopPrimaryIdx = viewports.findIndex((v) => v.width >= 640);
     /**
-     * Ask about a dialog on a page that Kiku has not touched, for a new visitor or one with what the visits so far have
-     * left. Take the same way as the visit of the finding. If it leads to another address, there is no answer.
+     * Ask about a dialog on a page that Kiku has not touched. Take the same way as the visit of the finding. A visit
+     * that fails, ends at another address or leaves something behind gives no answer.
      */
-    const lookAgain = async (viewportIdx: number, look: SecondLook, returning: LeftBehind | undefined) => {
+    const lookAgain = async ({ widget, url, viewportIdx }: Doubt, asks: ReadonlySet<DialogQuestion>): Promise<ReadonlySet<DialogQuestion>> => {
       const vp = viewports[viewportIdx]!;
+      const look: SecondLook = { widget, url, asks, passed: new Set() };
       let clean: typeof context | undefined;
       try {
         clean = await browser.newContext(contextOptions);
         await installLoopbackContextGuards(clean);
-        if (returning?.cookies.length) await clean.addCookies(returning.cookies);
-        const created = await createPage(clean, vp, true, returning);
+        const created = await createPage(clean, vp, true);
         const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now(), redirectStubMarker);
-        if (!isDeclaredWidget(look.widget)) created.beginSpeculation();
+        if (!isDeclaredWidget(widget)) created.beginSpeculation();
         const opening = performance.now();
         await visit.open();
         if (activeBrowser === "webkit" && process.platform === "darwin") await created.page.bringToFront().catch(() => {});
@@ -6294,37 +6280,33 @@ export class KikuOracleEngine {
             if (look.passed.size || (await visit.classify(cause)).reason !== "restart") throw cause;
           }
         }
+        await noteLeftBehind(created.page);
+        return look.passed;
       } catch {
-        // No answer. What has not passed stays reported.
+        return new Set();
       } finally {
         await clean?.close().catch(() => {});
       }
     };
     const withdrawDisproved = async () => {
       const open = new Set(doubts.filter(doubt => rawViolations.includes(doubt.violation)));
-      for (const first of doubts) {
-        if (!open.has(first)) continue;
+      const disproved = new Set<Doubt>();
+      for (const first of open) {
+        if (leftBehind || probeStart + budgetMs - performance.now() <= 0) return;
         const same = [...open].filter(d => d.widget === first.widget && d.viewportIdx === first.viewportIdx);
         for (const doubt of same) open.delete(doubt);
-        const left = await same.at(-1)!.leftBehind;
-        if (!left) continue;
-        let passed: ReadonlySet<DialogQuestion> = new Set(same.map(d => d.question));
-        for (const returning of left.cookies.length + left.local.length + left.session.length ? [undefined, left] : [undefined]) {
-          if (!passed.size) break;
-          if (probeStart + budgetMs - performance.now() <= 0) return;
-          const look: SecondLook = { widget: first.widget, url: first.url, asks: passed, passed: new Set() };
-          await lookAgain(first.viewportIdx, look, returning);
-          // A Tab walk that left the dialog leaves the Escape question for a visit without Tab.
-          if (look.asks.has("trap") && look.asks.has("escape") && !look.passed.has("escape")) {
-            await lookAgain(first.viewportIdx, { ...look, asks: new Set(["escape"]) }, returning);
-          }
-          passed = look.passed;
+        const asks = new Set(same.map(d => d.question));
+        const passed = new Set(await lookAgain(first, asks));
+        // A Tab walk that left the dialog leaves the Escape question for a visit without Tab.
+        if (asks.has("trap") && asks.has("escape") && !passed.has("escape")) {
+          for (const question of await lookAgain(first, new Set(["escape"]))) passed.add(question);
         }
-        for (const doubt of same) {
-          if (!passed.has(doubt.question)) continue;
-          rawViolations.splice(rawViolations.indexOf(doubt.violation), 1);
-          observedChecks.set(doubt.checkKey, false);
-        }
+        for (const doubt of same) if (passed.has(doubt.question)) disproved.add(doubt);
+      }
+      if (leftBehind) return;
+      for (const doubt of disproved) {
+        rawViolations.splice(rawViolations.indexOf(doubt.violation), 1);
+        observedChecks.set(doubt.checkKey, false);
       }
     };
     const runViewport = async (vp: Viewport, idx: number, created: CreatedPage) => {
@@ -6389,6 +6371,7 @@ export class KikuOracleEngine {
           finalUrl = sample.finalUrl ?? created.page.url();
           httpStatus = sample.httpStatus ?? visit.response?.status();
         }
+        await noteLeftBehind(created.page);
         await prepared?.catch(() => {});
         await clean?.close();
       }
@@ -7092,8 +7075,7 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
-    /** `dueBy` leaves out timers that fire after that time. */
-    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop", dueBy?: number) => { scheduled: number; pending: number };
+    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
     __kikuSpeculativePhase?: boolean;
     __kikuNoteScriptCookie?: (name: string, value: string | null) => Promise<void>;
@@ -7189,7 +7171,6 @@ declare global {
       getReadableSelector: (selector: string) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
-      waitForFocusInside: (panelSelector: string, windowMs: number, availableMs: number, tracksTimers: boolean) => Promise<boolean>;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };

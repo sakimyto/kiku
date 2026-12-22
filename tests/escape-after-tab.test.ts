@@ -40,8 +40,12 @@ for (const browser of browsers) {
       check(`a dialog ignores Escape for a returning visitor, known by ${where}`,
         { modal: true, setup: `const returning = ${returning};`, enter: `${visit}; panel.firstElementChild.focus();`, escape: "if (!returning) shut();" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
     }
-    check("a page that only counts its visitors lets Tab out and closes on Escape",
-      { modal: true, escape: "shut()", setup: "document.cookie = 'id=' + Math.random(); localStorage.id ??= Math.random(); sessionStorage.at = Date.now();" }, ["FOCUS_TRAP_ESCAPE"]);
+    for (const leave of ["document.cookie = 'id=1'", "localStorage.id = 1", "sessionStorage.id = 1", "indexedDB.open('id')", "caches.open('id')"]) {
+      check(`a page that leaves something in the browser gives no second answer: ${leave}`,
+        { modal: true, escape: "shut()", setup: leave }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
+    }
+    check("a page that only reads what a visit may have left lets Tab out and closes on Escape",
+      { modal: true, escape: "shut()", setup: "document.cookie.includes('id'); localStorage.getItem('theme'); sessionStorage.id;" }, ["FOCUS_TRAP_ESCAPE"]);
     const tip = '<button>OK</button><p id="tip">First visit</p>';
     check("Escape first closes a tip, and opening the dialog changes the hash",
       { modal: true, on: "document", hash: "#home", content: tip, setup: "const tip = document.getElementById('tip');",
@@ -55,8 +59,6 @@ for (const browser of browsers) {
     for (const path of ["/start", "/script"] as const) {
       check(`a redirect by ${path} sets the cookie that makes the dialog ignore Escape`,
         { modal: true, path, escape: "if (!document.cookie.includes('active=1')) shut();" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
-      check(`a dialog behind a redirect by ${path} lets Tab out and closes on Escape`,
-        { modal: true, path, escape: "shut()" }, ["FOCUS_TRAP_ESCAPE"]);
     }
     check("a page that has a new address on each visit gives no second answer",
       { modal: true, escape: "shut()", setup: "history.replaceState(null, '', '/?visit=' + performance.timeOrigin);" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
@@ -64,11 +66,9 @@ for (const browser of browsers) {
       { modal: true, escape: "shut()", setup: "panel.firstChild.onblur = () => panel.firstChild.replaceWith(panel.firstChild.cloneNode(true));" }, ["FOCUS_TRAP_ESCAPE"]);
   });
 
-  test(`${browser}: only a doubtful finding gets more visits, by a new and a returning visitor, who press each key anew`, async () => {
-    const report = `const first = !document.cookie && !localStorage.length && !sessionStorage.length;
-      document.cookie = "seen=1"; localStorage.seen = sessionStorage.seen = 1;
-      trigger.addEventListener("click", () => console.debug("op:click:" + first), true);
-      addEventListener("keydown", e => console.debug("op:" + e.key + ":" + first), true);`;
+  test(`${browser}: only a doubtful finding gets another visit, which presses each key anew`, async () => {
+    const report = `trigger.addEventListener("click", () => console.debug("op:click"), true);
+      addEventListener("keydown", e => console.debug("op:" + e.key), true);`;
     const operations = async (page: Overlay, expected: ViolationCode[]) => {
       const visits: string[][] = [];
       const observe = (context: BrowserContext) => {
@@ -87,12 +87,11 @@ for (const browser of browsers) {
       return visits;
     };
     const dialog = { modal: true, escape: "shut()", setup: report };
-    const [leaky, newcomer, returning, ...more] = await operations(dialog, ["FOCUS_TRAP_ESCAPE"]);
-    expect(leaky!.filter(o => o.startsWith("Escape"))).toEqual(["Escape:true"]);
-    expect(leaky).toContain("Tab:true");
+    const [leaky, second, ...more] = await operations(dialog, ["FOCUS_TRAP_ESCAPE"]);
+    expect(leaky!.filter(o => o === "Escape")).toEqual(["Escape"]);
+    expect(leaky).toContain("Tab");
     // WebKit opens the dialog with Enter.
-    expect(newcomer!.filter(o => o !== "Enter:true")).toEqual(["click:true", "Escape:true"]);
-    expect(returning!.filter(o => o !== "Enter:false")).toEqual(["click:false", "Escape:false"]);
+    expect(second!.filter(o => o !== "Enter")).toEqual(["click", "Escape"]);
     expect(more).toEqual([]);
     expect(await operations({ ...dialog, setup: report + "panel.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });" }, []))
       .toHaveLength(1);

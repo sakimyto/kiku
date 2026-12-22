@@ -12,6 +12,9 @@ for (const browser of browsers) {
       { ...field, before: '<input id="field" type="search" readonly aria-label="City">', escape: "panel.hidden = true;" }, ["FOCUS_NOT_RESTORED"]);
     check("Escape moves the focus out of the field",
       { ...field, escape: "panel.hidden = true; after.focus();" }, ["FOCUS_NOT_RESTORED"]);
+    check("an arrow key takes the focus from the field into the menu, and the page puts it back before the panel sees Escape",
+      { before: '<input id="field" aria-label="Search">', content: '<button role="menuitem">One</button><button role="menuitem">Two</button>', enter: "field.focus()", on: "document", escape: "panel.hidden = true;",
+        setup: "field.onkeydown = e => { if (e.key === 'ArrowDown') panel.firstChild.focus(); }; window.addEventListener('keydown', e => { if (e.key === 'Escape') field.focus(); }, true);" }, ["FOCUS_NOT_RESTORED"]);
     check("an arrow key takes the focus from the menu to an unrelated field, and Escape leaves it there",
       { on: "document", before: '<input id="field" type="search" aria-label="City">', content: '<button role="menuitem">One</button><button role="menuitem">Two</button>',
         setup: "panel.addEventListener('keydown', e => { if (e.key === 'ArrowDown') document.getElementById('field').focus(); });", escape: "panel.hidden = true;" }, ["FOCUS_NOT_RESTORED"]);

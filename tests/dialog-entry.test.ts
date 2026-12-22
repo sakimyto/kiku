@@ -35,6 +35,15 @@ for (const browser of browsers) {
     const around = "const around = panel.parentNode; around.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });";
     check("focus is on an element that holds only the dialog",
       { modal: true, wrap: ['<div tabindex="-1">', "</div>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around }, []);
+    check("only every second visit moves the focus, and it uses up what the first one left",
+      { modal: true, viewports: ["800x600", "680x600"], on: "document", escape: "shut()", enter: "if (!returning) panel.firstChild.focus()",
+        setup: "const returning = localStorage.getItem('next'); if (returning) localStorage.removeItem('next'); else localStorage.setItem('next', '1');" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    check("the focus comes in and is taken out again by a timer that a later frame started",
+      { modal: true, on: "document", escape: "shut()", setup: "panel.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });",
+        enter: "setTimeout(() => panel.firstChild.focus(), 150); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => after.focus(), 290)));" }, ["FOCUS_NOT_MOVED_IN"]);
+    check("the element around the dialog is a link",
+      { modal: true, wrap: ['<a href="/other" tabindex="-1" aria-label="Other">', "</a>"], content: "Confirm your order", on: "document", escape: "shut()", enter: "panel.parentNode.focus()",
+        setup: "panel.parentNode.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
     check("a backdrop that takes clicks stands beside the dialog",
       { modal: true, wrap: ['<div tabindex="-1"><div hidden style="position:fixed;inset:0;background:#0003"></div>', "</div>"], on: "document",
         escape: "panel.previousElementSibling.hidden = true; shut();", enter: "panel.previousElementSibling.hidden = false; panel.parentNode.focus();", setup: around }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);

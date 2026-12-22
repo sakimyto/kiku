@@ -12555,7 +12555,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const active = resolveDeepActiveElement() || document.activeElement;
     const focusInsidePanel = Boolean(active && composedContains(panel, active));
-    fieldAtOpening = { panel, field: focusedTextField(panel) };
+    noteFieldAtOpening(panel);
     // The trigger can precede its panel in the DOM. Only promote its own visible,
     // explicitly modal target, never a dialog found elsewhere on the page.
     const actualModal = panel.matches("dialog:modal") || panel.getAttribute("aria-modal") === "true";
@@ -12706,11 +12706,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return triggerSelector || null;
   }
 
-  // Some libraries focus the element around a dialog. That is as good as the dialog when only scripts can focus the
-  // element and nothing else in it is rendered. An empty box counts as something: a script may have made it a control.
+  // Some libraries focus the element around a dialog. That is as good as the dialog when the way to the dialog leads
+  // only through plain containers, which do nothing on a key, and nothing else in them is rendered. An empty box counts
+  // as something: a script may have made it a control.
   function holdsOnlyDialog(el, panel) {
-    if (el === document.body || el === document.documentElement || el.tabIndex !== -1 || el.isContentEditable) return false;
-    const holdsNothingElse = (node) => !hasUnmeasurableBox(node) && flatChildNodes(node).every((child) => {
+    const isPlain = (node) => /^(?:div|section|article|aside|main)$/.test(node.localName) && node.tabIndex === -1 && !node.isContentEditable &&
+      /^(?:none|presentation|)$/.test(node.getAttribute("role") ?? "");
+    const holdsNothingElse = (node) => isPlain(node) && !hasUnmeasurableBox(node) && flatChildNodes(node).every((child) => {
       if (child.nodeType === 3) return !child.nodeValue.trim();
       if (child.nodeType !== 1 || child === panel || getComputedStyle(child).display === "none") return true;
       return composedContains(child, panel) && holdsNothingElse(child);
@@ -12733,32 +12735,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isFocusInside(panelSelector) {
     return focusTrapState(panelSelector) === "inside";
-  }
-
-  // Focus often moves in when an opening transition or a timer ends, and may move out again. Where it is counts once
-  // nothing is under way for two frames, or at the end of the window. Timers and animations that end later are left
-  // out. Without tracked timers the whole window is watched.
-  async function waitForFocusInside(panelSelector, windowMs, availableMs, tracksTimers) {
-    const start = performance.now();
-    const endsInTime = (animation) => {
-      const end = animation.effect?.getComputedTiming().endTime;
-      const left = (end - animation.currentTime) / Math.abs(animation.playbackRate);
-      return animation.playState === "running" && performance.now() + left <= start + windowMs;
-    };
-    for (let quietFrames = 0; ;) {
-      const elapsed = performance.now() - start;
-      const panel = queryComposedSelector(panelSelector);
-      if (!panel?.getClientRects().length) return false;
-      if (quietFrames >= 2 || elapsed >= windowMs) return isFocusInside(panelSelector);
-      if (elapsed >= availableMs) return false;
-      const quiet = tracksTimers && window.__kikuKeyProbeControl?.("read", start + windowMs).pending === 0 &&
-        ![...new Set([document, panel.getRootNode()])].some((root) => root.getAnimations?.().some(endsInTime));
-      quietFrames = quiet ? quietFrames + 1 : 0;
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, Math.min(50, Math.min(windowMs, availableMs) - elapsed));
-        requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
-      });
-    }
   }
 
   function isFocusOnTrigger(triggerSelector) {
@@ -12808,8 +12784,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
-  // The text field outside the panel that has had the focus since the panel opened, before Kiku pressed any key in it.
+  // The text field outside the panel that has had the focus without a break since the panel opened. A window that goes
+  // to the background sends a blur too, but leaves the active element as it is.
   let fieldAtOpening = null;
+  function noteFieldAtOpening(panel) {
+    const field = focusedTextField(panel);
+    const opening = fieldAtOpening = { panel, field };
+    field?.addEventListener("blur", () => { if (resolveDeepActiveElement() !== field) opening.field = null; }, true);
+  }
   function keptTextField(panel) {
     const field = focusedTextField(panel);
     return field && fieldAtOpening?.panel === panel && fieldAtOpening.field === field ? field : null;
@@ -14716,7 +14698,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getReadableSelector,
     focusTrapState,
     isFocusInside,
-    waitForFocusInside,
     isFocusOnTrigger,
     isStillOpen,
     rememberEscapePanel,
