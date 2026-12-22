@@ -4759,6 +4759,7 @@ export class KikuOracleEngine {
             }
           }
 
+          let entryFocus: JSHandle<Element | null> | undefined;
           if (panelRole === "dialog" && inspection.panelSelector) {
             if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
@@ -4794,6 +4795,7 @@ export class KikuOracleEngine {
             if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
+              if (inspection.focusInsidePanel) entryFocus = await page.evaluateHandle(() => window.__kikuProbe.resolveDeepActiveElement());
               let escaped = false;
               let escapeDirection: "forward" | "backward" = "forward";
               let stepsTaken = 0;
@@ -4923,9 +4925,11 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
-              window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
-              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
+            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, entry, extraFrames, graceMs }) => {
+              // The Tab walk may have left focus outside the dialog. Escape is reported as the key after the click.
+              if (entry && panel && !window.__kikuProbe.isFocusInside(panel)) (entry as HTMLElement).focus({ preventScroll: true });
+              return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs);
+            }, { ...escapeTarget, panel: inspection.panelSelector, entry: entryFocus ?? null, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
             await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation();
@@ -7035,6 +7039,7 @@ declare global {
       getReadableSelector: (selector: string) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
+      resolveDeepActiveElement: () => Element | null;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
