@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Look at a dialog a second time, in a new browser context, when kiku's own Tab keys or haste may have caused `ESCAPE_NOT_CLOSED`, `FOCUS_NOT_MOVED_IN` or `FOCUS_TRAP_ESCAPE`. Withdraw the finding only if the dialog passes there within the route budget.
+- On that second look, press Escape without Tab. A dialog that let Tab out was also reported as `ESCAPE_NOT_CLOSED` when Escape only missed it because the focus was outside.
+- On that second look, give focus up to 500 ms to move into the dialog while a timer or animation of the opening is under way. Always accept focus on an element around the dialog when that element holds nothing else.
+- Look at an overlay for three frames after Escape in every browser, as WebKit already did. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms.
+- Treat an overlay as closed once Escape has moved it off the screen or clipped it away, as off-canvas menus do. The finding stays if the page still marks the overlay as open, if focus or a click still reaches it, or if hiding it changes a screenshot.
+- Do not report `FOCUS_NOT_RESTORED` when a text field outside the overlay had the focus before Escape and still has it, as in a combobox opened by a button beside its input.
+- In Chromium, do not report pixels as clipped when they are painted in the `overflow-clip-margin` area of a transformed ancestor. Report `ANCESTOR_CLIPPING` with `unclickableControls` when a control there is visible but cannot be clicked at its center. Losses beyond that area are still reported, now measured from the painted edge.
 - Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
 - Block logout requests from embedded frames and loopback fetch redirects during dialog discovery. Restore non-ASCII locale cookies between WebKit viewports.
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
