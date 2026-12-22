@@ -116,4 +116,41 @@ for (const browser of browsers) {
     check("it only stops taking clicks",
       { escape: "panel.style.pointerEvents = 'none'; panel.inert = true; trigger.focus();" }, ["ESCAPE_NOT_CLOSED"]);
   });
+
+  describe(`${browser}: focus may enter a dialog late or on an element around it`, () => {
+    check("focus moves in after 200 ms",
+      { modal: true, escape: "shut()", enter: "setTimeout(() => panel.firstElementChild.focus(), 200)",
+        setup: "panel.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });" }, []);
+    check("focus moves in when a 300 ms transition ends",
+      { modal: true, escape: "shut()", css: "#panel { transition: opacity 300ms } #panel.in { opacity: .99 } #panel:not(.in) { opacity: .9 }",
+        enter: "panel.offsetWidth; panel.classList.add('in'); panel.ontransitionend = () => panel.firstElementChild.focus();",
+        setup: "panel.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });" }, ["REDUCED_MOTION_IGNORED"]);
+    check("focus moves in only after 900 ms",
+      { modal: true, on: "document", escape: "shut()", enter: "setTimeout(() => panel.firstElementChild.focus(), 900)" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    check("focus never moves in",
+      { modal: true, on: "document", escape: "shut()", enter: "" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    check("focus never moves in and does not return after Tab",
+      { modal: true, on: "document", escape: "panel.hidden = true", enter: "" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_NOT_RESTORED", "FOCUS_TRAP_ESCAPE"]);
+
+    const around = "const around = panel.parentNode; around.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });";
+    check("focus is on an element that holds only the dialog",
+      { modal: true, wrap: ['<div tabindex="-1">', "</div>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around }, []);
+    check("Tab leaves the element that holds only the dialog",
+      { modal: true, wrap: ['<div tabindex="-1">', "</div>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()" }, ["FOCUS_TRAP_ESCAPE"]);
+    check("a backdrop stands beside the dialog",
+      { modal: true, wrap: ['<div tabindex="-1"><div hidden style="position:fixed;inset:0;background:#0003"></div>', "</div>"], on: "document",
+        escape: "panel.previousElementSibling.hidden = true; shut();", enter: "panel.previousElementSibling.hidden = false; panel.parentNode.focus();", setup: around }, []);
+    for (const [what, beside] of [
+      ["an embedded page", '<iframe title="Form" srcdoc="<input aria-label=Name>"></iframe>'],
+      ["text", "<p>Order summary</p>"],
+      ["a clickable box", '<div role="button" onclick="after.focus()" style="width:80px;height:44px"></div>'],
+    ] as const) {
+      check(`the element holds ${what} besides the dialog`,
+        { modal: true, wrap: [`<main tabindex="-1">${beside}`, "</main>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around, css: "iframe, main > p, main > [role=button] { margin-top: 200px }" },
+        ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    }
+    check("focus is on an element that holds other controls too",
+      { modal: true, wrap: ['<main tabindex="-1"><button>Outside</button>', "</main>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around },
+      ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+  });
 }
