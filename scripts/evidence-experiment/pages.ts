@@ -110,7 +110,7 @@ export const KNOWN: readonly Known[] = [
   { how: "spinner", ms: 200, want: LATE, real: ["background-moves"] },
   // Feedback that the recorder cannot tell from the spinner. Calling it silent would be a false error.
   { how: "spinner-fade", ms: 200, want: "", real: ["background-moves"] },
-  { how: "random", ms: 200, want: LATE, real: PICTURES, owned: ["copies-differ"] },
+  { how: "random", ms: 200, want: LATE, real: ["copies-differ"], owned: ["copies-differ"] },
   { how: "counter-120", ms: 200, want: LATE, real: ["background-moves"] },
   { how: "counter-400", ms: 300, want: LATE, real: ["background-moves"] },
   { how: "worker", ms: 200, want: LATE, real: ["background-moves"], owned: ["moves-in-real-time"] },
