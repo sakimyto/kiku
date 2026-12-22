@@ -478,7 +478,9 @@ function buildFixHints(
       return {
         cause,
         suggestedActions: [
-          "Render overlay via Portal / Top Layer (popover API) or remove overflow-hidden on clipping ancestor",
+          measured?.unclickableControls
+            ? "Render overlay via Portal / Top Layer (popover API), or put the transform on a different element than overflow-clip-margin"
+            : "Render overlay via Portal / Top Layer (popover API) or remove overflow-hidden on clipping ancestor",
         ],
       };
     case "OVERLAY_OCCLUDED":
