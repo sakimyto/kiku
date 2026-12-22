@@ -86,6 +86,8 @@ async function checkClassicWorkers(
         URL.revokeObjectURL(url);
       };
       const launch = blob => start(URL.createObjectURL(blob));
+      // A dialog that lets Tab out is opened on a second visit, which would start every worker again.
+      panel.onkeydown = e => { if (e.key === "Tab") e.preventDefault(); };
       const clients = [];
       function connectTwice(url) {
         let replies = 0;

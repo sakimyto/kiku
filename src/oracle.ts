@@ -5039,6 +5039,7 @@ export class KikuOracleEngine {
                 measured: { stillOpenAfterEscape: 1 },
                 cause: "Pressing Escape did not close opened overlay",
               };
+              if (tabbedOut) doubt("escape", escFinding, escapeKey);
               record(
                 escFinding,
                 vp.label,

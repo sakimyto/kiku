@@ -1388,6 +1388,23 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     expect(proposal.unifiedDiff).toContain("aria-label=");
   });
 
+  test("withdraws a disproved dialog finding after its source position was resolved, and keeps the others", async () => {
+    dynamicPageHtml = `<!doctype html><html lang="en"><title>Dialog source</title><style>button { min-width: 48px; min-height: 48px }</style>
+      <button id="open" aria-haspopup="dialog" aria-controls="box">Open</button>
+      <div id="box" role="dialog" aria-modal="true" aria-label="Box" hidden><button>One</button></div><button>After</button>
+      <script>
+        const open = document.getElementById("open"), box = document.getElementById("box");
+        open.onclick = () => { box.hidden = false; box.firstChild.focus(); };
+        box.onkeydown = e => { if (e.key === "Escape") { box.hidden = true; open.focus(); } };
+        open.__reactFiber$x = { _debugStack: { stack: "Error: react-stack-top-frame\\n    at IconButton (" + location.origin + "/src/components/IconButton.tsx?t=1733552100:7:12)" } };
+      </script></html>`;
+    const report = await engine.verify({
+      url: `${baseUrl}/dynamic?case=dialog-source`, targetSelector: "#open", viewports: ["1280x800"], timeoutBudgetMs: 8000,
+    });
+    expect(report.partial).toBe(false);
+    expect(report.violations.map(v => [v.code, v.target.sourceHint])).toEqual([["FOCUS_TRAP_ESCAPE", "src/components/IconButton.tsx:2"]]);
+  });
+
   test("verifies rendered pixel contrast over gradients and backdrop-filter glassmorphism with zero false positives", async () => {
     dynamicPageHtml = `<!doctype html><html lang="en"><head><title>Complex Background Pixel Contrast</title><style>
       body { margin: 24px; font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; }

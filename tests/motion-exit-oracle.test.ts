@@ -36,13 +36,16 @@ async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
   const measured = document.replace("</title>", "</title>" + escapeClock);
   for (let attempt = 1; attempt <= limit; attempt++) {
     const browser = await engine.ensureBrowser() as Browser;
-    let keys = 0;
-    let closeDelta = Infinity;
-    const observe = (context: BrowserContext) => context.on("console", message => {
-      const text = message.text();
-      if (text === "fixture-escape") keys++;
-      if (text.startsWith("fixture-close=")) closeDelta = Number(text.slice("fixture-close=".length));
-    });
+    // A second look at a finding has a context of its own. Each visit must press Escape once.
+    const visits: { keys: number; closeDelta: number }[] = [];
+    const observe = (context: BrowserContext) => {
+      const visit = { keys: 0, closeDelta: Infinity };
+      context.on("console", message => {
+        const text = message.text();
+        if (text === "fixture-escape" && visit.keys++ === 0) visits.push(visit);
+        if (text.startsWith("fixture-close=")) visit.closeDelta = Number(text.slice("fixture-close=".length));
+      });
+    };
     browser.on("context", observe);
     let result: T;
     try {
@@ -50,6 +53,7 @@ async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
     } finally {
       browser.off("context", observe);
     }
+    const { keys, closeDelta } = visits[0] ?? { keys: 0, closeDelta: Infinity };
     const codes = "violations" in result ? result.violations.map(v => v.code) : [];
     const error = "violations" in result ? codes.includes("ESCAPE_NOT_CLOSED") : result.stillOpen;
     const partial = "partial" in result ? result.partial : Boolean(result.capReason);
@@ -59,7 +63,7 @@ async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
       codes, error, partial, reasons }));
     const evidence = history.join("\n");
     if (keys || !partial) {
-      expect(keys, evidence).toBe(1);
+      expect(visits.map(visit => visit.keys), evidence).toEqual(visits.length === 2 ? [1, 1] : [1]);
       if (region === "timely" && error) throw new Error("S1: false Escape error\n" + evidence);
       if (region === "late" && !error && !(partial && reasons?.some(r => r?.startsWith("escape-")))) {
         throw new Error("S2: false Escape pass\n" + evidence);
@@ -71,6 +75,10 @@ async function timedEscape<T extends EscapeReport | EscapeSnapshot>(
   }
   throw new Error(`No complete ${intended} Escape observation in ${limit} attempts\n${history.join("\n")}`);
 }
+
+// Tab leaves these dialogs before Escape, so a second visit measures a reported dialog again.
+const escapeVisits = ({ violations }: Pick<KikuOracleReport, "violations">) =>
+  violations.some(v => v.code === "ESCAPE_NOT_CLOSED") ? 2 : 1;
 
 const html = (body: string, css = "", script = "") => `<!doctype html><html lang="en">
 <meta charset="utf-8"><title>Motion oracle</title><style>
@@ -1089,7 +1097,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         });
         const findings = motionFindings(report);
         expect(findings.map(v => v.code), label).toEqual([...expected]);
-        expect(pixels, label).toEqual([!hidden]);
+        expect(pixels, label).toEqual(Array(escapeVisits(report)).fill(!hidden));
         if ((expected as readonly string[]).includes("REDUCED_MOTION_IGNORED")) {
           expect(findings.find(v => v.code === "REDUCED_MOTION_IGNORED")?.measured.durationMs, label).toBe(withNonBorderline ? 180 : duration);
         }
@@ -1188,7 +1196,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           hits = 0;
           return verifyFixture(doc);
         });
-        expect(hits).toBe(1);
+        expect(hits).toBe(escapeVisits(report));
         return motionFindings(report);
       } finally {
         proto.evaluate = original;
@@ -1323,7 +1331,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             hits = 0;
             return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
           });
-          expect(hits, label).toBe(1);
+          expect(hits, label).toBe(escapeVisits(report));
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
           const codes = report.violations
             .map(v => v.code)
@@ -1415,7 +1423,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             hits = 0;
             return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
           });
-          expect(hits, label).toBe(1);
+          expect(hits, label).toBe(escapeVisits(report));
           expect(report.partial, JSON.stringify({ label, reasons: report.partialReasons })).toBe(false);
           const findings = motionFindings(report);
           expect(findings.map(v => v.code), label).toEqual([...expected]);
@@ -1521,7 +1529,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           // Closing three frames after a short exit misses the handler turn, independent of the cap.
           const report = label === "delayed-close-after-short-motion" ? await verify(doc, 1)
             : await timedEscape(testEngine, label === "unclosed-after-post-finish-gap" ? "late" : "timely", doc, verify);
-          expect(gapHits, label).toBe(1);
+          expect(gapHits, label).toBe(escapeVisits(report));
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
           const findings = motionFindings(report);
           expect(findings.map(v => v.code), label).toEqual([...expected]);
@@ -1567,7 +1575,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           gapHits = 0;
           return verifyFixture(measured, ["1280x800"], 10_000, isolated);
         });
-        expect(gapHits).toBe(1);
+        expect(gapHits).toBe(escapeVisits(report));
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
         const findings = motionFindings(report);
         expect(findings.map(v => v.code)).toEqual(shouldClose
@@ -1636,7 +1644,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             measureCalls = 0;
             return verifyFixture(doc, ["1280x800"], 10_000, testEngine);
           });
-          expect(measureCalls, label).toBe(1);
+          expect(measureCalls, label).toBe(escapeVisits(report));
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
           const findings = motionFindings(report);
           expect(findings.map(v => v.code), label).toEqual([...expected]);
@@ -2992,7 +3000,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         body = doc;
         return engine.verify({ url: server.url.href + "?attempt=" + attempt, viewports: ["1280x800"], timeoutBudgetMs: 10000 });
       });
-      expect(delayed).toBe(1);
+      expect(delayed).toBe(escapeVisits(result));
       expect(result.partialReasons).toBeUndefined();
       expect(result.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
     } finally {
