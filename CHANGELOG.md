@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- In Chromium, do not report pixels as clipped when they are painted in the `overflow-clip-margin` area of a transformed ancestor. Report `ANCESTOR_CLIPPING` with `unclickableControls` when a control there is visible but cannot be clicked at its center. Losses beyond that area are still reported, now measured from the painted edge.
 - Do not report `FOCUS_NOT_RESTORED` when a text field outside the overlay had the focus before Escape and still has it, as in a combobox opened by a button beside its input.
 - Give a dialog up to 500 ms to take focus before reporting `FOCUS_NOT_MOVED_IN` while a timer or animation of the opening is under way. Accept focus on an element around the dialog when that element shows nothing else. A check that runs out of time is reported as partial with `focus-entry-timeout`.
 - Treat an overlay as closed once Escape has moved it off the screen or clipped it away, unless the page still marks it as open. Off-canvas menus that slide out no longer get `ESCAPE_NOT_CLOSED`.

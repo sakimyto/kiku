@@ -5600,6 +5600,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   const IS_WEBKIT_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+  const IS_BLINK_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !IS_WEBKIT_ENGINE;
   const REPLACED_INLINE_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|OBJECT|EMBED|PROGRESS|METER)$/;
   const REPLACED_OR_PAINTED_TAGS = /^(?:IMG|CANVAS|VIDEO|AUDIO|IFRAME|INPUT|TEXTAREA|SELECT|BUTTON|HR|OBJECT|EMBED|PROGRESS|METER|FRAME|MARQUEE)$/;
   const SVG_NON_GRAPHICS_TAGS = /^(?:svg|g|a|defs|clipPath|mask|symbol|marker|pattern|linearGradient|radialGradient|filter|style|title|desc|metadata|switch)$/i;
@@ -9382,6 +9383,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
 
     const restorePe = [];
+    const paintedClips = [];
     try {
       const suppressTransitionProps = (el, cs, excluded) => {
         const props = (cs.transitionProperty || "none").split(",").map((s) => s.trim()).filter(Boolean);
@@ -10561,9 +10563,64 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           }
         }
       };
+      // Chromium paints the overflow-clip-margin area of a transformed clipper but sends no clicks there, so
+      // hit tests alone would call those pixels lost. Return a switch between the page's own clipping and a
+      // clip-path with the painted edge, which Chromium hit-tests as it paints.
+      const addPaintedClip = (el) => {
+        const cs = getComputedStyle(el);
+        if (cs.display === "inline" || cs.display === "contents" || (cs.contentVisibility && cs.contentVisibility !== "visible")) return;
+        const info = resolveOverflowClipInfo(el, cs);
+        if (!info.useOcmX || (info.padL === info.bL && info.padT === info.bT && info.padR === info.ancW - info.bR && info.padB === info.ancH - info.bB)) return;
+        const isTransform = /^(?:-webkit-)?(?:transform|perspective)$|^(?:translate|rotate|scale)$/;
+        const transformed = [cs.transform, cs.translate, cs.rotate, cs.scale, cs.perspective].some((v) => v && v !== "none") ||
+          (cs.willChange || "").split(",").some((v) => isTransform.test(v.trim())) ||
+          el.getAnimations().some((a) => a.effect?.getKeyframes?.().some((k) => Object.keys(k).some((name) => isTransform.test(name))));
+        // A mask really hides the area. An own clip-path cannot be replaced.
+        if (!transformed || [cs.clipPath, cs.maskImage, cs.webkitMaskImage].some((v) => v && v !== "none")) return;
+        const props = ["overflow", "overflow-x", "overflow-y", "contain", "clip-path"];
+        const [top, right, bottom, left] = [info.padT, info.ancW - info.padR, info.ancH - info.padB, info.padL];
+        // Chromium takes the corners of the padding box and moves them with the edge. Growth is damped for small radii, as for shadows.
+        const radius = (value, size, border, edge) => {
+          const r = Math.max(0, (parseFloat(value) || 0) * (value.endsWith("%") ? size / 100 : 1) - border);
+          const grow = border - edge;
+          if (r === 0 || grow <= 0) return Math.max(0, r + Math.min(0, grow));
+          return r + grow * (r < grow ? 1 + (r / grow - 1) ** 3 : 1);
+        };
+        const { bL, bR, bT, bB } = info;
+        const corners = [[cs.borderTopLeftRadius, bL, left, bT, top], [cs.borderTopRightRadius, bR, right, bT, top],
+          [cs.borderBottomRightRadius, bR, right, bB, bottom], [cs.borderBottomLeftRadius, bL, left, bB, bottom]].map(([value, bx, x, by, y]) => {
+          const [h, v = h] = value.split(" ");
+          return [radius(h, info.ancW, bx, x), radius(v, info.ancH, by, y)];
+        });
+        const px = (values) => values.map((v) => v + "px").join(" ");
+        const shape = "inset(" + px([top, right, bottom, left]) + " round " + px(corners.map((c) => c[0])) + " / " + px(corners.map((c) => c[1])) + ")";
+        const contain = { strict: "size layout style", content: "layout style" }[cs.contain] || (cs.contain || "none").replace("paint", "layout");
+        let override = null;
+        const showNative = () => { override?.restore(); override = null; };
+        const showPainted = () => {
+          if (override) return true;
+          const boxes = () => [el, panel].map((node) => node.getBoundingClientRect()).flatMap((r) => [r.left, r.top, r.right, r.bottom]);
+          const before = boxes();
+          override = createAdoptedOverride(el);
+          if (!override) return false;
+          const quiet = (cs.transitionBehavior || "").includes("allow-discrete") ? buildSuppressedTransitionPropValue(el, cs, props) : null;
+          const set = override.set("overflow", "visible", quiet) && override.set("contain", contain) && override.set("clip-path", shape);
+          if (set && cs.overflowX === "visible" && cs.overflowY === "visible" && !hasPaintContain(cs) && cs.clipPath !== "none" &&
+            boxes().every((v, i) => Math.abs(v - before[i]) < 0.5)) return true;
+          showNative();
+          return false;
+        };
+        // Known to the cleanup before the page changes.
+        paintedClips.push({ el, showNative, showPainted });
+        if (!showPainted()) paintedClips.pop();
+      };
       let ancestorClipped = false;
       if (!inTopLayer(panel)) {
         const startEl = posEl !== panel && inTopLayer(posEl) ? panel : posEl;
+        for (let el = composedParentOf(startEl); IS_BLINK_ENGINE && el && el !== document.body && el !== document.documentElement; el = composedParentOf(el)) {
+          addPaintedClip(el);
+          if (inTopLayer(el)) break;
+        }
         let position = getComputedStyle(startEl).position;
         let cur = composedParentOf(startEl);
         const visitedClippers = [];
@@ -10575,6 +10632,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           return Math.max(lo, Math.min(hi, v));
         };
         while (cur && cur !== document.body && cur !== document.documentElement) {
+          const paintedClip = paintedClips.find((clip) => clip.el === cur);
+          paintedClip?.showNative();
           const cst = getComputedStyle(cur);
           const fixedCb =
             createsFixedContainingBlock(cst) ||
@@ -10734,7 +10793,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   const padMaxLy = ocm.ancH / 2 - ocm.bB;
                   const panelCx0 = (panelRect.left + panelRect.right) / 2;
                   const panelCy0 = (panelRect.top + panelRect.bottom) / 2;
-                  const measureRotatedEdge = (isY, positiveDir, padEdgeL, panelEndL, panelStartL, crossLoL, crossHiL, normalScale) => {
+                  const measureRotatedEdge = (isY, positiveDir, padEdgeL, paintEdgeL, panelEndL, panelStartL, crossLoL, crossHiL, normalScale) => {
                     const rawOverPx = (positiveDir ? panelEndL - padEdgeL : padEdgeL - panelEndL) * normalScale;
                     if (rawOverPx <= 2) return 0;
                     const toView = (u, v, dx, dy) => {
@@ -10892,7 +10951,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       let maxLossPx = 0;
                       for (const { afterStart, afterEnd, beforeEdge } of candidates) {
-                        const effectiveStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const hitStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const effectiveStart = !paintedClip ? hitStart : positiveDir ? Math.max(hitStart, paintEdgeL) : Math.min(hitStart, paintEdgeL);
                         const lossPx = (positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd) * normalScale;
                         if (lossPx > maxLossPx) maxLossPx = lossPx;
                       }
@@ -10916,15 +10976,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                   if (clipsY) {
                     measuredClip = Math.max(
                       measuredClip,
-                      measureRotatedEdge(true, true, padMaxLy, pMaxLy, pMinLy, pMinLx, pMaxLx, normalScaleY),
-                      measureRotatedEdge(true, false, padMinLy, pMinLy, pMaxLy, pMinLx, pMaxLx, normalScaleY),
+                      measureRotatedEdge(true, true, padMaxLy, ocm.padB - ocm.ancH / 2, pMaxLy, pMinLy, pMinLx, pMaxLx, normalScaleY),
+                      measureRotatedEdge(true, false, padMinLy, ocm.padT - ocm.ancH / 2, pMinLy, pMaxLy, pMinLx, pMaxLx, normalScaleY),
                     );
                   }
                   if (clipsX) {
                     measuredClip = Math.max(
                       measuredClip,
-                      measureRotatedEdge(false, true, padMaxLx, pMaxLx, pMinLx, pMinLy, pMaxLy, normalScaleX),
-                      measureRotatedEdge(false, false, padMinLx, pMinLx, pMaxLx, pMinLy, pMaxLy, normalScaleX),
+                      measureRotatedEdge(false, true, padMaxLx, ocm.padR - ocm.ancW / 2, pMaxLx, pMinLx, pMinLy, pMaxLy, normalScaleX),
+                      measureRotatedEdge(false, false, padMinLx, ocm.padL - ocm.ancW / 2, pMinLx, pMaxLx, pMinLy, pMaxLy, normalScaleX),
                     );
                   }
                 }
@@ -11304,7 +11364,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                               : (positiveDir ? Math.min(guaranteedOuterEdge, cpEdge) : Math.max(guaranteedOuterEdge, cpEdge));
                           }
                         }
-                        if (guaranteedOuterEdge !== null && (positiveDir ? guaranteedOuterEdge < padEdge - 2 : guaranteedOuterEdge > padEdge + 2)) {
+                        const ownEdge = paintedClip ? ocmEdge : padEdge;
+                        if (guaranteedOuterEdge !== null && (positiveDir ? guaranteedOuterEdge < ownEdge - 2 : guaranteedOuterEdge > ownEdge + 2)) {
                           return 0;
                         }
                         if (inTopLayer(oa)) break;
@@ -12274,7 +12335,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                       }
                       let maxLoss = 0;
                       for (const { afterStart, afterEnd, beforeEdge } of candidates) {
-                        const effectiveStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const hitStart = beforeEdge !== null ? beforeEdge : afterStart;
+                        const effectiveStart = !paintedClip ? hitStart : positiveDir ? Math.max(hitStart, ocmEdge) : Math.min(hitStart, ocmEdge);
                         const loss = positiveDir ? afterEnd - effectiveStart : effectiveStart - afterEnd;
                         if (loss > maxLoss) maxLoss = loss;
                       }
@@ -12415,6 +12477,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                     }
                     edge = checkEdge;
                   }
+                  if (paintedClip) {
+                    edge = positiveDir ? Math.max(edge, ocmEdge) : Math.min(edge, ocmEdge);
+                    const lastPainted = ocmEdge - step;
+                    if ((positiveDir ? panelStart < lastPainted : panelStart > lastPainted) && collectOuterClippers().length > 1) {
+                      // The panel must reach this edge. Otherwise an outer clipper cuts it earlier.
+                      paintedClip.showPainted();
+                      const reachesEdge = panelAt(...pt(lastPainted));
+                      paintedClip.showNative();
+                      if (!reachesEdge) return 0;
+                    }
+                  }
                   const rawEffOver = positiveDir ? panelEnd - edge : edge - panelEnd;
                   const effOver = Math.min(rawEffOver, Math.abs(panelEnd - panelStart));
                   return Math.round(effOver) > 2 ? effOver : 0;
@@ -12466,9 +12539,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               visitedClippers.push({ el: cur, cs: cst });
             }
           }
+          paintedClip?.showPainted();
           if (inTopLayer(cur)) break;
           cur = composedParentOf(cur);
         }
+        for (const clip of paintedClips) clip.showPainted();
       }
 
       // 4. Overlay occlusion (floating overlays only; in-flow panel scrolling beneath a sticky header or fixed banner is normal document flow)
@@ -12515,6 +12590,36 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     } finally {
       for (const fn of restorePe) {
         try { fn(); } catch {}
+      }
+      try {
+        const clickTargets = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, iframe, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], [onclick], ' +
+          ["button", "checkbox", "combobox", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem"]
+            .map((role) => '[role="' + role + '"]').join(", ");
+        const takesClick = (el) => {
+          const r = el.getBoundingClientRect();
+          const hit = deepElementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return Boolean(hit && composedContains(el, hit));
+        };
+        const controls = paintedClips.length === 0 || findings.some((f) => f.code === "ANCESTOR_CLIPPING") ? []
+          : collectShadowRoots(panel, true).flatMap((root) => Array.from(root.querySelectorAll(clickTargets)))
+            .filter((el) => !el.matches(":disabled") && takesClick(el));
+        let reported = false;
+        for (const clip of paintedClips) {
+          clip.showNative();
+          const unclickable = reported ? [] : controls.filter((el) => !takesClick(el));
+          if (unclickable.length === 0) continue;
+          reported = true;
+          findings.push({
+            code: "ANCESTOR_CLIPPING",
+            severity: "error",
+            target: targetMeta(panel),
+            measured: { unclickableControls: unclickable.length, ancestorSelector: buildSelector(clip.el) },
+            cause: buildSelector(unclickable[0]) + " in the opened panel is visible but cannot be clicked at its center: it lies in the overflow-clip-margin area of a transformed ancestor (" +
+              buildSelector(clip.el) + "), where Chromium ignores clicks",
+          });
+        }
+      } finally {
+        for (const clip of paintedClips) clip.showNative();
       }
     }
 
