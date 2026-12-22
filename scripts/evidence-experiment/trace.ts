@@ -1,61 +1,85 @@
 // SPDX-License-Identifier: MIT
-import type { Browser, Page } from "playwright-core";
-import { readFileSync } from "node:fs";
-import { decodePng } from "./png.ts";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 
 // Evidence is what the browser did. It holds no judgement.
-export type Clock = "real" | "owned";
-export interface Frame {
+type Focus = "trigger" | "inside" | "chrome" | "outside" | "unclear";
+/** What the document said when the panel or the focus changed. */
+export interface Look {
   readonly t: number;
-  /** How much earlier or later than `t` it may really have happened. */
+  /** How much earlier than `t` it may really have happened. */
   readonly early: number;
-  readonly later: number;
   /** `null` when the opened panel is gone but another of its kind took its place. */
   readonly open: boolean | null;
-  readonly focus: "trigger" | "inside" | "chrome" | "outside" | "unclear";
+  readonly focus: Focus;
 }
-/** Pixels that Escape changed and no control did, counted by how much their strongest channel moved. */
-export interface PaintSample {
-  readonly t: number;
-  /** 1-2, 3-8, 9-32, 33-128, 129-255 */
+export interface Copy {
+  readonly escape: readonly Look[];
+  /** How long after Escape the recorder kept looking. */
+  readonly watchedMs: number;
+}
+/** Shares of the panel's pixels in one picture: as before it opened, and as the open or half-faded panel. The rest is neither. */
+export interface Seen {
+  readonly gone: number;
+  readonly there: number;
+}
+/** One picture that the browser streamed. */
+export interface Picture extends Seen {
+  /** Pixels that differ from the page before the key and from a copy that got an idle key: by 1-2, 3-8, 9-32, 33-128, 129-255. */
   readonly changed: readonly [number, number, number, number, number];
+  /** How many of those, from 3 on, lie where the panel was. */
+  readonly inPanel: number;
   /** Left, top, right and bottom of the changed area. */
   readonly box: readonly [number, number, number, number];
 }
-export interface Paint {
-  /** "all" means every frame before the close, "some" means a few instants. */
-  readonly status: "none" | "some" | "all" | "unusable";
-  readonly why?: string;
-  readonly samples: readonly PaintSample[];
+/** One frame that the page produced, with the pictures of it that arrived. */
+export interface Painted {
+  /** Shown between these two times. */
+  readonly t: number;
+  readonly next: number;
+  /** What the document said just before the paint, and whether it still said "open" when the next frame began. */
+  readonly open: boolean | null;
+  readonly stayed: boolean;
+  readonly pictures: readonly Picture[];
 }
-/** What the panel's own pixels looked like when the recorder stopped, as shares of the pixels that opening it had changed. */
-export interface End {
-  readonly asOpened: number;
-  readonly asBefore: number;
+export interface Film extends Copy {
+  readonly frames: readonly Painted[];
+  /** Whether the last pictures before the key were all the same. */
+  readonly still: boolean;
+  /** The copy that got the idle key: whether it looked the same before the key, whether it never changed, and the longest time it went without a picture. */
+  readonly idle: { readonly alike: boolean; readonly still: boolean; readonly blindMs: number } | null;
+}
+export interface Stop {
+  readonly focus: Focus;
+  readonly open: boolean | null;
+  /** Which element, counted in the order the walk met them. */
+  readonly at: number;
+  /** "refused" is a page that cancelled the key. "unseen" is a key after which nothing could be observed. */
+  readonly moved: "moved" | "refused" | "unseen";
+  /** How long after the key this look came. */
+  readonly restMs: number;
+}
+export interface Walk {
+  readonly stops: readonly Stop[];
+  /** The panel in a picture taken after the last look. */
+  readonly end: Seen;
 }
 export interface PanelTrace {
-  readonly v: 3;
-  readonly clock: Clock;
+  readonly v: 4;
   readonly page: string;
   readonly viewport: string;
   readonly role: string;
   readonly modal: boolean;
-  readonly focusables: number;
-  readonly opened: boolean;
-  /** Where focus was once it moved in, or when the recorder stopped waiting for that. */
-  readonly entry: Frame["focus"];
+  /** Where focus was when the recorder stopped watching the opened panel. */
+  readonly entry: Focus;
   readonly entryWatchedMs: number;
-  readonly backward: readonly Frame["focus"][];
-  readonly forward: readonly Frame["focus"][];
-  readonly escape: readonly Frame[];
-  /** How long after Escape the recorder kept looking. */
-  readonly watchedMs: number;
-  readonly end: End | null;
-  readonly paint: Paint;
-  readonly requests: number;
+  readonly backward: Walk | null;
+  readonly forward: Walk | null;
+  /** Nothing is added to this copy. `others` counts its pictures after the key that show neither the open panel nor its absence. `null` when none showed its absence. */
+  readonly plain: (Copy & { readonly others: number | null }) | null;
+  /** This copy shows its own time in a corner, so each picture says which frame it is. */
+  readonly film: Film | null;
   readonly unknown: string | null;
 }
-const CLOCK = readFileSync(new URL("./clock.js", import.meta.url), "utf8");
 const WATCH_MS = 640;
 const FRAME = 1000 / 60;
 const TRIGGER = "[aria-haspopup]:not([aria-haspopup=false]), [popovertarget], [commandfor]";
@@ -75,17 +99,27 @@ const PROBE = `window.__obs = (() => {
   const all = (root) => [...root.querySelectorAll('*')].flatMap((e) => (e.shadowRoot ? [e, ...all(e.shadowRoot)] : [e]))
   const shown = () => all(document).filter((e) => e.matches(${JSON.stringify(PANEL)}) && o.visible(e))
   const target = () => o.trigger.getAttribute('aria-controls') ?? o.trigger.getAttribute('popovertarget') ?? o.trigger.getAttribute('commandfor')
+  const met = new Map()
+  let landed = false, tab = null, was = -1
   const o = { trigger: null, panel: null, before: [], role: '',
-    find() { o.trigger = document.querySelector(${JSON.stringify(TRIGGER)}); o.before = shown(); return !!o.trigger },
+    find() {
+      o.trigger = document.querySelector(${JSON.stringify(TRIGGER)})
+      if (!o.trigger) return false
+      const id = target(), named = id && document.getElementById(id)
+      o.before = [...shown(), ...(named && o.visible(named) ? [named] : [])]
+      return true
+    },
+    // The panel is what the trigger names, or else the only one that appeared. One that was there before the click was not opened by it.
     bind() {
-      const id = target()
-      o.panel = (id && document.getElementById(id)) || shown()[0] || null
-      if (!o.panel || !o.visible(o.panel)) return null
-      const p = o.panel, f = [...p.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && o.visible(e))
+      const id = target(), fresh = shown().filter((e) => !o.before.includes(e)), outer = fresh.filter((e) => !fresh.some((x) => x !== e && within(e, x)))
+      const named = id && document.getElementById(id)
+      if (!named && outer.length > 1) return 'several-panels'
+      o.panel = named || outer[0] || null
+      if (!o.panel || !o.visible(o.panel) || o.before.includes(o.panel)) return 'panel-not-opened'
+      const p = o.panel, b = p.getBoundingClientRect()
       o.role = role(p)
       o.before = shown()
-      const b = p.getBoundingClientRect()
-      return { box: [b.left, b.top, b.right, b.bottom], role: o.role, modal: p.getAttribute('aria-modal') === 'true' || p.matches('dialog:modal'), focusables: f.length }
+      return { box: [b.left, b.top, b.right, b.bottom], role: o.role, modal: p.getAttribute('aria-modal') === 'true' || p.matches('dialog:modal') }
     },
     visible(e) { const r = e.getBoundingClientRect(); return e.isConnected && e.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && r.width > 0 && r.height > 0 },
     // A framework may replace the element. The same id is the same panel. Another new panel of the same kind may be, so that is unclear.
@@ -98,134 +132,312 @@ const PROBE = `window.__obs = (() => {
     focus() {
       if (o.trigger && !o.trigger.isConnected) o.trigger = (o.trigger.id && document.getElementById(o.trigger.id)) || o.trigger
       const a = deep()
-      return a && o.trigger && within(a, o.trigger) ? 'trigger' : a && o.panel && within(a, o.panel) ? 'inside' : o.trigger && !o.trigger.isConnected ? 'unclear' : !a || a === document.body || a === document.documentElement ? 'chrome' : 'outside'
+      // An element around the trigger or the panel is neither.
+      const around = a && a !== document.body && a !== document.documentElement && [o.trigger, o.panel].some((e) => e && a !== e && within(e, a))
+      return a && o.trigger && within(a, o.trigger) ? 'trigger' : a && o.panel && within(a, o.panel) ? 'inside' : around || (o.trigger && !o.trigger.isConnected) ? 'unclear' : !a || a === document.body || a === document.documentElement ? 'chrome' : 'outside'
     },
-    look() { const c = window.__clock; return { t: c ? c.now : now(), early: 0, later: c ? c.blocked : 0, open: o.open(), focus: o.focus() } },
-    // Watches the next Escape on the browser's own clock. Between two looks the page could have changed at any time, so the longest gap is the uncertainty.
-    watch() {
+    ready() { landed = false; tab = null; was = met.get(deep()) ?? -1 },
+    // A date field or a frame keeps the focus for several Tab presses without telling the page. That is "unseen" and not a step.
+    stop() {
+      const a = deep()
+      if (!met.has(a)) met.set(a, met.size)
+      const at = met.get(a)
+      return { focus: o.focus(), open: o.open(), at, moved: landed || at !== was ? 'moved' : tab?.defaultPrevented ? 'refused' : 'unseen' }
+    },
+    // Watches the next key on the browser's own clock. Between two looks the page could have changed at any time, so the longest gap is the uncertainty.
+    watch(key) {
       const log = []
       let start = null, seen = 0, gap = 0, last = '', frameAt = now(), slow = ${FRAME}, moving = false, stop
-      const done = new Promise((r) => (stop = r))
+      o.done = new Promise((r) => (stop = r))
       const note = () => {
         if (start === null || !stop) return
         const at = now()
         gap = Math.max(gap, at - seen)
         slow = Math.max(slow, at - frameAt)
         seen = at
-        const f = o.look(), k = f.open + f.focus
+        const f = { open: o.open(), focus: o.focus() }, k = f.open + f.focus
         // An animation starts and ends on a frame, so its close may be late by two of the longest frames seen here.
         if (document.getAnimations().length) moving = true
-        if (k !== last) { last = k; log.push({ ...f, t: at - start, early: at === start ? 0 : gap + (moving ? 2 * slow : 0) }) }
-        if (at - start > ${WATCH_MS}) { stop({ log, watchedMs: at - start }); stop = null }
+        if (k !== last) { last = k; log.push({ t: at - start, early: at === start ? 0 : gap + (moving ? 2 * slow : 0), ...f }) }
+        if (at - start > ${WATCH_MS}) { stop({ log, watchedMs: at - start, key: start }); stop = null }
       }
-      addEventListener('keydown', (e) => { if (e.key === 'Escape' && start === null) { start = seen = Math.min(now(), e.timeStamp); note() } }, true)
+      addEventListener('keydown', (e) => { if (e.key === key && start === null) { start = seen = Math.min(now(), e.timeStamp); note() } }, true)
       new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
       const beat = () => { note(); later(beat, 4) }, frame = () => { note(); frameAt = now(); raf(frame) }
       beat(); frame()
-      o.done = done
     },
   }
+  addEventListener('focusin', () => (landed = true), true)
+  addEventListener('keydown', (e) => { if (e.key === 'Tab') tab = e }, true)
   return o
 })()`;
 
-const round = (n: number) => Math.round(n * 10) / 10;
-interface Shot {
-  readonly png: Buffer;
-  data?: Uint8Array;
-}
-const pixels = (s: Shot) => (s.data ??= decodePng(s.png).data);
-/** Pixels where `x` differs from every control. Runs here and inside a page, so it uses nothing from outside. */
-function diff(x: ArrayLike<number>, controls: ArrayLike<number>[], width: number, height: number) {
-  const bpp = x.length / (width * height),
-    changed: [number, number, number, number, number] = [0, 0, 0, 0, 0],
-    box: [number, number, number, number] = [width, height, 0, 0];
-  for (let i = 0, k = 0; k < x.length; i++, k += bpp) {
-    let d = 255;
-    for (const y of controls)
-      d = Math.min(
-        d,
-        Math.max(Math.abs(x[k]! - y[k]!), Math.abs(x[k + 1]! - y[k + 1]!), Math.abs(x[k + 2]! - y[k + 2]!)),
-      );
-    if (!d) continue;
-    changed[d <= 2 ? 0 : d <= 8 ? 1 : d <= 32 ? 2 : d <= 128 ? 3 : 4]++;
-    const cx = i % width,
-      cy = (i / width) | 0;
-    box[0] = Math.min(box[0], cx);
-    box[1] = Math.min(box[1], cy);
-    box[2] = Math.max(box[2], cx + 1);
-    box[3] = Math.max(box[3], cy + 1);
+// Writes the page's own time into a corner of every frame, as 16 bits after one white and one black cell. A dialog's backdrop
+// can darken the corner, so the two cells say what white and black look like. A style sheet of our own does this without a new element.
+const STAMP = `(() => {
+  const root = document.documentElement, { now, raf } = __native, ticks = []
+  if (!/^(none|normal)$/.test(getComputedStyle(root, '::after').content)) return false
+  const sheet = new CSSStyleSheet()
+  // A blinking text cursor is not feedback.
+  sheet.replaceSync("html::after{content:''!important;display:block!important;position:fixed!important;left:0!important;bottom:0!important;width:144px!important;height:8px!important;margin:0!important;z-index:2147483647!important;pointer-events:none!important}*{caret-color:transparent!important}")
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+  const style = sheet.cssRules[0].style, state = () => (__obs.panel ? __obs.open() : false)
+  // The browser calls this after the frame's scripts and layout and before it paints, so this is the state in the picture.
+  const painted = new ResizeObserver(() => { const k = ticks.at(-1); if (k && k.t === null) { k.t = now(); k.open = state() } })
+  const frame = () => {
+    const at = now(), stamp = Math.round(at) % 65536, last = ticks.at(-1)
+    if (last) { last.next = at; last.stayed = state() === true }
+    const cells = Array.from({ length: 18 }, (_, i) => (((stamp << 2) | 1) >> i & 1 ? '#fff ' : '#000 ') + i * 8 + 'px ' + (i + 1) * 8 + 'px')
+    style.setProperty('background', 'linear-gradient(90deg,' + cells + ')', 'important')
+    ticks.push({ stamp, t: null, next: null, open: null, stayed: false })
+    painted.disconnect(); painted.observe(root)
+    raf(frame)
   }
-  return { changed, box };
+  window.__stamp = ticks
+  frame()
+  return true
+})()`;
+interface Tick {
+  readonly stamp: number;
+  /** `null` when the browser never got to paint this frame. */
+  readonly t: number | null;
+  readonly next: number | null;
+  readonly open: boolean | null;
+  readonly stayed: boolean;
 }
-function compare(t: number, a: Shot, controls: Shot[], width: number, height: number): PaintSample | null {
-  if (controls.some(c => c.png.equals(a.png))) return null;
-  const { changed, box } = diff(pixels(a), controls.map(pixels), width, height);
-  return changed.some(Boolean) ? { t: round(t), changed, box } : null;
+interface Reel extends Copy {
+  readonly pictures: string[];
+  /** When the trigger got the focus, when it was clicked and when the key came: in the page's time, or without a stamp in pictures. */
+  readonly focused: number;
+  readonly clicked: number;
+  readonly pressed: number;
+  readonly ticks: Tick[] | null;
 }
-/** Two pictures that should be the same page in the same state. Two levels of one channel is encoder and blending noise. */
-const same = (a: Shot, b: Shot, w: number, h: number) => !compare(0, a, [b], w, h)?.changed.slice(1).some(Boolean);
-/** The panel can leave the screen while the document still says it is open, or stay on it under another name. Its pixels tell. */
-function ending(before: Shot, opened: Shot, last: Shot, panel: number[], width: number, height: number): End {
-  const [a, b, c] = [before, opened, last].map(pixels) as [Uint8Array, Uint8Array, Uint8Array],
-    bpp = a.length / (width * height),
-    equal = (x: Uint8Array, y: Uint8Array, k: number) => [0, 1, 2].every(n => Math.abs(x[k + n]! - y[k + n]!) <= 2);
-  let all = 0,
-    asOpened = 0,
-    asBefore = 0;
-  for (let y = Math.max(0, Math.ceil(panel[1]!)); y < Math.min(height, panel[3]!); y++)
-    for (let x = Math.max(0, Math.ceil(panel[0]!)); x < Math.min(width, panel[2]!); x++) {
-      const k = (y * width + x) * bpp;
-      if (equal(a, b, k)) continue;
-      all++;
-      if (equal(c, b, k)) asOpened++;
-      if (equal(c, a, k)) asBefore++;
-    }
-  const share = (n: number) => (all ? Math.round((n / all) * 1000) / 1000 : 0);
-  return { asOpened: share(asOpened), asBefore: share(asBefore) };
-}
-const shoot = async (page: Page): Promise<Shot> => ({
-  png: await page.screenshot({ animations: "allow", caret: "hide" }),
-});
 
+/** Runs in a blank page. It reads the pictures of one copy after the other and keeps only the few it compares with. */
+async function develop([reels, walks, panel]: [
+  { film: Reel; idle: Reel | null; plain: Reel },
+  (string[] | null)[],
+  number[],
+]) {
+  // `whole` is the same memory with one number for each pixel, which finds equal pixels quickly.
+  type Shot = { x: Uint8ClampedArray; whole: Uint32Array; w: number; h: number; stamp: number };
+  const c = document.createElement("canvas"),
+    g = c.getContext("2d", { willReadFrequently: true })!;
+  const read = async (data: string, stamped: boolean): Promise<Shot | null> => {
+    const bytes = Uint8Array.from(atob(data), b => b.charCodeAt(0)),
+      image = await createImageBitmap(new Blob([bytes])),
+      { width: w, height: h } = image;
+    if (c.width !== w || c.height !== h) [c.width, c.height] = [w, h];
+    g.drawImage(image, 0, 0);
+    image.close();
+    const x = g.getImageData(0, 0, w, h).data;
+    let stamp = 0;
+    if (stamped) {
+      const cell = (i: number) => x[((h - 4) * w + i * 8 + 4) * 4]!,
+        middle = (cell(0) + cell(1)) / 2;
+      // Something lies over the corner, so nobody knows which frame this is.
+      if (cell(0) - cell(1) < 32) return null;
+      for (let i = 0; i < 16; i++) if (cell(i + 2) > middle) stamp |= 1 << i;
+      // The stamp itself, with the blocks that JPEG blends it into.
+      for (let y = h - 16; y < h; y++) x.fill(0, y * w * 4, (y * w + 160) * 4);
+    }
+    return { x, whole: new Uint32Array(x.buffer), w, h, stamp };
+  };
+  /** Pixels where a picture differs from every control. */
+  const diff = (a: Shot, controls: Shot[]) => {
+    const { x, whole, w } = a,
+      changed = [0, 0, 0, 0, 0],
+      box = [a.w, a.h, 0, 0] as [number, number, number, number];
+    let inPanel = 0;
+    pixels: for (let i = 0; i < whole.length; i++) {
+      let least = 255;
+      const k = i * 4;
+      for (const y of controls) {
+        if (whole[i] === y.whole[i]) continue pixels;
+        let most = 0;
+        for (let n = k; n < k + 3; n++) most = Math.max(most, Math.abs(x[n]! - y.x[n]!));
+        least = Math.min(least, most);
+      }
+      if (!least) continue;
+      changed[least <= 2 ? 0 : least <= 8 ? 1 : least <= 32 ? 2 : least <= 128 ? 3 : 4]!++;
+      const cx = i % w,
+        cy = (i / w) | 0;
+      if (least > 2 && cx >= panel[0]! && cy >= panel[1]! && cx < panel[2]! && cy < panel[3]!) inPanel++;
+      box[0] = Math.min(box[0], cx);
+      box[1] = Math.min(box[1], cy);
+      box[2] = Math.max(box[2], cx + 1);
+      box[3] = Math.max(box[3], cy + 1);
+    }
+    return { changed, inPanel, box };
+  };
+  const same = (a: Shot, b: Shot) => !diff(a, [b]).changed.slice(1).some(Boolean);
+  // Two levels of one channel is encoder and blending noise. A pixel of a half-faded panel lies between its two colors.
+  // The focus ring of the trigger comes and goes with the panel but is not part of it, so there are two pictures without the panel.
+  const panelIn = (a: Shot, bare: Shot, before: Shot, opened: Shot) => {
+    const { w, h } = a,
+      step = [0, 0, 0],
+      moved = [0, 0, 0];
+    let all = 0,
+      gone = 0,
+      there = 0;
+    for (let y = Math.max(0, Math.ceil(panel[1]!)); y < Math.min(h, panel[3]!); y++)
+      for (let x = Math.max(0, Math.ceil(panel[0]!)); x < Math.min(w, panel[2]!); x++) {
+        const i = y * w + x;
+        if (before.whole[i] === opened.whole[i] || bare.whole[i] === opened.whole[i]) continue;
+        let most = 0,
+          ring = 0,
+          unlike = 0,
+          far = 0,
+          along = 0,
+          length = 0;
+        for (let n = 0; n < 3; n++) {
+          const from = before.x[i * 4 + n]!;
+          step[n] = opened.x[i * 4 + n]! - from;
+          moved[n] = a.x[i * 4 + n]! - from;
+          ring = Math.max(ring, Math.abs(opened.x[i * 4 + n]! - bare.x[i * 4 + n]!));
+          unlike = Math.max(unlike, Math.abs(a.x[i * 4 + n]! - bare.x[i * 4 + n]!));
+          most = Math.max(most, Math.abs(step[n]!));
+          far = Math.max(far, Math.abs(moved[n]!));
+          along += moved[n]! * step[n]!;
+          length += step[n]! * step[n]!;
+        }
+        if (most <= 8 || ring <= 8) continue;
+        all++;
+        const part = along / length;
+        if (far <= 2 || unlike <= 2) gone++;
+        else if (part > 0 && part < 1.1) {
+          let off = 0;
+          for (let n = 0; n < 3; n++) off = Math.max(off, Math.abs(moved[n]! - part * step[n]!));
+          if (off <= 6) there++;
+        }
+      }
+    const share = (n: number) => (all ? Math.round((n / all) * 1000) / 1000 : 0);
+    return { gone: share(gone), there: share(there) };
+  };
+
+  /** The last pictures before the focus, the click and the key, and every one after the key. */
+  const split = async (reel: Reel, each: (a: Shot, bare: Shot, before: Shot, opened: Shot) => void) => {
+    let bare: Shot | null = null,
+      before: Shot | null = null,
+      last: Shot[] = [];
+    for (const [i, data] of reel.pictures.entries()) {
+      const a = await read(data, !!reel.ticks);
+      if (!a) continue;
+      // Count from one, so that "three had arrived" includes the third.
+      const at = reel.ticks ? a.stamp : i + 1;
+      if (at <= reel.focused) bare = a;
+      else if (at <= reel.clicked) before = a;
+      else if (at <= reel.pressed) last = [...last.slice(-2), a];
+      // A page at rest may stream nothing when only the focus moves.
+      else if (bare && last.length) each(a, bare, before ?? bare, last.at(-1)!);
+    }
+    return {
+      ready: !!bare && last.length > 0,
+      opened: last.at(-1) ?? null,
+      still: last.length > 2 && last.every(a => same(a, last[0]!)),
+    };
+  };
+
+  const arrived = new Set<number>();
+  let quiet = true;
+  const idle =
+    reels.idle &&
+    (await split(reels.idle, (a, _bare, _before, opened) => {
+      arrived.add(a.stamp);
+      quiet &&= same(a, opened);
+    }));
+  let blind = 0;
+  if (reels.idle) {
+    let from = reels.idle.pressed;
+    for (const k of reels.idle.ticks!) {
+      if (k.next === null || k.next <= reels.idle.pressed) continue;
+      if (arrived.has(k.stamp)) from = k.next;
+      else blind = Math.max(blind, k.next - from);
+    }
+  }
+  const shots = new Map<number, object[]>();
+  let alike: boolean | null = null;
+  // Most pictures repeat the one before.
+  let previous: Uint32Array | null = null,
+    picture = {};
+  const film = await split(reels.film, (a, bare, before, opened) => {
+    alike ??= !!idle?.opened && same(opened, idle.opened);
+    if (!previous?.every((v, i) => v === a.whole[i]))
+      picture = { ...panelIn(a, bare, before, opened), ...diff(a, alike ? [opened, idle!.opened!] : [opened]) };
+    previous = a.whole;
+    shots.set(a.stamp, [...(shots.get(a.stamp) ?? []), picture]);
+  });
+  let others = 0,
+    left = false;
+  await split(reels.plain, (a, bare, before, opened) => {
+    if (panelIn(a, bare, before, opened).gone >= 0.9) left = true;
+    else if (!same(a, opened)) others++;
+  });
+  const ends = [];
+  for (const w of walks) {
+    if (!w) {
+      ends.push(null);
+      continue;
+    }
+    const [bare, before, opened, last] = await Promise.all(w.map(data => read(data, false)));
+    ends.push(panelIn(last!, bare!, before!, opened!));
+  }
+  return {
+    shots: [...shots],
+    ready: film.ready,
+    still: film.still,
+    others: left ? others : null,
+    ends,
+    idle: idle && {
+      alike: !!alike,
+      still: quiet && idle.still && arrived.size > 2,
+      blindMs: Math.round(blind),
+    },
+  };
+}
+
+const round = (n: number) => Math.round(n * 10) / 10;
+/** The copies of one page that are open now. Work that runs out of time must not go on beside the next page. */
+interface Copies {
+  readonly open: Set<BrowserContext>;
+  over: boolean;
+}
 async function fork<T>(
   browser: Browser,
+  copies: Copies,
   url: string,
   vp: [number, number],
-  clock: string | null,
   run: (page: Page) => Promise<T>,
 ): Promise<T> {
+  if (copies.over) throw new Error("deadline");
   const ctx = await browser.newContext({ viewport: { width: vp[0], height: vp[1] }, reducedMotion: "reduce" });
+  copies.open.add(ctx);
   try {
+    if (copies.over) throw new Error("deadline");
     const page = await ctx.newPage();
     page.setDefaultTimeout(10000);
-    if (clock) await page.addInitScript(clock);
     await page.addInitScript(NATIVE);
     await page.goto(url);
     await page.evaluate(PROBE);
-    await wait(page, clock, 200);
+    await page.waitForTimeout(200);
     return await run(page);
   } finally {
     await ctx.close();
+    copies.open.delete(ctx);
   }
 }
-const wait = (page: Page, clock: string | null, ms: number) =>
-  clock ? page.evaluate(`__clock.step(${ms})`) : page.waitForTimeout(ms);
 
 const EMPTY = {
-  v: 3 as const,
+  v: 4 as const,
   role: "",
   modal: false,
-  focusables: 0,
-  opened: false,
   entry: "outside" as const,
   entryWatchedMs: 0,
-  backward: [],
-  forward: [],
-  escape: [],
-  watchedMs: 0,
-  end: null,
-  paint: { status: "none" as const, samples: [] },
-  requests: 0,
+  backward: null,
+  forward: null,
+  plain: null,
+  film: null,
 };
 
 // Real time only bounds the work. A run that hits the bound is unknown, never a verdict.
@@ -234,18 +446,26 @@ export async function tracePanel(
   url: string,
   id: string,
   vp: [number, number],
-  clock: Clock,
   limitMs = 20000,
 ): Promise<PanelTrace> {
-  const base = { ...EMPTY, clock, page: id, viewport: vp.join("x") };
+  const base = { ...EMPTY, page: id, viewport: vp.join("x") };
+  // At 3840 by 2160 one copy streams about 600 MB of pictures, which can take the whole browser down.
+  if (vp[0] * vp[1] > 2560 * 1600) return { ...base, unknown: "viewport-too-large" };
+  const copies: Copies = { open: new Set(), over: false },
+    tooLate = { ...base, unknown: "deadline" };
+  const work = record(browser, copies, url, vp).then(
+    part => (copies.over ? tooLate : { ...base, ...part }),
+    e => (copies.over ? tooLate : { ...base, unknown: String(e.message).split("\n")[0]!.slice(0, 90) }),
+  );
   let timer: any;
   const late = new Promise<PanelTrace>(r => {
-    timer = setTimeout(() => r({ ...base, unknown: "deadline" }), limitMs);
+    timer = setTimeout(() => {
+      copies.over = true;
+      for (const c of copies.open) c.close().catch(() => {});
+      // A browser that cannot even close a page must not hold up the run.
+      timer = setTimeout(() => r(tooLate), 5000);
+    }, limitMs);
   });
-  const work = record(browser, url, vp, clock === "owned" ? CLOCK : null).then(
-    part => ({ ...base, ...part }),
-    e => ({ ...base, unknown: String(e.message).split("\n")[0]!.slice(0, 90) }),
-  );
   try {
     return await Promise.race([work, late]);
   } finally {
@@ -253,285 +473,181 @@ export async function tracePanel(
   }
 }
 
-type Part = Partial<PanelTrace> & { unknown: string | null };
-
-// Draws the page's own time into a corner on every frame, so a streamed picture says which frame it shows.
-// One white and one black cell come first, because a dialog's backdrop can darken the corner.
-const STAMP = `(() => {
-  const c = document.createElement('canvas'), g = c.getContext('2d'), size = document.createElement('div'), ticks = [], { now, raf } = __native
-  c.width = 144; c.height = 8
-  c.style.cssText = 'position:fixed;left:0;bottom:0;width:144px;height:8px;margin:0;z-index:2147483647;pointer-events:none'
-  size.style.cssText = 'position:fixed;left:0;top:-9px;height:1px'
-  document.documentElement.append(c, size)
-  // A blinking text cursor is not feedback.
-  const still = new CSSStyleSheet()
-  still.replaceSync('* { caret-color: transparent !important }')
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, still]
-  const frame = () => {
-    const t = Math.round(now()) % 65536
-    for (let i = 0; i < 18; i++) { g.fillStyle = ((t << 2) | 1) >> i & 1 ? '#fff' : '#000'; g.fillRect(i * 8, 0, 8, 8) }
-    ticks.push({ t, open: null })
-    size.style.width = ticks.length % 2 + 1 + 'px'
-    raf(frame)
-  }
-  // The browser calls this after the frame's scripts and layout and before it paints, so this is the state in the picture.
-  new ResizeObserver(() => { if (ticks.length) ticks.at(-1).open = __obs.panel ? __obs.open() !== false : true }).observe(size)
-  window.__stamp = { ticks, key: null }
-  // Safari opens the panel with a key too, so the last key counts.
-  addEventListener('keydown', () => { __stamp.key = now() }, true)
-  frame()
-})()`;
-interface Tick {
-  readonly t: number;
-  /** Whether the frame showed the panel open. `null` when the browser never got to paint it. */
-  readonly open: boolean | null;
-}
-interface Film {
-  readonly ticks: Tick[];
-  readonly key: number;
-  readonly frames: string[];
-}
-
-async function record(browser: Browser, url: string, vp: [number, number], clock: string | null): Promise<Part> {
-  const look = (page: Page) => page.evaluate("__obs.look()") as Promise<Frame>;
+async function record(
+  browser: Browser,
+  copies: Copies,
+  url: string,
+  vp: [number, number],
+): Promise<Partial<PanelTrace> & { unknown: string | null }> {
   // Safari on macOS reaches buttons with Option+Tab.
   const tab = browser.browserType().name() === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-  const open = async (page: Page, first?: (page: Page) => Promise<unknown>): Promise<any> => {
-    if (!(await page.evaluate("__obs.find()"))) return null;
-    const at = (await page.evaluate(
-      "(() => { const t = __obs.trigger; t.scrollIntoView({ block: 'nearest', behavior: 'instant' }); t.focus(); const r = t.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()",
-    )) as [number, number];
-    await first?.(page);
-    // A mouse press on Safari for macOS takes focus off a native button, so open it with Enter there.
-    if (tab === "Alt+Tab" && (await page.evaluate("__obs.trigger.matches('button,a[href],summary')")))
-      await page.keyboard.press("Enter");
-    else await page.mouse.click(at[0], at[1]);
-    await wait(page, clock, 50);
-    const info = (await page.evaluate("__obs.bind()")) as any;
-    if (!info) return null;
-    // A dialog may move focus in a little later.
-    let entry = (await look(page)).focus,
-      entryWatchedMs = 50;
-    for (; /dialog/.test(info.role) && entry !== "inside" && entryWatchedMs < WATCH_MS; entryWatchedMs += 50) {
-      await wait(page, clock, 50);
-      entry = (await look(page)).focus;
-    }
-    return { ...info, entry, entryWatchedMs };
-  };
-  const opened = <T>(then: (page: Page, info: any) => Promise<T>, first?: (page: Page) => Promise<unknown>) =>
-    fork(browser, url, vp, clock, async page => {
-      const info = await open(page, first);
-      return info ? then(page, info) : null;
+  const focus = (page: Page) => page.evaluate("__obs.focus()") as Promise<Focus>;
+  /** Opens the panel in a new copy. A dialog may move focus in a little later, or lose it again. */
+  const opened = <T>(
+    settle: "all" | "inside",
+    then: (page: Page, info: any) => Promise<T>,
+    ready: (page: Page, focused: boolean) => Promise<unknown>,
+  ) =>
+    fork(browser, copies, url, vp, async page => {
+      if (!(await page.evaluate("__obs.find()"))) return null;
+      await page.evaluate("__obs.trigger.scrollIntoView({ block: 'nearest', behavior: 'instant' })");
+      await ready(page, false);
+      const at = (await page.evaluate(
+        "(() => { const t = __obs.trigger; t.focus({ preventScroll: true }); const r = t.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()",
+      )) as [number, number];
+      await ready(page, true);
+      // A mouse press on Safari for macOS takes focus off a native button, so open it with Enter there.
+      if (tab === "Alt+Tab" && (await page.evaluate("__obs.trigger.matches('button,a[href],summary')")))
+        await page.keyboard.press("Enter");
+      else await page.mouse.click(at[0], at[1]);
+      const start = performance.now();
+      await page.waitForTimeout(50);
+      const info = (await page.evaluate("__obs.bind()")) as any;
+      if (typeof info === "string") throw new Error(info);
+      let entry = await focus(page);
+      while (
+        /dialog/.test(info.role) &&
+        performance.now() - start < WATCH_MS &&
+        (settle === "all" || entry !== "inside")
+      ) {
+        await page.waitForTimeout(50);
+        entry = await focus(page);
+      }
+      if ((await page.evaluate("__obs.open()")) !== true) return null;
+      return then(page, { ...info, entry, entryWatchedMs: Math.floor(performance.now() - start) });
     });
-  const keys = async (key: string, n: number) =>
-    (await opened(async page => {
-      const out: Frame["focus"][] = [];
-      for (let i = 0; i < n; i++) {
-        let f: Frame["focus"] = "chrome";
+
+  /** Presses Tab until focus comes back to an element it was on before, and then watches where it stays. */
+  const walk = async (key: string) => {
+    // An option that changes nothing in the page. Hiding the text cursor would add a style element.
+    const shoot = async (page: Page) =>
+      (await page.screenshot({ animations: "allow", caret: "initial" })).toString("base64");
+    const shots: string[] = [];
+    const go = async (page: Page) => {
+      shots.push(await shoot(page));
+      const look = (restMs: number) =>
+        page.evaluate(`({ ...__obs.stop(), restMs: ${Math.floor(restMs)} })`) as Promise<Stop>;
+      const stops = [await look(0)];
+      for (let round = false; !round && stops.length < 40 && stops.at(-1)!.focus === "inside"; ) {
+        let now: Stop, at: number;
         // Leaving the page for the browser's own controls is one step on the way round.
-        for (let tries = 0; tries < 2 && f === "chrome"; tries++) {
+        for (let tries = 0; ; tries++) {
+          await page.evaluate("__obs.ready()");
+          at = performance.now();
           await page.keyboard.press(key);
-          await wait(page, clock, 17);
-          f = (await look(page)).focus;
+          await page.waitForTimeout(17);
+          now = await look(17);
+          if (now.focus !== "chrome" || tries > 1) break;
         }
-        out.push(f);
-        if (f !== "inside") break;
+        while (now.focus !== "inside" && now.restMs < WATCH_MS) {
+          await page.waitForTimeout(50);
+          now = { ...(await look(performance.now() - at)), moved: now.moved };
+        }
+        round = now.moved !== "unseen" && stops.some(s => s.at === now.at);
+        stops.push(now);
       }
-      return out;
-    })) ?? [];
-
-  const escapeRun = () => {
-    let before: Shot;
-    return opened(
-      async (page, { box, ...info }) => {
-        const open = await shoot(page),
-          end = async () => ending(before, open, await shoot(page), box, ...vp);
-        let requests = 0;
-        page.on("request", () => requests++);
-        if (!clock) {
-          await page.evaluate("__obs.watch()");
-          await page.keyboard.press("Escape");
-          const { log, watchedMs } = (await page.evaluate("__obs.done")) as any;
-          const frames = (log as Frame[]).map(f => ({ ...f, t: round(f.t), early: round(f.early) }));
-          return { info, frames, watchedMs: Math.floor(watchedMs), end: await end(), requests };
-        }
-        const { t: t0, later } = await look(page);
-        await page.keyboard.press("Escape");
-        // Every timer, frame and animation end is one event. Record the panel when an event changed it, at that event's own time.
-        const log = (await page.evaluate(`(async () => {
-        const log = []; let last = ''
-        const note = () => { const f = __obs.look(), k = f.open + f.focus; if (k !== last) { last = k; log.push(f) } }
-        note(); __clock.onevent = note; await __clock.step(${WATCH_MS}); note(); return log
-      })()`)) as Frame[];
-        const frames = log.map(f => ({ ...f, t: round(f.t - t0), later: Math.round(f.later - later) }));
-        return { info, frames, watchedMs: WATCH_MS, end: await end(), requests };
-      },
-      async page => (before = await shoot(page)),
-    );
+      if (stops.at(-1)!.focus === "inside") {
+        const at = performance.now();
+        await page.waitForTimeout(WATCH_MS);
+        stops.push({ ...(await look(performance.now() - at)), moved: "unseen" });
+      }
+      return { stops, shots: [...shots, await shoot(page)] };
+    };
+    return opened("inside", go, async page => shots.push(await shoot(page)));
   };
 
-  // The same instant of three copies: Escape, an idle key, and no key. Background motion is in all of them, and a page that reacts to any key is in the first two.
-  const ownedPaint = async (closedAt: number): Promise<Paint> => {
-    const finished = Promise.withResolvers<void>();
-    const copies = ["Escape", "F9", null].map(key => {
-      const ready = Promise.withResolvers<{ page: Page; before: Shot; t0: number; frozen: boolean }>();
-      const run = opened(async page => {
-        const before = await shoot(page),
-          { t: t0 } = await look(page);
-        // The clock stands still here, so the picture must too. A video or a worker would keep moving.
-        const frozen = !!key || (await page.waitForTimeout(60), same(before, await shoot(page), ...vp));
-        if (key) await page.keyboard.press(key);
-        ready.resolve({ page, before, t0, frozen });
-        await finished.promise;
-        return true;
-      });
-      run.then(ran => ran || ready.reject(new Error("panel-not-opened")), ready.reject);
-      return { ready: ready.promise, run };
-    });
-    try {
-      const [pressed, idle, none] = (await Promise.all(copies.map(c => c.ready))) as [any, any, any];
-      if (!none.frozen) return unusable("moves-in-real-time");
-      if (![idle, none].every(c => same(pressed.before, c.before, ...vp))) return unusable("copies-differ");
-      const samples: PaintSample[] = [];
-      for (let n = 1; n * FRAME < closedAt; n++) {
-        // Just after a frame, because that is what a 60 Hz screen shows. A state that lives only between two frames is never seen.
-        const at = (Math.floor(pressed.t0 / FRAME) + n) * FRAME + 0.01;
-        await Promise.all([pressed, idle, none].map(c => c.page.evaluate(`__clock.stepTo(${at})`)));
-        if (!(await look(pressed.page)).open) break;
-        const [a, b] = await Promise.all([shoot(pressed.page), shoot(idle.page)]);
-        if (a.png.equals(b.png)) continue;
-        const sample = compare(at - pressed.t0, a, [b, await shoot(none.page)], ...vp);
-        if (sample) samples.push(sample);
-        // This many changed pixels settle the question under any plausible rule, so stop early.
-        if (sample && sample.changed.slice(2).reduce((x, y) => x + y) >= 200) return { status: "some", samples };
-      }
-      return { status: "all", samples };
-    } finally {
-      finished.resolve();
-      await Promise.allSettled(copies.map(c => c.run));
-    }
-  };
-
-  const unusable = (why: string): Paint => ({ status: "unusable", why, samples: [] });
-  // Real time cannot be stopped for a picture, so take the frames that the browser itself streams.
-  const film = async (key: string): Promise<Film | null> => {
-    const frames: string[] = [];
-    // A busy computer streams few pictures, so wait for pictures and not for a time.
+  /** Presses a key in a new copy while the browser streams its pictures. */
+  const reel = (key: string, stamped: boolean) => {
+    const pictures: string[] = [];
+    const now = (page: Page) => (stamped ? (page.evaluate("__native.now()") as Promise<number>) : pictures.length);
+    let focused = 0,
+      clicked = 0;
+    // A busy computer streams few pictures, so wait for pictures and not for a time. Without a stamp a page at rest streams none.
     const more = async (page: Page) => {
-      const from = frames.length;
-      for (let i = 0; i < 60 && frames.length < from + 5; i++) await page.waitForTimeout(25);
+      const from = pictures.length;
+      if (!stamped) await page.waitForTimeout(100);
+      else for (let i = 0; i < 60 && pictures.length < from + 5; i++) await page.waitForTimeout(25);
     };
     return opened(
-      async page => {
+      stamped ? "inside" : "all",
+      async (page, info) => {
         await more(page);
+        const arrived = pictures.length;
+        await page.evaluate(`__obs.watch('${key}')`);
         await page.keyboard.press(key);
-        // The idle copy is watched as long as any close may take, so that slow changes elsewhere show up.
-        if (key === "F9") await page.waitForTimeout(WATCH_MS);
-        else await page.waitForFunction("__obs.open() === false", undefined, { timeout: WATCH_MS }).catch(() => {});
+        const { log, watchedMs, key: at } = (await page.evaluate("__obs.done")) as any;
+        // On a busy computer the only picture of a silent close can come late.
+        const silent = () => !stamped && pictures.length === arrived && log.some((f: Look) => !f.open);
+        for (let i = 0; i < 60 && silent(); i++) await page.waitForTimeout(25);
         await more(page);
-        const { ticks, key: at } = (await page.evaluate("__stamp")) as any;
+        const ticks = stamped ? ((await page.evaluate("__stamp")) as Tick[]) : null;
         await page.screencast.stop();
-        return { ticks, key: at, frames };
+        const escape = (log as Look[]).map(f => ({ ...f, t: round(f.t), early: round(f.early) }));
+        const times = { focused, clicked, pressed: stamped ? at : arrived };
+        return { info, reel: { escape, watchedMs: Math.floor(watchedMs), pictures, ticks, ...times } as Reel };
       },
-      async page => {
-        await page.evaluate(STAMP);
-        await page.screencast.start({
-          onFrame: f => void frames.push(f.data.toString("base64")),
-          size: { width: vp[0], height: vp[1] },
-          quality: 100,
-        });
+      async (page, hasFocus) => {
+        if (!hasFocus) {
+          if (stamped && !(await page.evaluate(STAMP))) throw new Error("corner-taken");
+          const onFrame = (f: { data: Buffer }) => void pictures.push(f.data.toString("base64"));
+          await page.screencast.start({ onFrame, size: { width: vp[0], height: vp[1] }, quality: 100, fps: 60 });
+        }
+        await more(page);
+        if (hasFocus) clicked = await now(page);
+        else focused = await now(page);
       },
     );
   };
-  const realPaint = async (): Promise<Paint> => {
-    const [pressed, idle] = await Promise.all([film("Escape"), film("F9")]);
-    if (!pressed || !idle) return unusable("panel-not-opened");
-    const page = await browser.newPage();
-    try {
-      await page.evaluate(`window.__film = { diff: ${diff}, shots: {}, async add(name, data) {
-        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), image = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
-        const c = document.createElement('canvas'), { width: w, height: h } = image
-        c.width = w; c.height = h
-        const g = c.getContext('2d', { willReadFrequently: true })
-        g.drawImage(image, 0, 0)
-        const x = g.getImageData(0, 0, w, h).data
-        const cell = (i) => x[((h - 4) * w + i * 8 + 4) * 4], middle = (cell(0) + cell(1)) / 2
-        let t = 0
-        for (let i = 0; i < 16; i++) if (cell(i + 2) > middle) t |= 1 << i
-        // The stamp itself, with the blocks that JPEG blends it into.
-        for (let y = h - 16; y < h; y++) x.fill(0, y * w * 4, (y * w + 160) * 4)
-        __film.shots[name] = { x, w, h }
-        return t
-      }, compare(name, controls) { const s = __film.shots, a = s[name]; return __film.diff(a.x, controls.map((c) => s[c].x), a.w, a.h) } }`);
-      // The last frames before the key and, for the idle key, the last frames of all.
-      const load = async (name: string, f: Film) => {
-        const times: number[] = [];
-        for (const [i, data] of f.frames.entries())
-          times.push(await page.evaluate(([n, d]) => (window as any).__film.add(n, d), [`${name}${i}`, data] as const));
-        return times;
-      };
-      const [times, idleTimes] = [await load("p", pressed), await load("i", idle)];
-      const same = async (a: string, b: string) => !(await differs(a, [b])).changed.slice(1).some(Boolean);
-      const differs = (name: string, controls: string[]) =>
-        page.evaluate(([n, c]) => (window as any).__film.compare(n, c), [name, controls] as const) as Promise<
-          ReturnType<typeof diff>
-        >;
-      const between = (name: string, all: number[], from: number, to: number) =>
-        all.flatMap((t, i) => (t > from && t <= to ? [`${name}${i}`] : []));
-      const before = between("p", times, 0, pressed.key).slice(-3),
-        was = between("i", idleTimes, 0, idle.key).slice(-3),
-        // The page has 100 ms to react to the idle key and must then stand still.
-        settled = between("i", idleTimes, idle.key + 100, Infinity);
-      if ([before, was, settled].some(some => some.length < 3)) return unusable("no-frames");
-      for (const some of [before, was, settled])
-        for (const name of some.slice(1)) if (!(await same(name, some[0]!))) return unusable("background-moves");
-      if (!(await same(before[0]!, was[0]!))) return unusable("copies-differ");
-      const samples: PaintSample[] = [];
-      let missed = false;
-      for (const tick of pressed.ticks.filter(k => k.t > pressed.key)) {
-        if (tick.open === false) break;
-        // The browser can move an animation on while the page is busy, so one stamp may be on several pictures.
-        const shown = times.flatMap((t, i) => (t === tick.t ? [`p${i}`] : []));
-        if (tick.open === null || !shown.length) missed = true;
-        else
-          for (const name of shown) {
-            const { changed, box } = await differs(name, [before[0]!, settled[0]!]);
-            if (changed.some(Boolean)) samples.push({ t: round(tick.t - pressed.key), changed, box });
-          }
-      }
-      return { status: missed ? "some" : "all", samples };
-    } finally {
-      await page.close();
-    }
+  const doubt = (r: Reel) => Math.max(0, ...r.escape.map(f => f.early));
+  /** A busy computer also makes the page late. Look again and keep the run with less doubt. */
+  const sure = async (stamped: boolean) => {
+    const first = await reel("Escape", stamped);
+    if (!first || doubt(first.reel) < 50 + 2 * FRAME) return first;
+    const again = await reel("Escape", stamped);
+    return again && doubt(again.reel) < doubt(first.reel) ? again : first;
   };
 
-  const doubt = (r: { frames: Frame[] }) => Math.max(0, ...r.frames.map(f => f.early + f.later));
-  let first = await escapeRun();
-  if (!first) return { unknown: "panel-not-opened" };
-  // A busy computer also makes the page late. Look again and keep the run with less doubt.
-  if (doubt(first) >= 50 + 2 * FRAME) {
-    const again = await escapeRun();
-    if (again && doubt(again) < doubt(first)) first = again;
+  const [plain, film] = await Promise.all([sure(false), sure(true)]);
+  if (!plain || !film) return { unknown: "panel-not-opened" };
+  const { box, ...info } = plain.info,
+    trap = info.modal && info.entry === "inside",
+    // Only a close that took longer than a frame can have shown something.
+    slow = film.reel.escape.some(f => !f.open && f.t > 17);
+  const [idle, backward, forward] = await Promise.all([
+    slow ? reel("F9", true) : null,
+    trap ? walk(`Shift+${tab}`) : null,
+    trap ? walk(tab) : null,
+  ]);
+  const page = await browser.newPage();
+  try {
+    const seen = await page.evaluate(develop, [
+      { film: film.reel, idle: idle && idle.reel, plain: plain.reel },
+      [backward, forward].map(w => w && w.shots),
+      box,
+    ] as [any, any, number[]]);
+    const { pressed: key } = film.reel,
+      shots = new Map(seen.shots as [number, Picture[]][]);
+    const frames = seen.ready
+      ? film.reel
+          .ticks!.filter(k => (k.t ?? k.next ?? 0) > key && k.next !== null)
+          .map(k => ({
+            t: round((k.t ?? k.next!) - key),
+            next: round(k.next! - key),
+            open: k.t === null ? null : k.open,
+            stayed: k.stayed,
+            pictures: shots.get(k.stamp) ?? [],
+          }))
+      : [];
+    const only = ({ escape, watchedMs }: Reel): Copy => ({ escape, watchedMs });
+    return {
+      ...info,
+      backward: backward && { stops: backward.stops, end: seen.ends[0]! },
+      forward: forward && { stops: forward.stops, end: seen.ends[1]! },
+      plain: { ...only(plain.reel), others: seen.others },
+      film: { ...only(film.reel), frames, still: seen.still, idle: seen.idle },
+      unknown: null,
+    };
+  } finally {
+    await page.close();
   }
-  const { info, frames, watchedMs, end, requests } = first;
-  const closed = frames.find(f => !f.open);
-  // Record paint for every close that took longer than a frame. The recorder knows no deadline, so a new rule can be replayed on old traces.
-  const paint: Paint =
-    closed && closed.t > 17 ? await (clock ? ownedPaint(closed.t) : realPaint()) : { status: "none", samples: [] };
-  const trap = info.modal && info.entry === "inside",
-    // One step more than there are stops goes all the way round.
-    steps = Math.min(info.focusables + 1, 40);
-  const [backward, forward] = trap ? await Promise.all([keys(`Shift+${tab}`, steps), keys(tab, steps)]) : [[], []];
-  return {
-    ...info,
-    opened: true,
-    backward,
-    forward,
-    escape: frames,
-    watchedMs,
-    end,
-    paint,
-    requests,
-    unknown: null,
-  };
 }

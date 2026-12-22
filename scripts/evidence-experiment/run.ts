@@ -11,7 +11,16 @@ import { KikuOracleEngine } from "../../src/oracle.ts";
 import { measureClipping } from "./clip.ts";
 import { judge, type Verdict } from "./judge.ts";
 import { CLIPS, FADES, KNOWN, knownPage, type Known } from "./pages.ts";
-import { tracePanel, type Clock, type PanelTrace } from "./trace.ts";
+import {
+  tracePanel,
+  type Copy,
+  type Film,
+  type Painted,
+  type PanelTrace,
+  type Picture,
+  type Stop,
+  type Walk,
+} from "./trace.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const ENGINES = { chromium, firefox, webkit };
@@ -47,10 +56,9 @@ async function pool<T, R>(
 }
 
 const CODES = ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE", "ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"];
-const LATE = "ESCAPE_NOT_CLOSED";
-const CLOCKS = ["real", "owned"] as const;
-type Traces = Record<Clock, PanelTrace>;
-type Case = Known & { name: Engine; traces: Traces };
+const [ENTRY, TRAP, LATE, LOST] = CODES as [string, string, string, string];
+type Case = Known & { name: Engine; trace: PanelTrace };
+type Judge = typeof judge;
 let failures = 0;
 const fail = (...what: unknown[]) => {
   failures++;
@@ -58,20 +66,32 @@ const fail = (...what: unknown[]) => {
 };
 
 /** Checks every rule by itself, so one open rule cannot hide a wrong answer in another. */
-function grade(verdicts: Verdict[], want: string, allowed: readonly string[] = []) {
+function grade(verdicts: Verdict[], want: string, open: Record<string, readonly string[]> = {}) {
   const wrong: string[] = [];
-  let open = false;
+  let undecided = false;
   for (const code of CODES) {
     const bad = want.split(",").includes(code),
       v = verdicts.find(x => x.code === code);
     if (v?.state === "unknown") {
-      open = true;
-      if (!allowed.includes(v.reason!)) wrong.push(`${code} unknown ${v.reason}`);
-    } else if (bad !== (v?.state === "violated") && !(code === "FOCUS_NOT_RESTORED" && !v && open))
-      wrong.push(`${code} ${v?.state ?? "missing"}`);
+      undecided = true;
+      if (!open[code]?.includes(v.reason!)) wrong.push(`${code} unknown ${v.reason}`);
+    } else if (bad !== (v?.state === "violated")) {
+      // Focus return is asked only once the panel is gone.
+      const early = code === LOST && !v && verdicts.find(x => x.code === LATE)?.state === "unknown";
+      if (!early) wrong.push(`${code} ${v?.state ?? "missing"}`);
+    }
   }
-  return { wrong, open };
+  return { wrong, undecided };
 }
+/** Firefox and WebKit stream about 25 pictures a second, so there a page may leave more open. */
+const openFor = (k: Known, name: Engine) =>
+  Object.fromEntries(CODES.map(c => [c, [...(k.open?.[c] ?? []), ...((name !== "chromium" && k.slow?.[c]) || [])]]));
+
+/** How many frames of an open panel arrived as a picture. */
+const captured = (traces: PanelTrace[]) => {
+  const open = traces.flatMap(t => t.film?.frames.filter(f => f.open) ?? []);
+  return `${open.filter(f => f.pictures.length).length} of ${open.length}`;
+};
 
 async function known() {
   const server = serve(path => {
@@ -79,83 +99,76 @@ async function known() {
     if (how === "wait") return Bun.sleep(Number(ms)).then(() => new Response("ok"));
     return how && ms ? page(knownPage(how, ms)) : undefined;
   });
-  const cases = (
-    await Promise.all(
-      engines.map(async name => {
-        const browser = await launch(name),
-          seconds: Record<string, number> = {};
-        const timed = async <R>(what: string, workers: number, run: (k: Known, url: string) => Promise<R>) => {
-          const start = performance.now();
-          const got = await pool(KNOWN, workers, k => run(k, `${server.url}${k.how}/${k.ms}`));
-          seconds[what] = Math.round((performance.now() - start) / 1000);
-          return got;
-        };
-        const one = (clock: Clock) => (k: Known, url: string) =>
-          tracePanel(browser, url, `${name} ${k.how} ${k.ms}`, [800, 600], clock);
-        // Four busy pages were too many for Firefox.
-        const workers = name === "firefox" ? 3 : 5;
-        const real = await timed("real", workers, one("real"));
-        // Chromium streams every frame, so there a missed picture is not a reason to leave a rule open.
-        const allowed = (k: Known) => k.real?.filter(r => name !== "chromium" || r !== "paint-undersampled");
-        // A crowded computer can leave a rule open. Look again with nothing else running. A wrong answer gets no second look.
-        for (const [i, k] of KNOWN.entries())
-          for (let look = 0; look < 2; look++) {
-            const { wrong } = grade(judge(real[i]!), k.want, allowed(k));
-            if (!wrong.length || !wrong.every(w => w.includes(" unknown "))) break;
-            console.log("  recorded again", name, k.how, k.ms, wrong.join(", "));
-            real[i] = await one("real")(k, `${server.url}${k.how}/${k.ms}`);
-          }
-        const owned = await timed("owned", workers, one("owned"));
-        const clips = await pool(CLIPS, 2, async c => {
-          const p = await browser.newPage();
-          await p.setContent(c.html);
-          const got = await measureClipping(p, "#m");
-          await p.close();
-          return got;
-        });
-        await browser.close();
-        const spare = Array.from({ length: 3 }, () => new KikuOracleEngine({ browser: name }));
-        const current = await timed("current", spare.length, async (_, url) => {
-          const engine = spare.pop()!;
-          try {
-            return await currentAnswer(engine, url);
-          } finally {
-            spare.push(engine);
-          }
-        });
-        await Promise.all(spare.map(e => e.close()));
+  const measure = async (name: Engine) => {
+    const browser = await launch(name);
+    const timed = async <R>(workers: number, run: (k: Known, url: string) => Promise<R>) => {
+      const start = performance.now();
+      const got = await pool(KNOWN, workers, k => run(k, `${server.url}${k.how}/${k.ms}`));
+      return [got, Math.round((performance.now() - start) / 1000)] as const;
+    };
+    const record = (k: Known, url: string) => tracePanel(browser, url, `${name} ${k.how} ${k.ms}`, [800, 600]);
+    const [traces, seconds] = await timed(name === "firefox" ? 2 : 5, record);
+    console.log(name, "pictures of an open panel", captured(traces));
+    // A crowded computer can leave a rule open. Look again with nothing else running. A wrong answer gets no second look.
+    for (const [i, k] of KNOWN.entries())
+      for (let look = 0; look < 2; look++) {
+        const { wrong } = grade(judge(traces[i]!), k.want, openFor(k, name));
+        if (!wrong.length || !wrong.every(w => w.includes(" unknown "))) break;
+        console.log("  recorded again", name, k.how, k.ms, wrong.join(", "));
+        traces[i] = await record(k, `${server.url}${k.how}/${k.ms}`);
+      }
+    const clips = await pool(CLIPS, 2, async c => {
+      const p = await browser.newPage();
+      await p.setContent(c.html);
+      const got = await measureClipping(p, "#m");
+      await p.close();
+      return got;
+    });
+    await browser.close();
+    const spare = Array.from({ length: 3 }, () => new KikuOracleEngine({ browser: name }));
+    const [current, currentSeconds] = await timed(spare.length, async (_, url) => {
+      const engine = spare.pop()!;
+      try {
+        return await currentAnswer(engine, url);
+      } finally {
+        spare.push(engine);
+      }
+    });
+    await Promise.all(spare.map(e => e.close()));
 
-        const table: Record<string, object> = {};
-        const add = (what: string, strict: boolean, check: (k: Known, i: number) => ReturnType<typeof grade>) => {
-          const count = { right: 0, wrong: 0, unknown: 0 };
-          KNOWN.forEach((k, i) => {
-            const { wrong, open } = check(k, i);
-            count[wrong.length ? "wrong" : open ? "unknown" : "right"]++;
-            if (wrong.length) (strict ? fail : console.log)("  wrong", name, what, k.how, k.ms, wrong.join(", "));
-          });
-          table[what] = { ...count, seconds: seconds[what] };
-        };
-        // Only the browser's own clock gives verdicts in this design, so only its errors fail the run.
-        add("real", true, (k, i) => grade(judge(real[i]!), k.want, allowed(k)));
-        add("owned", false, (k, i) => grade(judge(owned[i]!), k.want, k.owned));
-        add("current", false, (k, i) => {
-          const { codes, partial } = current[i]!;
-          return { wrong: partial || codes === k.want ? [] : [`[${codes}] instead of [${k.want}]`], open: partial };
-        });
-        CLIPS.forEach((c, i) => {
-          const got = clips[i]!.status === "unknown" ? null : clips[i]!.lostPx;
-          if (got !== c.lost) fail(name, "clipping", c.name, `expected ${c.lost} got ${got}`);
-        });
-        console.log(name, `${KNOWN.length} pages and ${CLIPS.length} clips`);
-        console.table(table);
-        return KNOWN.map((k, i) => ({ ...k, name, traces: { real: real[i]!, owned: owned[i]! } })) as Case[];
-      }),
-    )
-  ).flat();
+    const table: Record<string, object> = {};
+    const add = (what: string, time: number, check: (k: Known, i: number) => ReturnType<typeof grade>) => {
+      const count = { right: 0, wrong: 0, unknown: 0 };
+      KNOWN.forEach((k, i) => {
+        const { wrong, undecided } = check(k, i);
+        count[wrong.length ? "wrong" : undecided ? "unknown" : "right"]++;
+        // Only the new design must be right here. The errors of the current engine are findings.
+        if (wrong.length) (what === "trace" ? fail : console.log)("  wrong", name, what, k.how, k.ms, wrong.join(", "));
+      });
+      table[what] = { ...count, seconds: time };
+    };
+    add("trace", seconds, (k, i) => grade(judge(traces[i]!), k.want, openFor(k, name)));
+    add("current", currentSeconds, (k, i) => {
+      const { codes, partial } = current[i]!;
+      return {
+        wrong: partial || codes === k.want ? [] : [`[${codes}] instead of [${k.want}]`],
+        undecided: partial,
+      };
+    });
+    CLIPS.forEach((c, i) => {
+      const got = clips[i]!.status === "unknown" ? null : clips[i]!.lostPx;
+      if (got !== c.lost) fail(name, "clipping", c.name, `expected ${c.lost} got ${got}`);
+    });
+    console.log(name, `${KNOWN.length} pages and ${CLIPS.length} clips`);
+    console.table(table);
+    return KNOWN.map((k, i) => ({ ...k, name, trace: traces[i]! })) as Case[];
+  };
+  const cases = (await Promise.all(engines.filter(e => e !== "firefox").map(measure))).flat();
+  // Firefox is the slowest to record, so nothing else runs beside it.
+  if (engines.includes("firefox")) cases.push(...(await measure("firefox")));
   server.stop(true);
   if (process.env.TRACES) writeFileSync(process.env.TRACES, JSON.stringify(cases));
-  deadlines(cases);
-  laws(cases);
+  replay(cases);
   await mutants(cases);
 }
 
@@ -165,110 +178,307 @@ async function currentAnswer(engine: KikuOracleEngine, url: string) {
   return { codes, partial: !!report.partial };
 }
 
-// One recording answers any deadline, so ask it 100 of them.
-function deadlines(cases: Case[]) {
-  const table: Record<string, object> = {};
-  for (const clock of CLOCKS) {
-    let right = 0,
-      wrong = 0,
-      undecided = 0;
-    const start = performance.now();
-    for (let cap = 251; cap <= 449; cap += 2)
-      for (const k of cases.filter(k => k.how in FADES)) {
-        const v = judge(k.traces[clock], cap).find(x => x.code === LATE)!;
-        if (v.state === "unknown") undecided++;
-        else if ((v.state === "violated") === k.ms > cap) right++;
-        else wrong++;
-      }
-    table[clock] = { right, wrong, undecided, ms: +(performance.now() - start).toFixed(1) };
-    if (wrong && clock === "real") fail("deadlines", clock, wrong);
+type Take = (t: PanelTrace) => PanelTrace;
+const film =
+  (change: (f: Film) => Partial<Film>): Take =>
+  t =>
+    t.film ? { ...t, film: { ...t.film, ...change(t.film) } } : t;
+const pictures = (which: (f: Painted, all: Film) => boolean, change: (p: Picture) => Picture | null) =>
+  film(all => ({
+    frames: all.frames.map(f => (which(f, all) ? { ...f, pictures: f.pictures.flatMap(p => change(p) ?? []) } : f)),
+  }));
+const walks =
+  (change: (w: Walk) => Walk): Take =>
+  t => ({ ...t, backward: t.backward && change(t.backward), forward: t.forward && change(t.forward) });
+const stops = (change: (s: Stop) => Stop) => walks(w => ({ ...w, stops: w.stops.map(change) }));
+const blank = (p: Picture) => ({ ...p, gone: 0, there: 0 });
+/** When a copy closed for good. */
+const closed = (c: Copy) =>
+  c.escape.at(-1)!.open ? Infinity : c.escape.find((_, i, all) => all.slice(i).every(f => !f.open))!.t;
+const closing = (c: Copy, t: number) => [c.escape[0]!, { ...c.escape.at(-1)!, t, early: 1 }];
+const closes = (t: PanelTrace) => closed(t.film!);
+const slowly = (t: PanelTrace) => closes(t) > 34;
+/** Law 3: the evidence each verdict names. Without any one of them it must not be given. */
+const NEEDS: readonly {
+  what: string;
+  code: string;
+  state?: Verdict["state"];
+  when?: (t: PanelTrace) => boolean;
+  take: Take;
+}[] = [
+  { what: "a long look at the entry", code: ENTRY, take: t => ({ ...t, entryWatchedMs: 50 }) },
+  { what: "a rest after the key", code: TRAP, take: stops(s => ({ ...s, restMs: 17 })) },
+  { what: "the way back round", code: TRAP, state: "held", take: stops(s => ({ ...s, moved: "unseen" })) },
+  { what: "the panel open in the document", code: TRAP, take: stops(s => ({ ...s, open: false })) },
+  { what: "the panel in a picture", code: TRAP, take: walks(w => ({ ...w, end: { gone: 0, there: 0 } })) },
+  { what: "both walks", code: TRAP, state: "held", take: t => ({ ...t, forward: null }) },
+  ...[LATE, LOST].flatMap(code => [
+    { what: "the copy without a stamp", code, take: (t: PanelTrace) => ({ ...t, plain: null }) },
+    { what: "the copy with pictures", code, take: (t: PanelTrace) => ({ ...t, film: null }) },
+    { what: "the whole watch", code, take: film(() => ({ watchedMs: 400 })) },
+    {
+      what: "a clear last picture",
+      code,
+      // A close after the deadline is late whatever comes next.
+      when: (t: PanelTrace) => code === LOST || closes(t) < 350 || closes(t) === Infinity,
+      take: pictures(f => f.t >= 500, blank),
+    },
+    {
+      what: "a late picture",
+      code,
+      take: pictures(
+        f => f.t >= 500,
+        () => null,
+      ),
+    },
+    {
+      what: "the same answer from the document in both copies",
+      code,
+      take: (t: PanelTrace) =>
+        closed(t.plain!) < Infinity
+          ? { ...t, plain: { ...t.plain!, escape: t.plain!.escape.slice(0, 1) } }
+          : {
+              ...t,
+              plain: {
+                ...t.plain!,
+                escape: [...t.plain!.escape, { t: 100, early: 1, open: false, focus: "trigger" as const }],
+              },
+            },
+    },
+  ]),
+  {
+    what: "a picture of the panel after the deadline",
+    code: LATE,
+    state: "violated",
+    when: t => closes(t) > 350 && closes(t) < Infinity,
+    take: pictures(f => f.t > 350 && !!f.open, blank),
+  },
+  {
+    what: "pictures without the panel once it has closed",
+    code: LATE,
+    state: "held",
+    take: pictures(
+      f => f.t < 450,
+      p => (p.gone >= 0.9 ? { ...p, gone: 0, there: 1 } : p),
+    ),
+  },
+  ...(["plain", "film"] as const).map(copy => ({
+    what: `a close on the same side of the deadline in the ${copy} copy`,
+    code: LATE,
+    when: (t: PanelTrace) => closes(t) < Infinity,
+    take: (t: PanelTrace) => ({
+      ...t,
+      [copy]: { ...t[copy]!, escape: closing(t[copy]!, closes(t) < 350 ? 400 : 100) },
+    }),
+  })),
+  {
+    what: "the same focus in both copies",
+    code: LOST,
+    take: t => ({
+      ...t,
+      plain: {
+        ...t.plain!,
+        escape: t.plain!.escape.map(f => ({ ...f, focus: f.focus === "trigger" ? "chrome" : "trigger" })),
+      },
+    }),
+  },
+  {
+    what: "every frame",
+    code: LATE,
+    state: "violated",
+    when: t => closes(t) < 350,
+    take: pictures(
+      (f, all) => f === all.frames.find(x => x.open),
+      () => null,
+    ),
+  },
+  {
+    what: "a picture of the close in the copy without a stamp",
+    code: LATE,
+    state: "violated",
+    when: t => closes(t) < 350,
+    take: t => ({ ...t, plain: { ...t.plain!, others: null } }),
+  },
+  {
+    what: "silence in the copy without a stamp",
+    code: LATE,
+    state: "violated",
+    when: t => closes(t) < 350,
+    take: t => ({ ...t, plain: { ...t.plain!, others: 1 } }),
+  },
+  {
+    what: "a change of the panel itself",
+    code: LATE,
+    state: "held",
+    when: slowly,
+    take: pictures(
+      () => true,
+      p => ({ ...p, inPanel: 0 }),
+    ),
+  },
+  { what: "a page at rest", code: LATE, state: "held", when: slowly, take: film(() => ({ still: false })) },
+  {
+    what: "a change in a frame that the panel outlived",
+    code: LATE,
+    state: "held",
+    when: slowly,
+    take: film(f => ({ frames: f.frames.map(x => ({ ...x, stayed: false })) })),
+  },
+  { what: "an idle copy", code: LATE, state: "held", when: slowly, take: film(() => ({ idle: null })) },
+  ...(
+    [
+      ["an idle copy that looks the same", { alike: false }],
+      ["an idle copy at rest", { still: false }],
+      ["an idle copy with enough pictures", { blindMs: 1000 }],
+    ] as const
+  ).map(([what, change]) => ({
+    what,
+    code: LATE,
+    state: "held" as const,
+    when: slowly,
+    take: film(f => ({ idle: { ...f.idle!, ...change } })),
+  })),
+];
+
+const CAPS = Array.from({ length: 100 }, (_, i) => 251 + 2 * i);
+const decided = (v?: Verdict) => (v && v.state !== "unknown" ? v.state : null);
+/** Everything that is wrong with one judge on one page. The real judge must return nothing, and each broken one something. */
+function problems(check: Judge, k: Case, count?: Record<"right" | "wrong" | "undecided", number>): string[] {
+  const { trace: t } = k,
+    now = check(t),
+    out = grade(now, k.want, openFor(k, k.name)).wrong,
+    state = (verdicts: Verdict[], code: string) => decided(verdicts.find(v => v.code === code));
+  if (JSON.stringify(check(t)) !== JSON.stringify(now)) out.push("law 1: two answers for one trace");
+  if (k.how === "never" && check(t, 1000).find(v => v.code === LATE)?.reason !== "stopped-watching")
+    out.push("law 2: an answer about a time that nobody watched");
+  for (const { what, code, state: only, when, take } of NEEDS) {
+    const was = state(now, code);
+    if (!was || (only && was !== only) || (when && !when(t))) continue;
+    if (state(check(take(t)), code)) out.push(`law 3: ${code} ${was} without ${what}`);
   }
+  // Law 4: any time inside the interval gives the same verdict. In the film the panel was open until its last such frame.
+  for (const part of [0.25, 0.5, 0.75, 1]) {
+    const at = (c: Copy, least: number) =>
+      c.escape.map(f => ({ ...f, early: 0, t: f.open ? f.t : Math.max(least, f.t - part * f.early) }));
+    const least = Math.max(0, ...(t.film?.frames.filter(f => f.stayed).map(f => f.next) ?? []));
+    const exact = check({
+      ...t,
+      plain: t.plain && { ...t.plain, escape: at(t.plain, 0) },
+      film: t.film && { ...t.film, escape: at(t.film, least) },
+    });
+    for (const c of CODES) {
+      const [a, b] = [state(now, c), state(exact, c)];
+      if (a && b && a !== b) out.push(`law 4: ${c} ${a} becomes ${b} inside the interval`);
+    }
+  }
+  const doubt = Math.max(0, ...[t.plain, t.film].flatMap(c => c?.escape.map(f => f.early) ?? []));
+  // One recording answers any deadline. No deadline for closing changes another rule.
+  for (const cap of CAPS) {
+    const then = check(t, cap),
+      v = state(then, LATE);
+    for (const c of CODES)
+      if (c !== LATE && state(then, c) !== state(now, c)) out.push(`${c} depends on the deadline ${cap}`);
+    if (!(k.how in FADES)) continue;
+    const right = (v === "violated") === k.ms > cap;
+    count && count[!v ? "undecided" : right ? "right" : "wrong"]++;
+    if (v && !right) out.push(`deadline ${cap}: ${v}`);
+    // Chromium streams every frame, so there only a close near the deadline may stay open. A busy computer widens "near".
+    if (!v && k.name === "chromium" && k.how !== "stall" && Math.abs(cap - k.ms) >= 100 + doubt)
+      out.push(`deadline ${cap}: open`);
+  }
+  return out;
+}
+
+function replay(cases: Case[]) {
+  const table: Record<string, object> = {};
+  for (const name of engines) {
+    const count = { right: 0, wrong: 0, undecided: 0 };
+    for (const k of cases.filter(k => k.name === name))
+      for (const what of problems(judge, k, count)) fail(name, k.how, k.ms, what);
+    table[name] = count;
+  }
+  console.log("laws 1 to 4 checked", { traces: cases.length, "kinds of evidence taken away": NEEDS.length });
   console.log("100 deadlines replayed");
   console.table(table);
 }
 
-// Law 3: taking evidence away may lose an answer. It must never give another one.
-const WEAKER: Record<string, (t: PanelTrace) => PanelTrace> = {
-  "no keys": t => ({ ...t, backward: [], forward: [] }),
-  "one key": t => ({ ...t, backward: t.backward.slice(0, 1), forward: t.forward.slice(0, 1) }),
-  "a glance at the entry": t => ({ ...t, entry: "outside", entryWatchedMs: 50 }),
-  "no pictures": t => ({ ...t, end: null, paint: { status: "none", samples: [] } }),
-  "stopped at once": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
-  "stopped after 150 ms": t => ({ ...t, escape: t.escape.filter(f => f.t <= 150), watchedMs: 150 }),
-  failed: t => ({ ...t, unknown: "test" }),
-};
-function weakened(check: typeof judge, t: PanelTrace) {
-  const before = check(t);
-  return Object.entries(WEAKER).flatMap(([what, take]) =>
-    check(take(t)).flatMap(v => {
-      const was = before.find(x => x.code === v.code)?.state;
-      return v.state !== "unknown" && v.state !== was ? [`${what}: ${v.code} ${was} -> ${v.state}`] : [];
-    }),
-  );
-}
-
-function laws(cases: Case[]) {
-  const frozen = (x: any): any => (x && typeof x === "object" && Object.values(x).forEach(frozen), Object.freeze(x));
-  const traces = cases.flatMap(k => CLOCKS.map(clock => ({ k, clock, t: k.traces[clock] })));
-  for (const { k, clock, t } of traces) {
-    const copy = frozen(structuredClone(t));
-    if (JSON.stringify(judge(copy)) !== JSON.stringify(judge(copy))) fail("law 1", clock, k.how);
-  }
-  // Law 2: a deadline beyond what the recorder watched has no answer.
-  for (const { k, clock, t } of traces.filter(x => x.k.how === "never")) {
-    const v = judge(t, 1000).find(x => x.code === LATE)!;
-    if (v.reason !== "stopped-watching") fail("law 2", k.name, clock, v);
-  }
-  for (const { k, clock, t } of traces)
-    for (const what of weakened(judge, t)) fail("law 3", k.name, k.how, k.ms, clock, what);
-  console.log("laws 1 to 3 checked", { traces: traces.length, "ways to weaken each": Object.keys(WEAKER).length });
-}
-
-// A replay that cannot fail proves nothing, so replay broken judges too. Each must break an expectation written in the pages.
+// A replay that cannot fail proves nothing, so replay broken judges too.
 async function mutants(cases: Case[]) {
   const source = readFileSync(join(import.meta.dir, "judge.ts"), "utf8");
   const edits: [string, string, string][] = [
     ["deadline 200", "CAP = 350", "CAP = 200"],
     ["deadline 1000", "CAP = 350", "CAP = 1000"],
-    ["feedback not required", "if (to <= GRACE) return true;", "return true;"],
-    ["network ignored", 'tr.clock === "owned" && tr.requests', "false"],
-    ["blocked time ignored", "f.t + f.later", "f.t"],
-    ["uncertainty ignored", "f.t - f.early", "f.t"],
-    ["replaced panel ignored", "f.open === null)", "false)"],
-    ["screen not asked", "] > 0.5)", "] > 1)"],
-    ["pictures assumed complete", 'status !== "all"', "false"],
-    ["every Escape verdict open", "const close = (() => {", 'const close = (() => {\n    if (tr) return "bogus";'],
-    [
-      "return of the panel ignored",
-      "f.open === false ? (closed ?? f) : null",
-      "closed ?? (f.open === false ? f : null)",
-    ],
-    [
-      "initial focus never checked",
-      'say("FOCUS_NOT_MOVED_IN", tr.entry !== "inside")',
-      'say("FOCUS_NOT_MOVED_IN", false)',
-    ],
-    ["a glance at the entry is enough", "tr.entryWatchedMs < SETTLED", "false"],
-    ["focus trap never checked", '.some(f => f !== "inside"))', ".some(() => false))"],
-    ["one step is enough", "<= tr.focusables", "< 1"],
-    ["focus return never checked", "!back(last))", "false)"],
-    ["any earlier focus counts", "!back(last))", "!tr.escape.some(back))"],
     ["page settles after 600 ms", "SETTLED = 500", "SETTLED = 600"],
+    [
+      "every deadline but one open",
+      "const g = facts(tr, Math.max(SETTLED, CAP));",
+      'if (CAP !== 350) return why("too-close-to-call");\n  const g = facts(tr, Math.max(SETTLED, CAP));',
+    ],
+    [
+      "every Escape verdict open",
+      "const g = facts(tr, Math.max(SETTLED, CAP));",
+      'if (tr) return why("bogus");\n  const g = facts(tr, Math.max(SETTLED, CAP));',
+    ],
+    ["feedback not required", "if (to <= GRACE) return held;", "return held;"],
+    ["uncertainty ignored", "closed.t - closed.early", "closed.t"],
+    ["replaced panel ignored", "f.open === null)", "false)"],
+    ["one copy is enough", "from: Math.min(a.from, b.from), to: Math.max(a.to, b.to)", "from: a.from, to: a.to"],
+    ["focus in one copy is enough", 'if (at[0]!.last !== at[1]!.last) return why("copies-disagree");', ""],
+    ["last picture not asked", "return present(last) ? violated", "return last ? violated"],
+    ["last picture not asked about focus", " || !absent(g.last)", ""],
+    ["anything counts as the panel", "p.there > 0.5 ||", "!absent(p) ||"],
+    ["old pictures are enough", "if (!last || last.t < end)", "if (!last)"],
+    ["pictures after the deadline not asked", "late.some(present)", "true"],
+    ["panel on the screen after the close ignored", "pictures[shown]!.t > filmTo", "false"],
+    [
+      "pictures assumed complete",
+      "f.open && f.pictures.length && f.pictures.every(same)",
+      "f.open !== null && f.pictures.every(same)",
+    ],
+    ["copy without a stamp not asked", "tr.plain!.others === 0", "true"],
+    ["idle copy not compared", "film.idle?.alike && film.idle.still", "film.idle"],
+    ["short flashes trusted", "> film.idle.blindMs", "> 0"],
+    ["moving page trusted", "film.still && film.idle", "film.idle"],
+    ["frame of the close counts as feedback", "f.open && f.stayed", "f.open"],
+    ["entry never checked", 'tr.entry === "inside" ? held : violated', "held"],
+    ["a glance at the entry is enough", "tr.entryWatchedMs < SETTLED", "false"],
+    ["focus trap never checked", "if (walks.some(w => present(w.end) && w.stops.some(left))) return violated;", ""],
+    [
+      "the browser's own controls count as an escape",
+      '(s.focus === "outside" || s.focus === "trigger")',
+      's.focus !== "inside" && s.focus !== "unclear"',
+    ],
+    [
+      "focus that never moved counts as lost",
+      'if (at.every(a => a.first === "outside" && a.last === "outside")) return null;',
+      "",
+    ],
+    ["a glance after Tab is enough", "s.restMs >= SETTLED && (s.focus", "(s.focus"],
+    ["screen not asked during the walk", "present(w.end) && w.stops", "w.stops"],
+    ["a change anywhere counts as feedback", "p.inPanel >= MIN_PIXELS", "changed(p) >= MIN_PIXELS"],
+    [
+      "no way round needed",
+      "walks.every(round) ? held",
+      'walks.every(w => w.stops.every(s => s.focus === "inside")) ? held',
+    ],
+    ["focus return never checked", 'at[0]!.last === "trigger" ? held : violated', "held"],
+    [
+      "lost focus always open",
+      'at[0]!.last === "trigger" ? held : violated',
+      'at[0]!.last === "trigger" ? held : why("too-close-to-call")',
+    ],
   ];
-  const errors = (check: typeof judge) =>
-    cases.flatMap(k =>
-      CLOCKS.filter(c => grade(check(k.traces[c]), k.want, k[c]).wrong.length || weakened(check, k.traces[c]).length),
-    ).length;
-  const usual = errors(judge);
-  const dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
+  const count = (check: Judge) => cases.filter(k => problems(check, k).length).length;
+  const usual = count(judge),
+    dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
   try {
     for (const [name, from, to] of edits) {
-      if (!source.includes(from)) throw new Error(`Mutant no longer applies: ${name}`);
+      if (source.split(from).length !== 2) throw new Error(`Mutant no longer applies: ${name}`);
       const file = join(dir, `${name.replaceAll(" ", "-")}.ts`);
       writeFileSync(file, source.replace(from, to));
-      const n = errors((await import(file)).judge) - usual;
+      const n = count((await import(file)).judge) - usual;
       if (n <= 0) fail("broken judge not caught:", name);
-      else console.log("caught", name, `by ${n} of ${cases.length * 2} traces`);
+      else console.log("caught", name, `by ${n} of ${cases.length} traces`);
     }
   } finally {
     rmSync(dir, { recursive: true });
@@ -319,24 +529,18 @@ async function published() {
     engines.map(async name => {
       const browser = await launch(name);
       const got = await pool(jobs, 2, async j => {
-        const url = `${servers.get(j.pkg)!.url}${j.id}`,
-          record = (clock: Clock) => tracePanel(browser, url, `${j.id} ${j.pkg}`, [800, 600], clock);
-        return { real: await record("real"), owned: await record("owned") };
+        return tracePanel(browser, `${servers.get(j.pkg)!.url}${j.id}`, `${j.id} ${j.pkg}`, [800, 600]);
       });
       await browser.close();
-      for (const clock of CLOCKS) {
-        const graded = jobs.map((j, i) => ({ j, ...grade(judge(got[i]![clock]), j.want, ["paint-undersampled"]) }));
-        const score = (changes: boolean) => {
-          const some = graded.filter(g => g.j.changes === changes);
-          return `${some.filter(g => !g.wrong.length && !g.open).length}/${some.length}`;
-        };
-        console.log(name, clock, {
-          "releases that differ": score(true),
-          "releases that must stay silent": score(false),
-        });
-        for (const g of graded.filter(g => g.wrong.length))
-          (clock === "real" ? fail : console.log)("  wrong", name, clock, g.j.id, g.j.pkg, g.wrong.join(", "));
-      }
+      // Firefox and WebKit miss pictures, and Firefox can stamp one too early.
+      const may = { [LATE]: ["paint-undersampled", ...(name === "chromium" ? [] : ["panel-unclear"])] };
+      const graded = jobs.map((j, i) => ({ j, ...grade(judge(got[i]!), j.want, may) }));
+      const score = (changes: boolean) => {
+        const some = graded.filter(g => g.j.changes === changes);
+        return `${some.filter(g => !g.wrong.length && !g.undecided).length}/${some.length}`;
+      };
+      console.log(name, { "releases that differ": score(true), "releases that must stay silent": score(false) });
+      for (const g of graded.filter(g => g.wrong.length)) fail("wrong", name, g.j.id, g.j.pkg, g.wrong.join(", "));
     }),
   );
   for (const s of servers.values()) s.stop(true);
@@ -378,10 +582,9 @@ async function labelled() {
       const start = performance.now();
       return [await run(), +((performance.now() - start) / 1000).toFixed(1)] as const;
     };
-    const record = (clock: Clock) => () => pool(motion, 6, (r, i) => tracePanel(browser, url(i), r.id, size(r), clock));
-    const [real, realSeconds] = await timed(record("real"));
-    const [owned, ownedSeconds] = await timed(record("owned"));
-    const again = await record("real")();
+    const record = () => pool(motion, 6, (r, i) => tracePanel(browser, url(i), r.id, size(r)));
+    const [traces, seconds] = await timed(record);
+    const again = await record();
     const spare = Array.from({ length: 6 }, () => new KikuOracleEngine({ browser: "chromium" }));
     await Promise.all(spare.map(e => e.ensureBrowser()));
     const [, currentSeconds] = await timed(async () => {
@@ -397,43 +600,42 @@ async function labelled() {
     });
     await Promise.all(spare.map(e => e.close()));
 
-    const compare = (clock: Clock, traces: PanelTrace[], seconds: number) => {
-      const differ: string[] = [],
-        why: Record<string, number> = {};
-      motion.forEach((r, i) => {
-        const want = CODES.filter(c => r.violations.some((v: any) => v.code === c)).join(),
-          verdicts = judge(traces[i]!),
-          open = verdicts.filter(v => v.state === "unknown");
-        for (const v of open) why[v.reason!] = (why[v.reason!] ?? 0) + 1;
-        const { wrong } = grade(
-          verdicts,
-          want,
-          open.map(v => v.reason!),
-        );
-        if (wrong.length) differ.push(`${r.id} current=[${want}] trace: ${wrong.join(", ")}`);
-        else if (!open.length) why.agree = (why.agree ?? 0) + 1;
-      });
-      console.log("exit motion", clock, { pages: motion.length, differ: differ.length, ...why, seconds }, differ);
-    };
-    compare("real", real, realSeconds);
-    compare("owned", owned, ownedSeconds);
+    const differ: string[] = [],
+      open: string[] = [],
+      why: Record<string, number> = {};
+    motion.forEach((r, i) => {
+      const want = CODES.filter(c => r.violations.some((v: any) => v.code === c)).join(),
+        verdicts = judge(traces[i]!),
+        doubts = verdicts.filter(v => v.state === "unknown");
+      const { wrong } = grade(verdicts, want, Object.fromEntries(doubts.map(v => [v.code, [v.reason!]])));
+      if (wrong.length) differ.push(`${r.id} current=[${want}] trace: ${wrong.join(", ")}`);
+      else if (doubts.length) {
+        const reason = [...new Set(doubts.map(v => v.reason))].join("+");
+        why[reason] = (why[reason] ?? 0) + 1;
+        open.push(`${r.id} ${doubts.map(v => `${v.code} ${v.reason}`).join(", ")}`);
+      }
+    });
+    const count = { agree: motion.length - differ.length - open.length, differ: differ.length, open: open.length };
+    console.log("exit motion", { pages: motion.length, ...count, ...why, seconds }, { differ, open });
+    console.log("pictures of an open panel", captured(traces));
     console.log("the current engine on the same pages", { seconds: currentSeconds, checks: "all of its checks" });
     const json = (x: unknown) => JSON.stringify(x);
     const flipped = motion.filter((_, i) =>
-      judge(real[i]!).some(v => {
+      judge(traces[i]!).some(v => {
         const w = judge(again[i]!).find(x => x.code === v.code);
         return w && v.state !== w.state && v.state !== "unknown" && w.state !== "unknown";
       }),
     );
-    console.log("own clock of the browser recorded twice", {
-      pages: real.length,
-      "same verdicts": real.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
+    console.log("recorded twice", {
+      pages: traces.length,
+      "same verdicts": traces.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
       "opposite verdicts": flipped.length,
     });
     if (flipped.length) fail("opposite verdicts", flipped.map(r => r.id).join(", "));
     // A rule change reads the traces that were timed above from disk and judges them again.
     const saved = join(dir, "traces.json");
-    writeFileSync(saved, json(real));
+    writeFileSync(saved, json(traces));
+    if (process.env.TRACES) writeFileSync(process.env.TRACES, json(traces));
     const start = performance.now();
     const loaded = JSON.parse(readFileSync(saved, "utf8")) as PanelTrace[];
     for (const t of loaded) judge(t);
