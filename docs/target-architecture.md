@@ -9,7 +9,7 @@ Split the oracle into a recorder and a judge.
 - The **recorder** opens a disposable copy of the page for each probe, on the browser's own clock. It saves what the browser did and painted, and how uncertain each time is.
 - The **judge** is a pure function that turns the saved trace into `violated`, `held` or `unknown`.
 
-**The prototype is not ready to replace the current engine.** @READY@ Stage 2 below must close those gaps, and the plan stops there if it cannot.
+**The prototype is not ready to replace the current engine.** In Chromium it leaves 14 of 162 labelled exit-motion pages (9%) open, where the current engine gives an answer. In Firefox and WebKit it cannot yet prove that an exit showed nothing. It also takes seven to nine times as long as the current engine. Stage 2 below must close those gaps, and the plan stops there if it cannot.
 
 An earlier draft answered open questions with a second copy of the page, whose clock the recorder advanced itself. Two independent reviews broke that idea in different ways, so **the owned clock no longer takes part in any verdict**. [Options compared](#options-compared) gives the evidence.
 
@@ -36,11 +36,11 @@ Three assumptions keep the loop running, and none of them is required:
 
 | Measure | Today | Prototype | Target |
 | --- | --- | --- | --- |
-| Judging the same four rules on the 162 labelled exit-motion pages after a rule change | @RECORD@ s to record them again | @REPLAY@ ms for those same traces, including reading them from disk | 100x faster than recording again, for every migrated rule |
-| Deadline rules one recording can answer | 1 (350 ms) | 100, with @DLOPEN@ of the answers undecided | At least 100 |
+| Judging the same four rules on the 162 labelled exit-motion pages after a rule change | 99 s to record them again | 0.7 ms for those same traces, including reading them from disk | 100x faster than recording again, for every migrated rule |
+| Deadline rules one recording can answer | 1 (350 ms) | 100, with 23% of the answers undecided | At least 100 |
 | Paint geometry computed by hand to reach a finding | 165 functions | None for exit feedback or clipping. Clipping still lists the CSS properties that can clip, to choose which ancestors to test | None for each migrated check |
 
-For scale, the current engine visits the same 162 pages in @CURRENT@ s, and that includes all of its other checks.
+For scale, the current engine visits the same 162 pages in 14 s, and that includes all of its other checks.
 
 The first row comes from separating the judge from the recorder. It has three limits:
 
@@ -50,7 +50,7 @@ The first row comes from separating the judge from the recorder. It has three li
 
 These do not improve 100x, and this design does not claim they do:
 
-- **Checking a page for the first time.** Page load and layout set the floor. The prototype took @SLOWER@ times as long as the current engine on these pages, while checking only four rules.
+- **Checking a page for the first time.** Page load and layout set the floor. The prototype took 7 to 9 times as long as the current engine on these pages, while checking only four rules.
 - **Stability.** The current engine is already steady. Three Chromium runs over the 162 pages, at machine loads from 19 to 45, gave the same findings on every page.
 - **Adoption.** No architecture change brings users. [Section 1.6 of the concept document](concept-and-design.md) defines that measure, and its baseline is still unmeasured.
 
@@ -91,20 +91,20 @@ Each law needs a check that fails when the law is broken.
 
 ## Options compared
 
-The @PAGES@ known-answer pages have the right answer written in the page. Each ran in three engines, so there are @ANSWERS@ answers. The rows below use the same rules.
+The 77 known-answer pages have the right answer written in the page. Each ran in three engines, so there are 231 answers. The rows below use the same rules.
 
 | Option | Right | Wrong | Unknown | 162 labelled exit-motion pages |
 | --- | --- | --- | --- | --- |
-| A. Keep correcting the current engine | @A@ | It supplied the labels |
-| **C. Record on the browser's own clock, judge later (recommended)** | @C@ | @CLAB@ |
-| D. Record on an owned clock, judge later | @D@ | @DLAB@ |
+| A. Keep correcting the current engine | 143 | 64 | 24 | It supplied the labels |
+| **C. Record on the browser's own clock, judge later (recommended)** | 123 | 0 | 108 | Agrees on 138, differs on 10, leaves 14 open |
+| D. Record on an owned clock, judge later | 186 | 0 | 45 | Agrees on 149, differs on 10, leaves 3 open |
 
 Read this table with care:
 
-- Most of these pages were written to break the prototype, not to sample real applications, so row A does not measure how good the current engine is. @N345@ of its wrong answers are fades of 345 ms, which a browser may really finish after the 350 ms limit.
+- Most of these pages were written to break the prototype, not to sample real applications, so row A does not measure how good the current engine is. Sixteen of its wrong answers come from fades of 345 ms, which a browser may really finish after the 350 ms limit. Three more are a difference in the rule: on `value-late` the page answers Escape by changing a text, and the [current rule](concept-and-design.md) accepts only motion as feedback. The prototype accepts any visible change. The owner should settle that rule before stage 3.
 - Rows C and D show the prototype after its repairs. Zero wrong answers on our own pages is not proof. The prototype had the same score before each review, and each review then found more. Expect that again.
 
-**Why not D.** The owned clock settles far more pages, but it is an imitation of the browser, and an imitation is wrong in ways nobody has listed. A clock model invites the same loop as the paint model. The first review broke it with a cancelled frame callback and blocked time, the second with a microtask between two frame callbacks.
+**Why not D.** The owned clock settles more pages, but it is an imitation of the browser, and an imitation is wrong in ways nobody has listed. A clock model invites the same loop as the paint model. The first review broke it with a cancelled frame callback and blocked time, the second with a microtask between two frame callbacks.
 
 **Why not C with D as a backup.** This was the recommendation until the second review. D could answer only what C left open, and only when both saw the panel close at the same time. It had no wrong answer in 168. The reviewer then wrote three pages on which the clocks agree about the close and disagree about focus or paint, and the combination was wrong on all three in every engine. Agreement on one fact says nothing about the others.
 
@@ -122,19 +122,30 @@ An independent design by another model also arrived at option C. On 1,200 cases 
 
 Measured on macOS with 18 cores, Playwright Core 1.65.2, Chromium 159, Firefox 159 and WebKit 27.2, with other work running.
 
-**One recording, 100 deadlines.** Thirty pages per engine close after a fade of a known length. Their traces were judged against every odd deadline from 251 to 449 ms, 9,000 verdicts in total. @DEADLINES@
+**One recording, 100 deadlines.** Thirty pages per engine close after a fade of a known length. Their traces were judged against every odd deadline from 251 to 449 ms, 9,000 verdicts in total. The browser's own clock (C) made no error and left 2,087 undecided. The owned clock (D) left none undecided and was wrong on 4. In each of those, Firefox reported a close at 345.1 ms where the page asked for 345, against a deadline of exactly 345 ms.
 
-**Published Headless UI releases.** Three pairs of releases, one on each side of a fix, must give different answers. @PUBLISHED@ Three more pairs (#1424, #3766, #3768) need an action the prototype does not perform. They only show that it stays silent on six more builds.
+**Published Headless UI releases.** Three pairs of releases, one on each side of a fix, must give different answers. C and D both do so in three engines, 6 of 6 builds each. Three more pairs (#1424, #3766, #3768) need an action the prototype does not perform. They only show that it stays silent on six more builds.
 
-**Labelled exit-motion pages, Chromium.** @LABELLED@
+**Labelled exit-motion pages, Chromium.** Option C agrees with the current engine on 138 of 162 pages, differs on 10 and leaves 14 open. Of those 14, eight close too near to 350 ms, three have something else moving, two show their panel before anyone opens it, and one ran past the 20 s limit. Recording all 162 twice gave the same verdicts on 161 pages and opposite verdicts on none. When the recorder still took single pictures instead of reading the frame stream, 81 pages were open.
+
+The ten that differ are the same ten for options C and D:
+
+- Seven pages exist to test the current engine's internals. They replace functions that only that engine calls, so their exit never starts under the prototype.
+- One page moves for less than one 60 Hz frame. Whether a screen shows it depends on when the key lands. The judge needs a rule for this.
+- Two pages change very few pixels: a 5 px underline, and a faint edge of about 45 px. The current engine says nothing visible changed. The judge needs a minimum visible size.
 
 The labels lean one way. 156 of the 162 pages have a focus-trap finding and 84 have a late close, but only 2 lose focus on close and none fails to move focus in.
 
-**Labelled clipping pages.** @CLIPPING@
+**Labelled clipping pages.** The pixel measure agrees with the current engine on 101 of 107 pages in Chromium, 88 of 92 in Firefox and 103 of 107 in WebKit. The other 14 are:
+
+- Two in Chromium are menus that the current engine calls clipped and Chromium paints in full, described below.
+- Three are a disclosure that can be scrolled into view, once per engine. The pixels are clipped, but the current rule accepts it. The judge needs a "reachable by scrolling" fact.
+- Three are a panel rotated by 1°, once per engine. The current engine measures 2 px and the pixels show 3 px, either side of the limit.
+- Six are `unknown`, two pages in each engine, because part of the panel is outside the viewport and a picture cannot show it.
 
 The Firefox labels come from a run in which two of the 49 tests lost the browser, so 15 pages are missing.
 
-**Broken judges.** @MUTANTS@ The run exits with an error when a judge is missed, an answer is wrong, or a rule is left open for a reason the page does not list.
+**Broken judges.** Eighteen deliberately broken judges were replayed over the known-answer traces, and all eighteen were caught. The run exits with an error when a judge is missed, an answer is wrong, or a rule is left open for a reason the page does not list.
 
 ### What the reviews broke
 
@@ -173,8 +184,8 @@ The second review also found that the test runner could pass a judge that never 
 1. **A clipping error with the wrong explanation.** A header with `overflow: clip`, `overflow-clip-margin: 30px`, `transform: translate(0, 0)` and a height of 204 px contains a menu that spans rows 48 to 228. kiku reports `ANCESTOR_CLIPPING` with 24 px lost. Chromium paints the whole menu. This was confirmed in the bundled Chromium 159.0.8154.6, in full Chromium with a GPU, and in Google Chrome 159.0.8154.113. The engine asks `elementFromPoint`, and Chromium does not hit-test the strip it paints there. Nothing is lost from view, but the strip does not receive clicks. [Two tests](../tests/ancestor-clipping.test.ts) currently require this finding in every engine but Firefox. WebKit really does clip the menu, so the finding is correct there.
 2. **A finding caused by an earlier probe.** On the `leak` page, focus escapes a modal dialog on Shift+Tab. kiku reports that correctly. It then presses Escape on the same page, with focus already outside, and also reports `ESCAPE_NOT_CLOSED` with the path "click, Escape". Following that path on a fresh page closes the dialog. This breaks law 5.
 3. **A false error in Firefox.** On the `cancel-timer` page, the first of two timers due at the same moment closes the menu and cancels the second. kiku reports `ESCAPE_NOT_CLOSED` in Firefox, in 3 of 3 runs. In an untouched Firefox the menu closes after about 20 ms. The cause has not been investigated.
-4. **False errors for panels that leave the screen.** A panel that slides out, is clipped away by its wrapper, or gets `clip-path: inset(100%)` is reported as `ESCAPE_NOT_CLOSED`, in @SLIDE@. Its controls may still take focus, which is a real problem, but not the one that is reported.
-5. **Silent misses.** In all three engines kiku does not report a menu that is replaced by a copy that stays open, in the page or in a shadow root, with or without a role. It also misses a menu that comes back 50 or 180 ms after closing, and focus that leaves the trigger 50 ms after returning to it.
+4. **More false errors, in all three engines.** kiku reports `ESCAPE_NOT_CLOSED` for a panel that slides off the screen, is clipped away by its wrapper, or gets `clip-path: inset(100%)`. Its controls may still take focus, which is a real problem, but not the one that is reported. kiku also reports `FOCUS_NOT_MOVED_IN` for a dialog that moves focus in after 200 ms, because it looks once, right after opening.
+5. **Silent misses, in all three engines.** kiku does not report a menu that is replaced by a copy that stays open, in the page or in a shadow root, with or without a role. It misses a menu that comes back 180 ms after closing, and focus that leaves the trigger 50 ms after returning to it. It also misses a dialog that lets focus out after its eighth button, because the forward walk stops after six Tab presses.
 
 Whether finding 1 should disappear is a product decision. The recommendation is to report nothing when the strip holds no control, as in this menu, and to report a control that is visible but cannot be clicked when it does.
 
@@ -190,8 +201,8 @@ Three things are fixed before stage 2 starts, and CI reads all of them from the 
 
 | Stage | Change | Passes when | Undo |
 | --- | --- | --- | --- |
-| 0 | Run `known` in CI, and add checks for laws 5 and 6 | The run exits with 0 in three engines, five times in a row | Delete the job |
-| 1 | Correct findings 1 to 3 above, one commit each | Chromium no longer claims lost pixels and WebKit still does. The `leak` and `cancel-timer` pages give no false `ESCAPE_NOT_CLOSED`. No other finding changes | Revert that commit |
+| 0 | Run `known` in CI, and add checks for laws 5 and 6. The misses of finding 5 are pages there already | The run exits with 0 in three engines, five times in a row | Delete the job |
+| 1 | Correct findings 1 to 4 above, one commit each | Chromium no longer claims lost pixels and WebKit still does. The `leak`, `cancel-timer`, `slides-out`, `clipped-away` and `clip-path` pages give no `ESCAPE_NOT_CLOSED`, and `late-entry` gives no `FOCUS_NOT_MOVED_IN`. No other finding changes | Revert that commit |
 | 2 | Record Escape and focus traces beside the current engine, in CI only | The difference file is complete, lists no new false error, and the traces leave no more units `unknown` than the current engine does | Turn recording off |
 | 3 | Let the judge decide Escape and focus findings behind a switch. The old timing code stays | Findings equal those of stage 2, and the median of five runs, alternating with the old code on the same machine and corpus, is at most 1.5x its time | Turn the switch off |
 | 4 | Delete the old timing code, one release after stage 3 | No finding changes on the corpus | Revert the deletion commit, then turn the switch off |
@@ -200,9 +211,10 @@ Three things are fixed before stage 2 starts, and CI reads all of them from the 
 | 7 | Explore unmarked buttons in disposable pages behind a switch, and raise the limit of four there | Shuffled order gives the same findings, more than 29 widgets are found in the same 20 apps, 0 false errors and at most 9 false warnings | Turn the switch off, which restores both the shared page and the limit |
 | 8 | Compare fixes check by check, so one unfinished check no longer hides the whole delta | No `unknown` is ever reported as fixed | Return to the whole-page rule |
 
-**Stage 2 is the decision point, and today's prototype would fail it.** Two gaps are known:
+**Stage 2 is the decision point, and today's prototype would fail it.** Three gaps are known:
 
-- **@GAP@**
+- **Silence in Firefox and WebKit.** Chromium streamed every frame in these runs, so there the recorder can prove that an exit showed nothing. The other two stream about 25 pictures a second, so the same exit stays `unknown`. Either stage 2 finds a complete stream for them, or the owner accepts that only Chromium reports a silent exit.
+- **Closes near the deadline.** An animation can end up to two frames late, so a close seen between 350 and about 400 ms stays open.
 - **It is slow.** Nothing measured here shows that 1.5x is reachable. Stage 2 adds recording time to CI, so it needs its own parallel job.
 
 If stage 2 cannot meet its bar, stop. Stages 0 and 1 are useful without the rest.
@@ -230,7 +242,7 @@ bun install --frozen-lockfile
 bunx playwright-core install chromium firefox webkit
 npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
 bun scripts/evidence-experiment/run.ts baseline    # seconds
-bun scripts/evidence-experiment/run.ts known       # about 4 minutes, three engines
+bun scripts/evidence-experiment/run.ts known       # about 6 minutes, three engines
 bun scripts/evidence-experiment/run.ts published   # about 30 seconds, three engines
 bun scripts/evidence-experiment/run.ts labelled    # about 7 minutes, Chromium
 ```
