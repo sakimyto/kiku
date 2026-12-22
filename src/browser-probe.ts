@@ -12554,7 +12554,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     findings.push(...innerScan.findings);
 
     const active = resolveDeepActiveElement() || document.activeElement;
-    const focusInsidePanel = Boolean(active && composedContains(panel, active));
+    const focusInsidePanel = Boolean(active && (composedContains(panel, active) || holdsOnlyDialog(active, panel)));
     noteFieldAtOpening(panel);
     // The trigger can precede its panel in the DOM. Only promote its own visible,
     // explicitly modal target, never a dialog found elsewhere on the page.
