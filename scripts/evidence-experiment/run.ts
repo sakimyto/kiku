@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | faults [engine] | published [engine...] | labelled
+// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled
 // Reruns the measurements in docs/target-architecture.md. Nothing here ships in the package.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,10 +9,9 @@ import ts from "typescript";
 import { BROWSER_PROBE_SCRIPT } from "../../src/browser-probe.ts";
 import { KikuOracleEngine } from "../../src/oracle.ts";
 import { measureClipping } from "./clip.ts";
-import * as rules from "./judge.ts";
-import type { Verdict } from "./judge.ts";
+import { judge, type Verdict } from "./judge.ts";
 import { CLIPS, FADES, KNOWN, knownPage, type Known } from "./pages.ts";
-import { CLOCK, tracePanel, type Clock, type PanelTrace } from "./trace.ts";
+import { tracePanel, type Clock, type PanelTrace } from "./trace.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const ENGINES = { chromium, firefox, webkit };
@@ -21,16 +20,6 @@ const [mode, ...rest] = process.argv.slice(2);
 const engines = (rest.length ? rest : ["chromium", "firefox", "webkit"]) as Engine[];
 const launch = (name: Engine): Promise<Browser> =>
   ENGINES[name].launch({ args: name === "chromium" ? ["--disable-gpu"] : [] });
-type Judge = typeof rules;
-const { judge } = rules;
-const answer = (verdicts: Verdict[]) => {
-  const open = verdicts.find(v => v.state === "unknown");
-  if (open) return `unknown ${open.reason}`;
-  return verdicts
-    .filter(v => v.state === "violated")
-    .map(v => v.code)
-    .join();
-};
 const page = (html: string) => new Response(html, { headers: { "content-type": "text/html" } });
 const serve = (respond: (path: string) => Response | Promise<Response> | undefined) =>
   Bun.serve({
@@ -59,28 +48,37 @@ async function pool<T, R>(
 
 const CODES = ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE", "ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"];
 const LATE = "ESCAPE_NOT_CLOSED";
-type Traces = { real: PanelTrace; owned: PanelTrace };
-type Case = Known & Traces & { name: Engine };
-/** Three ways to answer from traces: the browser's own clock, the owned clock, and the first backed by the second. */
-const METHODS: Record<string, (t: Traces, judged?: Judge, cap?: number) => Verdict[]> = {
-  real: (t, j = rules, cap) => j.judge(t.real, cap),
-  owned: (t, j = rules, cap) => j.judge(t.owned, cap),
-  both: (t, j = rules, cap) => j.combine(t.real, t.owned, cap),
-};
+const CLOCKS = ["real", "owned"] as const;
+type Traces = Record<Clock, PanelTrace>;
+type Case = Known & { name: Engine; traces: Traces };
 let failures = 0;
 const fail = (...what: unknown[]) => {
   failures++;
   console.log("  FAIL", ...what);
 };
-const knownServer = () =>
-  serve(path => {
+
+/** Checks every rule by itself, so one open rule cannot hide a wrong answer in another. */
+function grade(verdicts: Verdict[], want: string, allowed: readonly string[] = []) {
+  const wrong: string[] = [];
+  let open = false;
+  for (const code of CODES) {
+    const bad = want.split(",").includes(code),
+      v = verdicts.find(x => x.code === code);
+    if (v?.state === "unknown") {
+      open = true;
+      if (!allowed.includes(v.reason!)) wrong.push(`${code} unknown ${v.reason}`);
+    } else if (bad !== (v?.state === "violated") && !(code === "FOCUS_NOT_RESTORED" && !v && open))
+      wrong.push(`${code} ${v?.state ?? "missing"}`);
+  }
+  return { wrong, open };
+}
+
+async function known() {
+  const server = serve(path => {
     const [, how, ms] = path.split("/");
     if (how === "wait") return Bun.sleep(Number(ms)).then(() => new Response("ok"));
     return how && ms ? page(knownPage(how, ms)) : undefined;
   });
-
-async function known() {
-  const server = knownServer();
   const cases = (
     await Promise.all(
       engines.map(async name => {
@@ -92,11 +90,19 @@ async function known() {
           seconds[what] = Math.round((performance.now() - start) / 1000);
           return got;
         };
-        const id = (k: Known) => `${name} ${k.how} ${k.ms}`;
+        const one = (clock: Clock) => (k: Known, url: string) =>
+          tracePanel(browser, url, `${name} ${k.how} ${k.ms}`, [800, 600], clock);
         // Four busy pages were too many for Firefox.
         const workers = name === "firefox" ? 3 : 5;
-        const real = await timed("real", workers, (k, url) => tracePanel(browser, url, id(k), [800, 600], "real"));
-        const owned = await timed("owned", workers, (k, url) => tracePanel(browser, url, id(k), [800, 600], "owned"));
+        const real = await timed("real", workers, one("real"));
+        // A crowded computer can leave a rule open. Look once more with nothing else running. A wrong answer gets no second look.
+        for (const [i, k] of KNOWN.entries()) {
+          const { wrong } = grade(judge(real[i]!), k.want, k.real);
+          if (!wrong.length || !wrong.every(w => w.includes(" unknown "))) continue;
+          console.log("  recorded again", name, k.how, k.ms, wrong.join(", "));
+          real[i] = await one("real")(k, `${server.url}${k.how}/${k.ms}`);
+        }
+        const owned = await timed("owned", workers, one("owned"));
         const clips = await pool(CLIPS, 2, async c => {
           const p = await browser.newPage();
           await p.setContent(c.html);
@@ -116,42 +122,30 @@ async function known() {
         });
         await Promise.all(spare.map(e => e.close()));
 
-        const rows = KNOWN.map((k, i) => ({ ...k, name, real: real[i]!, owned: owned[i]! }));
         const table: Record<string, object> = {};
-        const add = (what: string, answers: string[], strict: boolean) => {
-          const bad: string[] = [];
-          let right = 0,
-            unknown = 0;
-          answers.forEach((a, i) => {
-            const k = KNOWN[i]!;
-            if (a === k.want) right++;
-            else if (a.startsWith("unknown")) unknown++;
-            else bad.push(`${k.how} ${k.ms}: expected [${k.want}] got [${a}]`);
+        const add = (what: string, strict: boolean, check: (k: Known, i: number) => ReturnType<typeof grade>) => {
+          const count = { right: 0, wrong: 0, unknown: 0 };
+          KNOWN.forEach((k, i) => {
+            const { wrong, open } = check(k, i);
+            count[wrong.length ? "wrong" : open ? "unknown" : "right"]++;
+            if (wrong.length) (strict ? fail : console.log)("  wrong", name, what, k.how, k.ms, wrong.join(", "));
           });
-          table[what] = { right, wrong: bad.length, unknown, seconds: seconds[what] ?? "" };
-          for (const b of bad) strict ? fail(name, what, b) : console.log("  wrong", name, what, b);
+          table[what] = { ...count, seconds: seconds[what] };
         };
-        for (const m of Object.keys(METHODS))
-          add(
-            m,
-            rows.map(r => answer(METHODS[m]!(r))),
-            true,
-          );
-        add("current", current, false);
-        // An "unknown" for the wrong reason is luck, so the owned clock must name the right one.
-        for (const r of rows) {
-          const got = answer(judge(r.owned));
-          if (r.owned.unknown === null && r.want !== got && got !== `unknown ${r.reason}`)
-            fail(name, "owned", r.how, r.ms, `expected unknown ${r.reason} got ${got}`);
-          if (r.owned.unknown) fail(name, "owned", r.how, r.ms, r.owned.unknown);
-        }
+        // Only the browser's own clock gives verdicts in this design, so only its errors fail the run.
+        add("real", true, (k, i) => grade(judge(real[i]!), k.want, k.real));
+        add("owned", false, (k, i) => grade(judge(owned[i]!), k.want, k.owned));
+        add("current", false, (k, i) => {
+          const { codes, partial } = current[i]!;
+          return { wrong: partial || codes === k.want ? [] : [`[${codes}] instead of [${k.want}]`], open: partial };
+        });
         CLIPS.forEach((c, i) => {
           const got = clips[i]!.status === "unknown" ? null : clips[i]!.lostPx;
           if (got !== c.lost) fail(name, "clipping", c.name, `expected ${c.lost} got ${got}`);
         });
         console.log(name, `${KNOWN.length} pages and ${CLIPS.length} clips`);
         console.table(table);
-        return rows as Case[];
+        return KNOWN.map((k, i) => ({ ...k, name, traces: { real: real[i]!, owned: owned[i]! } })) as Case[];
       }),
     )
   ).flat();
@@ -162,62 +156,29 @@ async function known() {
   await mutants(cases);
 }
 
-// The owned clock imitates the browser, so it can be wrong. Break it on purpose and count the wrong answers that get through.
-async function faults() {
-  const broken: [string, string, string][] = [
-    ["cancelled frames still run", "    running.delete(id);\n  };", "  };"],
-    ["blocked time not noticed", "return ms >= 50 ? ms : 0;", "return 0;"],
-    ["timers 20% late", "Math.max(0, Number(ms) || 0), fn", "Math.max(0, Number(ms) || 0) * 1.2, fn"],
-    ["animations 20% fast", "+ dt * (a.playbackRate || 0)", "+ dt * 1.2 * (a.playbackRate || 0)"],
-    ["CSS animations left to real time", "for (const a of document.getAnimations()) {", "for (const a of []) {"],
-  ];
-  const server = knownServer(),
-    name = engines[0]!,
-    browser = await launch(name);
-  const record = (clock: Clock, source?: string) =>
-    pool(KNOWN, 5, k => tracePanel(browser, `${server.url}${k.how}/${k.ms}`, k.how, [800, 600], clock, { source }));
-  const real = await record("real");
-  const table: Record<string, object> = {};
-  for (const [what, from, to] of broken) {
-    if (!CLOCK.includes(from)) throw new Error(`Fault no longer applies: ${what}`);
-    const owned = await record("owned", CLOCK.replace(from, to));
-    const wrong = (method: string) =>
-      KNOWN.filter((k, i) => {
-        const got = answer(METHODS[method]!({ real: real[i]!, owned: owned[i]! }));
-        if (got === k.want || got.startsWith("unknown")) return false;
-        if (method === "both") fail(what, k.how, k.ms, `expected [${k.want}] got [${got}]`);
-        return true;
-      }).length;
-    table[what] = { "wrong with the owned clock alone": wrong("owned"), "wrong with both": wrong("both") };
-  }
-  await browser.close();
-  server.stop(true);
-  console.log(name, `${KNOWN.length} pages per broken clock`);
-  console.table(table);
-}
-
 async function currentAnswer(engine: KikuOracleEngine, url: string) {
   const report = await engine.verify({ url, targetSelector: "#o", viewports: ["800x600"], timeoutBudgetMs: 8000 });
   const codes = CODES.filter(c => report.violations.some(v => v.code === c)).join();
-  return report.partial ? `unknown ${report.partialReasons?.join()}` : codes;
+  return { codes, partial: !!report.partial };
 }
 
 // One recording answers any deadline, so ask it 100 of them.
 function deadlines(cases: Case[]) {
   const table: Record<string, object> = {};
-  for (const [method, ask] of Object.entries(METHODS)) {
+  for (const clock of CLOCKS) {
     let right = 0,
       wrong = 0,
       undecided = 0;
     const start = performance.now();
     for (let cap = 251; cap <= 449; cap += 2)
       for (const k of cases.filter(k => k.how in FADES)) {
-        const v = ask(k, rules, cap).find(x => x.code === LATE)!;
+        const v = judge(k.traces[clock], cap).find(x => x.code === LATE)!;
         if (v.state === "unknown") undecided++;
         else if ((v.state === "violated") === k.ms > cap) right++;
         else wrong++;
       }
-    table[method] = { right, wrong, undecided, ms: +(performance.now() - start).toFixed(1) };
+    table[clock] = { right, wrong, undecided, ms: +(performance.now() - start).toFixed(1) };
+    if (wrong && clock === "real") fail("deadlines", clock, wrong);
   }
   console.log("100 deadlines replayed");
   console.table(table);
@@ -225,71 +186,74 @@ function deadlines(cases: Case[]) {
 
 function laws(cases: Case[]) {
   const frozen = (x: any): any => (x && typeof x === "object" && Object.values(x).forEach(frozen), Object.freeze(x));
-  for (const k of cases)
-    for (const [method, ask] of Object.entries(METHODS)) {
-      const t = frozen(structuredClone({ real: k.real, owned: k.owned }));
-      if (JSON.stringify(ask(t)) !== JSON.stringify(ask(t))) fail("law 1", method, k.how);
-    }
+  const traces = cases.flatMap(k => CLOCKS.map(clock => ({ k, clock, t: k.traces[clock] })));
+  for (const { k, clock, t } of traces) {
+    const copy = frozen(structuredClone(t));
+    if (JSON.stringify(judge(copy)) !== JSON.stringify(judge(copy))) fail("law 1", clock, k.how);
+  }
   // Law 2: a deadline beyond what the recorder watched has no answer.
-  for (const k of cases.filter(k => k.how === "never"))
-    for (const t of [k.real, k.owned]) {
-      const v = judge(t, 1000).find(x => x.code === LATE)!;
-      if (v.reason !== "stopped-watching") fail("law 2", k.name, t.clock, v);
-    }
+  for (const { k, clock, t } of traces.filter(x => x.k.how === "never")) {
+    const v = judge(t, 1000).find(x => x.code === LATE)!;
+    if (v.reason !== "stopped-watching") fail("law 2", k.name, clock, v);
+  }
   // Law 3: taking evidence away may lose an answer. It must never change one.
   const less: Record<string, (t: PanelTrace) => PanelTrace> = {
     "no keys": t => ({ ...t, backward: [], forward: [] }),
     "no pictures": t => ({ ...t, paint: { status: "none", samples: [] } }),
-    "stopped early": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
+    "stopped at once": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
+    "stopped after 150 ms": t => ({ ...t, escape: t.escape.filter(f => f.t <= 150), watchedMs: 150 }),
     failed: t => ({ ...t, unknown: "test" }),
   };
   let compared = 0;
-  for (const k of cases)
-    for (const t of [k.real, k.owned])
-      for (const [what, take] of Object.entries(less)) {
-        const before = judge(t);
-        for (const v of judge(take(t))) {
-          const was = before.find(x => x.code === v.code);
-          compared++;
-          if (v.state !== "unknown" && was && was.state !== "unknown" && was.state !== v.state)
-            fail("law 3", what, k.name, k.how, k.ms, t.clock, `${v.code} ${was.state} -> ${v.state}`);
-        }
+  for (const { k, clock, t } of traces)
+    for (const [what, take] of Object.entries(less)) {
+      const before = judge(t);
+      for (const v of judge(take(t))) {
+        const was = before.find(x => x.code === v.code);
+        compared++;
+        if (v.state !== "unknown" && was && was.state !== "unknown" && was.state !== v.state)
+          fail("law 3", what, k.name, k.how, k.ms, clock, `${v.code} ${was.state} -> ${v.state}`);
       }
-  console.log("laws 1 to 3 checked", { traces: cases.length * 2, weakened: compared });
+    }
+  console.log("laws 1 to 3 checked", { traces: traces.length, weakened: compared });
 }
 
-// A replay that cannot fail proves nothing, so replay broken judges too.
+// A replay that cannot fail proves nothing, so replay broken judges too. Each must break an expectation written in the pages.
 async function mutants(cases: Case[]) {
   const source = readFileSync(join(import.meta.dir, "judge.ts"), "utf8");
   const edits: [string, string, string][] = [
-    ["deadline 200", "CAP = 350): Verdict[] {\n  const codes", "CAP = 200): Verdict[] {\n  const codes"],
-    ["deadline 1000", "CAP = 350): Verdict[] {\n  const codes", "CAP = 1000): Verdict[] {\n  const codes"],
+    ["deadline 200", "CAP = 350", "CAP = 200"],
+    ["deadline 1000", "CAP = 350", "CAP = 1000"],
     ["feedback not required", "if (to <= GRACE) return true;", "return true;"],
     ["network ignored", 'tr.clock === "owned" && tr.requests', "false"],
     ["blocked time ignored", "f.t + f.later", "f.t"],
+    ["uncertainty ignored", "f.t - f.early", "f.t"],
     ["replaced panel ignored", "f.open === null)", "false)"],
     ["pictures assumed complete", 'status !== "all"', "false"],
-    ["initial focus never checked", 'tr.entry !== "inside")', "false)"],
-    ["focus trap never checked", 'steps.some(f => f !== "inside")', "false"],
-    ["focus return never checked", 'say("FOCUS_NOT_RESTORED", true)', 'say("FOCUS_NOT_RESTORED", false)'],
+    ["every Escape verdict open", "const close = (() => {", 'const close = (() => {\n    if (tr) return "bogus";'],
     [
       "return of the panel ignored",
       "f.open === false ? (closed ?? f) : null",
       "closed ?? (f.open === false ? f : null)",
     ],
-    ["focus deadline 1000", "FOCUS_CAP = 500", "FOCUS_CAP = 1000"],
+    ["initial focus never checked", 'tr.entry !== "inside")', "false)"],
+    ["focus trap never checked", 'steps.some(f => f !== "inside")', "false"],
+    ["focus return never checked", "!back(last))", "false)"],
+    ["any earlier focus counts", "!back(last))", "!tr.escape.some(back))"],
+    ["page settles after 600 ms", "SETTLED = 500", "SETTLED = 600"],
   ];
-  // Compare the reasons as well: a verdict that is unknown for another reason is another verdict.
-  const same = (j: Judge) => cases.filter(k => answer(j.judge(k.owned)) === answer(judge(k.owned))).length;
+  const errors = (check: typeof judge) =>
+    cases.flatMap(k => CLOCKS.filter(c => grade(check(k.traces[c]), k.want, k[c]).wrong.length)).length;
+  const usual = errors(judge);
   const dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
   try {
     for (const [name, from, to] of edits) {
       if (!source.includes(from)) throw new Error(`Mutant no longer applies: ${name}`);
       const file = join(dir, `${name.replaceAll(" ", "-")}.ts`);
       writeFileSync(file, source.replace(from, to));
-      const n = same(await import(file));
-      if (n === cases.length) fail("broken judge not caught:", name);
-      else console.log("caught", name, `on ${cases.length - n} of ${cases.length} pages`);
+      const n = errors((await import(file)).judge) - usual;
+      if (n <= 0) fail("broken judge not caught:", name);
+      else console.log("caught", name, `by ${n} of ${cases.length * 2} traces`);
     }
   } finally {
     rmSync(dir, { recursive: true });
@@ -345,18 +309,18 @@ async function published() {
         return { real: await record("real"), owned: await record("owned") };
       });
       await browser.close();
-      for (const [method, ask] of Object.entries(METHODS)) {
-        const bad = jobs.filter((j, i) => answer(ask(got[i]!)) !== j.want);
-        const score = (some: typeof jobs) => `${some.filter(j => !bad.includes(j)).length}/${some.length}`;
-        console.log(name, method, {
-          "releases that differ": score(jobs.filter(j => j.changes)),
-          "releases that must stay silent": score(jobs.filter(j => !j.changes)),
+      for (const clock of CLOCKS) {
+        const graded = jobs.map((j, i) => ({ j, ...grade(judge(got[i]![clock]), j.want, ["paint-undersampled"]) }));
+        const score = (changes: boolean) => {
+          const some = graded.filter(g => g.j.changes === changes);
+          return `${some.filter(g => !g.wrong.length && !g.open).length}/${some.length}`;
+        };
+        console.log(name, clock, {
+          "releases that differ": score(true),
+          "releases that must stay silent": score(false),
         });
-        for (const j of bad) {
-          const got_ = answer(ask(got[jobs.indexOf(j)]!)),
-            line = `${j.id} ${j.pkg}: expected [${j.want}] got [${got_}]`;
-          got_.startsWith("unknown") ? console.log("  undecided", line) : fail(name, method, line);
-        }
+        for (const g of graded.filter(g => g.wrong.length))
+          (clock === "real" ? fail : console.log)("  wrong", name, clock, g.j.id, g.j.pkg, g.wrong.join(", "));
       }
     }),
   );
@@ -401,13 +365,8 @@ async function labelled() {
     };
     const record = (clock: Clock) => () => pool(motion, 6, (r, i) => tracePanel(browser, url(i), r.id, size(r), clock));
     const [real, realSeconds] = await timed(record("real"));
-    const open = motion.flatMap((_, i) => (judge(real[i]!).some(v => v.state === "unknown") ? [i] : []));
-    // What the owned clock adds in practice: only the pages that real time left open.
-    const [, backupSeconds] = await timed(() =>
-      pool(open, 6, i => tracePanel(browser, url(i), motion[i]!.id, size(motion[i]), "owned")),
-    );
     const [owned, ownedSeconds] = await timed(record("owned"));
-    const again = await record("owned")();
+    const again = await record("real")();
     const spare = Array.from({ length: 6 }, () => new KikuOracleEngine({ browser: "chromium" }));
     await Promise.all(spare.map(e => e.ensureBrowser()));
     const [, currentSeconds] = await timed(async () => {
@@ -423,49 +382,46 @@ async function labelled() {
     });
     await Promise.all(spare.map(e => e.close()));
 
-    const traces = motion.map((_, i) => ({ real: real[i]!, owned: owned[i]! }));
-    const seconds = {
-      real: realSeconds,
-      owned: ownedSeconds,
-      both: +(realSeconds + backupSeconds).toFixed(1),
-    };
-    for (const [method, ask] of Object.entries(METHODS)) {
+    const compare = (clock: Clock, traces: PanelTrace[], seconds: number) => {
       const differ: string[] = [],
-        undecided: string[] = [];
+        why: Record<string, number> = {};
       motion.forEach((r, i) => {
         const want = CODES.filter(c => r.violations.some((v: any) => v.code === c)).join(),
-          got = answer(ask(traces[i]!));
-        if (got.startsWith("unknown")) undecided.push(`${r.id} current=[${want}] ${got}`);
-        else if (got !== want) differ.push(`${r.id} current=[${want}] trace=[${got}]`);
+          verdicts = judge(traces[i]!),
+          open = verdicts.filter(v => v.state === "unknown");
+        for (const v of open) why[v.reason!] = (why[v.reason!] ?? 0) + 1;
+        const { wrong } = grade(
+          verdicts,
+          want,
+          open.map(v => v.reason!),
+        );
+        if (wrong.length) differ.push(`${r.id} current=[${want}] trace: ${wrong.join(", ")}`);
+        else if (!open.length) why.agree = (why.agree ?? 0) + 1;
       });
-      console.log(
-        "exit motion",
-        method,
-        {
-          pages: motion.length,
-          agree: motion.length - differ.length - undecided.length,
-          differ: differ.length,
-          undecided: undecided.length,
-          seconds: seconds[method as Clock],
-        },
-        differ,
-        undecided,
-      );
-    }
+      console.log("exit motion", clock, { pages: motion.length, differ: differ.length, ...why, seconds }, differ);
+    };
+    compare("real", real, realSeconds);
+    compare("owned", owned, ownedSeconds);
     console.log("the current engine on the same pages", { seconds: currentSeconds, checks: "all of its checks" });
     const json = (x: unknown) => JSON.stringify(x);
-    console.log("owned clock recorded twice", {
-      pages: owned.length,
-      "same trace": owned.filter((t, i) => json(t) === json(again[i])).length,
-      "same verdicts": owned.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
+    console.log("own clock of the browser recorded twice", {
+      pages: real.length,
+      "same verdicts": real.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
+      "opposite verdicts": real.filter((t, i) => {
+        const other = judge(again[i]!);
+        return judge(t).some(v => {
+          const w = other.find(x => x.code === v.code);
+          return w && v.state !== w.state && v.state !== "unknown" && w.state !== "unknown";
+        });
+      }).length,
     });
-    // A rule change reads the saved traces from disk and judges them again.
+    // A rule change reads the traces that were timed above from disk and judges them again.
     const saved = join(dir, "traces.json");
-    writeFileSync(saved, JSON.stringify(traces));
+    writeFileSync(saved, json(real));
     const start = performance.now();
-    const loaded = JSON.parse(readFileSync(saved, "utf8")) as Traces[];
-    for (const t of loaded) rules.combine(t.real, t.owned);
-    console.log("saved traces read and judged again", {
+    const loaded = JSON.parse(readFileSync(saved, "utf8")) as PanelTrace[];
+    for (const t of loaded) judge(t);
+    console.log("those traces read from disk and judged again", {
       ms: +(performance.now() - start).toFixed(2),
       bytes: readFileSync(saved).length,
     });
@@ -587,7 +543,7 @@ function baseline() {
   }
 }
 
-const modes: Record<string, () => unknown> = { baseline, known, faults, published, labelled };
+const modes: Record<string, () => unknown> = { baseline, known, published, labelled };
 if (!mode || !modes[mode] || engines.some(e => !(e in ENGINES)))
   throw new Error(`Usage: run.ts ${Object.keys(modes).join(" | ")} [engine...]`);
 await modes[mode]();

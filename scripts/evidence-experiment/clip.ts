@@ -46,6 +46,8 @@ async function mask(page: Page, box: { x: number; y: number; width: number; heig
 type Mask = Awaited<ReturnType<typeof mask>>;
 /** Below this strength a pixel cannot be told from blending noise. */
 const FAINT = 16;
+/** Blending and encoding move a channel by less than this. */
+const NOISE = 4;
 
 /**
  * Side of the largest square that fits in the lost region: a strip k px thick scores k.
@@ -230,7 +232,7 @@ export async function measureClipping(page: Page, panelSel: string): Promise<Cli
     lostPx = gone(actual, solid);
   if (lostPx <= 2) {
     // A blended edge is one pixel wide on each side. A thicker loss of weak pixels is a loss this measure cannot size.
-    if (gone(actual, FAINT) > 4) return unknown("faint-part-lost", lostPx);
+    if (gone(actual, NOISE) > 4) return unknown("faint-part-lost", lostPx);
     // A picture of the viewport shows no loss beyond it, so "nothing lost" needs the whole panel in view.
     const { x, y, w, h } = setup.box;
     if (x <= -1 || y <= -1 || x + w >= setup.vw + 1 || y + h >= setup.vh + 1)

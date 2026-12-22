@@ -184,6 +184,8 @@
           for (const [id, fn] of running) {
             running.delete(id);
             call(fn, [now]);
+            // The browser runs microtasks between two callbacks, and they can cancel the next one.
+            if (running.size) await turn();
           }
         }
         await flush();

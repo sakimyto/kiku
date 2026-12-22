@@ -8,8 +8,9 @@ export interface Known {
   readonly ms: number;
   /** What the page really does, as finding codes. */
   readonly want: string;
-  /** The reason the owned clock must give when it cannot know. */
-  readonly reason?: string;
+  /** Why each clock may leave the Escape rule open. Any other "unknown" is an error. */
+  readonly real?: readonly string[];
+  readonly owned?: readonly string[];
 }
 
 // Each has a visible fade of D ms and closes when it ends.
@@ -26,6 +27,7 @@ export const FADES: Record<string, string> = {
 const OTHERS: Record<string, string> = {
   silent: "setTimeout(shut,D)",
   spinner: "setTimeout(shut,D)",
+  "spinner-fade": FADES.timer!,
   random: "setTimeout(shut,D)",
   worker: "setTimeout(shut,D)",
   never: "",
@@ -50,38 +52,72 @@ const OTHERS: Record<string, string> = {
   "swap-same-id": "m.replaceWith(m.cloneNode(true));o.focus()",
   "swap-new-id": "const c=m.cloneNode(true);c.id='n';m.replaceWith(c);o.focus()",
   "swap-hidden": "const c=m.cloneNode(true);c.id='n';m.after(c);shut()",
+  // Closed for good, but another menu appears.
+  "opens-another":
+    "shut();const c=m.cloneNode(true);c.id='n';c.hidden=false;c.firstChild.textContent='Undo';m.after(c)",
   reopens: "shut();setTimeout(reopen,D)",
+  // The page cancels the second frame callback in a microtask of the first. The clocks can agree on the close and differ in the rest.
+  "microtask-focus":
+    "let ok=true;requestAnimationFrame(()=>queueMicrotask(()=>cancelAnimationFrame(id)));const id=requestAnimationFrame(()=>ok=false);m.animate([{opacity:1},{opacity:.3}],D).finished.then(()=>{m.hidden=true;(ok?o:x).focus()})",
+  "microtask-lost":
+    "let ok=false;requestAnimationFrame(()=>queueMicrotask(()=>cancelAnimationFrame(id)));const id=requestAnimationFrame(()=>ok=true);m.animate([{opacity:1},{opacity:.3}],D).finished.then(()=>{m.hidden=true;(ok?o:x).focus()})",
+  "microtask-paint":
+    "m.dataset.state='closing';requestAnimationFrame(()=>queueMicrotask(()=>cancelAnimationFrame(id)));const id=requestAnimationFrame(()=>m.style.background='red');setTimeout(shut,D)",
+  "swap-shadow":
+    "const h=document.createElement('div');document.body.append(h);h.attachShadow({mode:'open'}).append(m.cloneNode(true));m.remove();o.focus()",
+  // Focus never entered the menu, so it was on the trigger all along and left when the menu closed.
+  "leaves-trigger": "m.hidden=true;x.focus()",
+  "returns-then-leaves": "shut();setTimeout(()=>x.focus(),D)",
+  "f9-undone": "setTimeout(shut,D)",
   // Only the control key paints something.
   "f9-paints": "setTimeout(shut,D)",
   "others-paint": "setTimeout(shut,D)",
 };
 
+// The browser's own clock cannot settle a close near 350 ms, and a slow computer may miss the pictures of a short fade.
+const NEAR = ["too-close-to-call", "paint-undersampled"];
+const REPLACED = { real: ["panel-replaced"], owned: ["panel-replaced"] };
+const BLOCKED = { real: ["too-close-to-call"], owned: ["page-blocked"] };
+
 export const KNOWN: readonly Known[] = [
-  ...Object.keys(FADES).flatMap(how => [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "" }))),
+  ...Object.keys(FADES).flatMap(how =>
+    [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "", real: NEAR })),
+  ),
   { how: "silent", ms: 200, want: LATE },
-  { how: "spinner", ms: 200, want: LATE },
-  { how: "random", ms: 200, want: LATE, reason: "copies-differ" },
-  { how: "worker", ms: 200, want: LATE, reason: "moves-in-real-time" },
+  { how: "spinner", ms: 200, want: LATE, real: ["background-moves"] },
+  // Feedback that the recorder cannot tell from the spinner. Calling it silent would be a false error.
+  { how: "spinner-fade", ms: 200, want: "", real: ["background-moves"] },
+  { how: "random", ms: 200, want: LATE, owned: ["copies-differ"] },
+  { how: "worker", ms: 200, want: LATE, real: ["background-moves"], owned: ["moves-in-real-time"] },
   { how: "never", ms: 0, want: LATE },
-  { how: "lost", ms: 200, want: LOST },
+  { how: "lost", ms: 200, want: LOST, real: NEAR },
   { how: "focus", ms: 450, want: "" },
-  { how: "focus", ms: 515, want: LOST },
+  { how: "focus", ms: 515, want: LOST, real: ["too-close-to-call"] },
   { how: "leak", ms: 0, want: "FOCUS_TRAP_ESCAPE" },
   { how: "trap", ms: 0, want: "" },
   { how: "stay", ms: 0, want: "FOCUS_NOT_MOVED_IN" },
-  { how: "burn", ms: 600, want: LATE, reason: "page-blocked" },
-  { how: "burn-keyup", ms: 600, want: LATE, reason: "page-blocked" },
-  { how: "burn-message", ms: 600, want: LATE, reason: "page-blocked" },
-  { how: "burn-after", ms: 600, want: LATE, reason: "page-blocked" },
-  { how: "network", ms: 200, want: "", reason: "waited-on-network" },
-  { how: "busy-fade", ms: 260, want: "" },
-  { how: "busy-fade", ms: 385, want: LATE },
+  { how: "burn", ms: 600, want: LATE, ...BLOCKED },
+  { how: "burn-keyup", ms: 600, want: LATE, ...BLOCKED },
+  { how: "burn-message", ms: 600, want: LATE, ...BLOCKED },
+  { how: "burn-after", ms: 600, want: LATE, ...BLOCKED },
+  { how: "network", ms: 200, want: "", real: NEAR, owned: ["waited-on-network"] },
+  { how: "busy-fade", ms: 260, want: "", real: NEAR },
+  { how: "busy-fade", ms: 385, want: LATE, real: NEAR },
   { how: "cancel-frame", ms: 0, want: "" },
   { how: "cancel-timer", ms: 20, want: "" },
   { how: "swap-same-id", ms: 0, want: LATE },
-  { how: "swap-new-id", ms: 0, want: LATE, reason: "panel-replaced" },
-  { how: "swap-hidden", ms: 0, want: LATE, reason: "panel-replaced" },
+  { how: "swap-new-id", ms: 0, want: LATE, ...REPLACED },
+  { how: "swap-hidden", ms: 0, want: LATE, ...REPLACED },
+  { how: "opens-another", ms: 0, want: "", ...REPLACED },
   { how: "reopens", ms: 50, want: LATE },
+  { how: "reopens", ms: 180, want: LATE },
+  { how: "microtask-focus", ms: 345, want: "", real: NEAR },
+  { how: "microtask-lost", ms: 345, want: LOST, real: NEAR },
+  { how: "microtask-paint", ms: 200, want: LATE, real: ["paint-undersampled"] },
+  { how: "swap-shadow", ms: 0, want: LATE, ...REPLACED },
+  { how: "leaves-trigger", ms: 0, want: LOST },
+  { how: "returns-then-leaves", ms: 50, want: LOST },
+  { how: "f9-undone", ms: 200, want: LATE },
   { how: "f9-paints", ms: 200, want: LATE },
   { how: "others-paint", ms: 200, want: LATE },
 ];
@@ -94,16 +130,17 @@ export const knownPage = (how: string, ms: string) => {
     worker:
       "new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),20)']))).onmessage=()=>{const s=document.querySelector('.box').style;s.left=(parseFloat(s.left)+3)%300+'px'}",
     random: "document.body.style.background='hsl('+Math.random()*360+' 80% 60%)'",
+    "f9-undone": "document.addEventListener('keydown',e=>{document.body.style.background=e.key==='F9'?'red':''},true)",
     "f9-paints": "m.addEventListener('keydown',e=>{if(e.key==='F9')document.body.style.background='red'})",
     "others-paint": "m.addEventListener('keydown',e=>{if(e.key!=='Escape')document.body.style.background='red'})",
   };
   return `<!doctype html><html lang="en"><title>t</title><style>body{margin:0;font:16px sans-serif}button{min-width:80px;min-height:44px}
 #m,#n{position:absolute;top:60px;left:8px;width:200px;background:#fff;border:1px solid #111;padding:8px;transition:opacity ${ms}ms linear}#m[hidden]{display:none}@keyframes bye{to{opacity:0}}.bye{animation:bye ${ms}ms linear forwards}
 @keyframes spin{to{rotate:360deg}}.spin{position:absolute;top:300px;left:300px;width:40px;height:40px;background:linear-gradient(90deg,#000,#fff);animation:spin 1s linear infinite}</style>
-<button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button><div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden><button${modal ? "" : ' role="menuitem"'}>One</button></div><button>After</button>${how === "spinner" ? '<div class="spin"></div>' : how === "worker" ? '<div class="box" style="position:absolute;top:300px;left:0px;width:40px;height:40px;background:#000"></div>' : ""}
-<script>const D=${ms},o=document.getElementById('o'),m=document.getElementById('m'),shut=()=>{m.hidden=true;o.focus()},reopen=()=>{m.hidden=false;m.firstChild.focus()},real=()=>new Event('x').timeStamp,burn=()=>{const t=real();while(real()-t<D);};
-o.onclick=()=>{m.hidden=false;${how === "stay" ? "" : "m.firstChild.focus()"}};
-${how === "stay" ? "o" : "m"}.${on}=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}};${extra[how] ?? ""}</script></html>`;
+<button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button><div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden><button${modal ? "" : ' role="menuitem"'}>One</button></div><button id="x">After</button>${how.startsWith("spinner") ? '<div class="spin"></div>' : how === "worker" ? '<div class="box" style="position:absolute;top:300px;left:0px;width:40px;height:40px;background:#000"></div>' : ""}
+<script>const D=${ms},o=document.getElementById('o'),m=document.getElementById('m'),x=document.getElementById('x'),shut=()=>{m.hidden=true;o.focus()},reopen=()=>{m.hidden=false;m.firstChild.focus()},real=()=>new Event('x').timeStamp,burn=()=>{const t=real();while(real()-t<D);};
+o.onclick=()=>{m.hidden=false;${["stay", "leaves-trigger"].includes(how) ? "" : "m.firstChild.focus()"}};
+${["stay", "leaves-trigger"].includes(how) ? "o" : "m"}.${on}=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}};${extra[how] ?? ""}</script></html>`;
 };
 
 /** Panels under a clip, with the thickness in CSS pixels that the page really loses. `null` means it cannot be measured. */
@@ -113,6 +150,7 @@ export const CLIPS: readonly { name: string; lost: number | null; html: string }
   ["ancestor at 40% opacity", 60, "opacity:.4", ""],
   ["ancestor at 2% opacity", null, "opacity:.02", ""],
   ["lost part at 20% opacity", null, "", "mask-image:linear-gradient(#000 35px,rgb(0 0 0/.2) 35px)"],
+  ["lost part at 5% opacity", null, "", "mask-image:linear-gradient(#000 40px,rgb(0 0 0/.05) 40px)"],
   ["not clipped", 0, "height:200px", ""],
   ["below the viewport", null, "margin-top:2000px", ""],
 ].map(([name, lost, outer, panel]) => ({

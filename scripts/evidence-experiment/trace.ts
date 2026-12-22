@@ -47,7 +47,7 @@ export interface PanelTrace {
   readonly requests: number;
   readonly unknown: string | null;
 }
-export const CLOCK = readFileSync(new URL("./clock.js", import.meta.url), "utf8");
+const CLOCK = readFileSync(new URL("./clock.js", import.meta.url), "utf8");
 const WATCH_MS = 640;
 const FRAME = 1000 / 60;
 const TRIGGER = "[aria-haspopup]:not([aria-haspopup=false]), [popovertarget], [commandfor]";
@@ -59,7 +59,9 @@ const PROBE = `window.__obs = (() => {
   const up = (n) => n.assignedSlot ?? n.parentNode ?? n.host ?? null
   const within = (n, p) => { for (let x = n; x; x = up(x)) if (x === p) return true; return false }
   const role = (e) => e.getAttribute('role') ?? (e.tagName === 'DIALOG' ? 'dialog' : 'popover')
-  const shown = () => [...document.querySelectorAll(${JSON.stringify(PANEL)})].filter(o.visible)
+  // Open shadow roots are searched too. A closed one cannot be.
+  const all = (root) => [...root.querySelectorAll('*')].flatMap((e) => (e.shadowRoot ? [e, ...all(e.shadowRoot)] : [e]))
+  const shown = () => all(document).filter((e) => e.matches(${JSON.stringify(PANEL)}) && o.visible(e))
   const target = () => o.trigger.getAttribute('aria-controls') ?? o.trigger.getAttribute('popovertarget') ?? o.trigger.getAttribute('commandfor')
   const o = { trigger: null, panel: null, before: [], role: '',
     find() { o.trigger = document.querySelector(${JSON.stringify(TRIGGER)}); o.before = shown(); return !!o.trigger },
@@ -91,25 +93,24 @@ const PROBE = `window.__obs = (() => {
       const log = []
       // These can repaint without a mutation or an animation.
       let quiet = !document.querySelector('canvas,video,iframe,object,embed')
-      let start = null, seen = 0, gap = 0, last = '', moving = 0, stop
+      let start = null, seen = 0, gap = 0, last = '', frameAt = now(), slow = ${FRAME}, moving = false, stop
       const done = new Promise((r) => (stop = r))
       const note = (changed) => {
         if (start === null || !stop) return
         const at = now()
         gap = Math.max(gap, at - seen)
+        slow = Math.max(slow, at - frameAt)
         seen = at
         const f = o.look(), k = f.open + f.focus
-        // An animation starts and ends on a frame, so its close may be two frames late.
-        if (document.getAnimations().length) { moving = 2 * ${FRAME}; quiet = false }
+        // An animation starts and ends on a frame, so its close may be late by two of the longest frames seen here.
+        if (document.getAnimations().length) { moving = true; quiet = false }
         if (f.open && (changed || (last && k !== last))) quiet = false
-        if (k !== last) { last = k; log.push({ ...f, t: at - start, early: at === start ? 0 : gap + moving }) }
-        const closed = log.findLast((x) => x.open)
-        const settled = f.open === false && f.focus === 'trigger' && at - start - (log[log.indexOf(closed) + 1] ?? log[0]).t > 120
-        if (settled || at - start > ${WATCH_MS}) { stop({ log, quiet, watchedMs: at - start }); stop = null }
+        if (k !== last) { last = k; log.push({ ...f, t: at - start, early: at === start ? 0 : gap + (moving ? 2 * slow : 0) }) }
+        if (at - start > ${WATCH_MS}) { stop({ log, quiet, watchedMs: at - start }); stop = null }
       }
       addEventListener('keydown', (e) => { if (e.key === 'Escape' && start === null) { start = seen = Math.min(now(), e.timeStamp); note(false) } }, true)
       new MutationObserver(() => note(true)).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
-      const beat = () => { note(false); later(beat, 4) }, frame = () => { note(false); raf(frame) }
+      const beat = () => { note(false); later(beat, 4) }, frame = () => { note(false); frameAt = now(); raf(frame) }
       beat(); frame()
       o.done = done
     },
@@ -192,12 +193,6 @@ const EMPTY = {
   requests: 0,
 };
 
-export interface Options {
-  readonly limitMs?: number;
-  /** Replaces the owned clock, so a deliberately broken one can be tried. */
-  readonly source?: string;
-}
-
 // Real time only bounds the work. A run that hits the bound is unknown, never a verdict.
 export async function tracePanel(
   browser: Browser,
@@ -205,14 +200,14 @@ export async function tracePanel(
   id: string,
   vp: [number, number],
   clock: Clock,
-  { limitMs = 20000, source = CLOCK }: Options = {},
+  limitMs = 20000,
 ): Promise<PanelTrace> {
   const base = { ...EMPTY, clock, page: id, viewport: vp.join("x") };
   let timer: any;
   const late = new Promise<PanelTrace>(r => {
     timer = setTimeout(() => r({ ...base, unknown: "deadline" }), limitMs);
   });
-  const work = record(browser, url, vp, clock === "owned" ? source : null).then(
+  const work = record(browser, url, vp, clock === "owned" ? CLOCK : null).then(
     part => ({ ...base, ...part }),
     e => ({ ...base, unknown: String(e.message).split("\n")[0]!.slice(0, 90) }),
   );
@@ -308,9 +303,8 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     });
     try {
       const [pressed, idle, none] = (await Promise.all(copies.map(c => c.ready))) as [any, any, any];
-      if (!none.frozen) return { status: "unusable", why: "moves-in-real-time", samples: [] };
-      if (![idle, none].every(c => same(pressed.before, c.before, ...vp)))
-        return { status: "unusable", why: "copies-differ", samples: [] };
+      if (!none.frozen) return unusable("moves-in-real-time");
+      if (![idle, none].every(c => same(pressed.before, c.before, ...vp))) return unusable("copies-differ");
       const samples: PaintSample[] = [];
       for (let n = 1; n * FRAME < closedAt; n++) {
         // Just after a frame, because that is what a 60 Hz screen shows. A state that lives only between two frames is never seen.
@@ -331,37 +325,54 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     }
   };
 
+  // Three equal pictures, or nothing when the page moves by itself.
+  const still = async (page: Page): Promise<Shot | null> => {
+    const shots: Shot[] = [];
+    for (let i = 0; i < 3; i++) {
+      await page.waitForTimeout(40);
+      shots.push(await shoot(page));
+    }
+    return shots.every(s => same(s, shots[0]!, ...vp)) ? shots[0]! : null;
+  };
+  const unusable = (why: string): Paint => ({ status: "unusable", why, samples: [] });
   // Real time cannot be stopped for a picture, so keep the pictures that both started and ended while the panel was open.
-  const realPaint = async (quiet: boolean): Promise<Paint> =>
-    (await opened(async page => {
-      await page.keyboard.press("F9");
-      const still: Shot[] = [];
-      for (let i = 0; i < 3; i++) {
-        await page.waitForTimeout(40);
-        still.push(await shoot(page));
-      }
-      if (!still.every(s => same(s, still[0]!, ...vp)))
-        return { status: "unusable", why: "background-moves", samples: [] } satisfies Paint;
+  const realPaint = async (quiet: boolean): Promise<Paint> => {
+    const seen = await opened(async page => {
+      const before = await still(page);
+      if (!before) return null;
       const { t: t0 } = await look(page);
       await page.keyboard.press("Escape");
-      const samples: PaintSample[] = [];
-      let landed = 0;
+      const shots: { t: number; shot: Shot }[] = [];
       for (let f = await look(page); f.open && f.t - t0 < WATCH_MS; ) {
         const shot = await shoot(page),
           after = await look(page);
-        if (after.open) landed++;
-        const sample = after.open ? compare(f.t - t0, shot, still, ...vp) : null;
-        if (sample) samples.push(sample);
+        if (after.open) shots.push({ t: f.t - t0, shot });
         f = after;
       }
-      return { status: quiet && landed && !samples.length ? "all" : "some", samples } satisfies Paint;
-    })) ?? { status: "none", samples: [] };
+      return { before, shots };
+    });
+    if (!seen) return unusable("background-moves");
+    const { before, shots } = seen;
+    const changed = shots.filter(s => !same(s.shot, before, ...vp));
+    if (!changed.length) return { status: quiet && shots.length ? "all" : "some", samples: [] };
+    // Something changed. Another copy shows what any key would have changed.
+    const idle = await opened(async page => {
+      const was = await still(page);
+      await page.keyboard.press("F9");
+      const after = await still(page);
+      return was && after && { was, after };
+    });
+    if (!idle) return unusable("background-moves");
+    if (!same(idle.was, before, ...vp)) return unusable("copies-differ");
+    const samples = changed.flatMap(s => compare(s.t, s.shot, [before, idle.after], ...vp) ?? []);
+    return { status: "some", samples };
+  };
 
   const doubt = (r: { frames: Frame[] }) => Math.max(0, ...r.frames.map(f => f.early + f.later));
   let first = await escapeRun();
   if (!first) return { unknown: "panel-not-opened" };
   // A busy computer also makes the page late. Look again and keep the run with less doubt.
-  if (doubt(first) >= 50) {
+  if (doubt(first) >= 50 + 2 * FRAME) {
     const again = await escapeRun();
     if (again && doubt(again) < doubt(first)) first = again;
   }
