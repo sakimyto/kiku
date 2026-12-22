@@ -220,7 +220,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 
 ボタンと枠をそれぞれ一意の CSS セレクターで指定します。Chromium で枠の出現、ボタンの ARIA 真偽値の切替、またはボタンを含む枠内の通知文の変化を確認します。結果は JSON で、合格 `met`（終了 0）、違反 `violated`（1）、判定不能 `inconclusive`（2）です。クリックの効果を確認できない場合や、その後 500 ms の観測中に寸法や状態が変わる場合は判定を保留します。既定は 1280×800、`--budget 5000` ms です。Git 履歴のある環境なら `bun run bench:size-history` で [実際の修正 2 件をローカルで再現](docs/concept-and-design.md#size-history)できます。
 
-部品の単体検証では、代表を抽出する前に指定ボタンを選びます。閉じた後のフォーカス復帰は実際の Escape 入力から最大 500 ms、ルートの予算内で観測します。復帰を確認できたときは最長の実測値を `summary.maxFocusReturnMs` に記録します。単体検証では指定部品の値です。期限までに復帰せず、Escape で登録したタイマーやその中で登録したタイマーが残っている場合は判定を保留します。観測未完了は `focus-return-timeout` として返し、直前の完了時の基準を保って `delta` を抑止します。
+部品の単体検証では、代表を抽出する前に指定ボタンを選びます。正しく動くダイアログでも、kiku 自身の Tab 操作や、ページがフォーカスを移す前の確認が原因で `ESCAPE_NOT_CLOSED`、`FOCUS_NOT_MOVED_IN`、`FOCUS_TRAP_ESCAPE` が出ることがあります。その疑いがあるときは、新しいブラウザーコンテキストでダイアログを開き直し、フォーカスが中へ移るのを最大 500 ms 待って確かめます。ページが Cookie・localStorage・sessionStorage を残していれば、それらを持つ再訪者としても開き直します。すべてに合格した指摘だけを取り下げ、ルートの予算が先に尽きたときは指摘を残します。閉じた後のフォーカス復帰は実際の Escape 入力から最大 500 ms、ルートの予算内で観測します。復帰を確認できたときは最長の実測値を `summary.maxFocusReturnMs` に記録します。単体検証では指定部品の値です。期限までに復帰せず、Escape で登録したタイマーやその中で登録したタイマーが残っている場合は判定を保留します。観測未完了は `focus-return-timeout` として返し、直前の完了時の基準を保って `delta` を抑止します。
 
 `--report-html` と `--format sarif` は各指摘を **WCAG 2.2（Level A / AA）**・**EU 欧州アクセシビリティ法 EN 301 549**・**JIS X 8341-3:2016** の条項へ対応付け、HTML レポートから **AI 修正プロンプト 1クリックコピー**・**適合 CSV 出力**・**Verified by Kiku バッジ** を利用できます。
 
