@@ -60,6 +60,8 @@ for (const browser of browsers) {
       check(`a redirect by ${path} sets the cookie that makes the dialog ignore Escape`,
         { modal: true, path, escape: "if (!document.cookie.includes('active=1')) shut();" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
     }
+    check("a dialog behind a redirect lets Tab out and closes on Escape",
+      { modal: true, path: "/moved", escape: "shut()" }, ["FOCUS_TRAP_ESCAPE"]);
     check("a page that has a new address on each visit gives no second answer",
       { modal: true, escape: "shut()", setup: "history.replaceState(null, '', '/?visit=' + performance.timeOrigin);" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
     check("the control that had the focus is replaced when the focus leaves",

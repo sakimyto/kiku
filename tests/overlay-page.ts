@@ -22,8 +22,8 @@ export interface Overlay {
   before?: string;
   content?: string;
   hash?: string;
-  /** The checked URL. `/start` answers with a redirect that sets a cookie, `/script` with one made by a script. */
-  path?: "/start" | "/script";
+  /** The checked URL. `/moved` answers with a redirect, `/start` with one that sets a cookie, `/script` with one made by a script. */
+  path?: "/moved" | "/start" | "/script";
   viewports?: string[];
 }
 
@@ -59,6 +59,7 @@ export function overlayChecks(browser: (typeof browsers)[number]) {
     };
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
       const { pathname } = new URL(request.url);
+      if (pathname === "/moved") return new Response(null, { status: 302, headers: { location: "/" } });
       if (pathname === "/start") return new Response(null, { status: 302, headers: { location: "/", "set-cookie": "active=1" } });
       return new Response(pages[pathname] ?? '<!doctype html><html lang="en"><title>Next</title><p>Next</p></html>', { headers: { "content-type": "text/html" } });
     } });
