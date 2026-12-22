@@ -984,6 +984,13 @@ type BorderlineShadowClip =
       own: BorderlineOwnTransform;
     };
 
+/** The storage of an origin. */
+interface StoredEntries {
+  origin: string;
+  local: [string, string][];
+  session: [string, string][];
+}
+
 interface BorderlineTextProbe {
   text: string;
   lang: string;
@@ -2222,20 +2229,40 @@ export class KikuOracleEngine {
         pendingStackHints.set(v, rawHint);
       }
       destination.push(v);
+      return v;
     };
 
     const addFinding = recordFinding.bind(null, rawViolations);
+    // A dialog finding that Kiku's own Tab keys or haste may have caused. It is reported like any other, and only a
+    // second look on a visit of its own can withdraw it. Whatever stops that look leaves the finding in place.
+    type DialogQuestion = "entry" | "trap" | "escape";
+    type Doubt = {
+      question: DialogQuestion; violation: OracleViolation; checkKey: string;
+      widget: DiscoveredWidgetDto; url: string; viewportIdx: number; leftBehind: Promise<LeftBehind | null>;
+    };
+    /** What the visits so far have stored. A page may treat a returning visitor differently. */
+    type LeftBehind = StoredEntries & { cookies: Awaited<ReturnType<typeof context.cookies>> };
+    type SecondLook = { widget: DiscoveredWidgetDto; url: string; asks: ReadonlySet<DialogQuestion>; passed: Set<DialogQuestion> };
+    const readLeftBehind = async (page: Page): Promise<LeftBehind> => {
+      const [stored, cookies] = await Promise.all([page.evaluate(() => {
+        const entries = (name: "localStorage" | "sessionStorage") => { try { return Object.entries(window[name]); } catch { return []; } };
+        return { origin: location.origin, local: entries("localStorage"), session: entries("sessionStorage") };
+      }), context.cookies()]);
+      return { ...stored, cookies };
+    };
+    const doubts: Doubt[] = [];
     const newSample = () => ({
       finalUrl: undefined as string | undefined,
       httpStatus: undefined as number | undefined,
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
       checks: new Map<string, boolean>(),
       actions: new Map<string, ActionDetail>(),
+      doubts: [] as Doubt[],
       totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
 
-    const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean) => {
+    const createPage = async (viewContext: typeof context, vp: { width: number; height: number }, observer: boolean, stored?: StoredEntries) => {
       creatingOwnedPage++;
       let page: Page;
       try {
@@ -2495,10 +2522,16 @@ export class KikuOracleEngine {
       // A worker event is delivered after script execution can start. Install
       // the guard before the entry point, even for a synchronous blob worker.
       const initArgs = {
-        blockWs: probeBlockingActive, guard, guardPath,
+        blockWs: probeBlockingActive, guard, guardPath, stored,
         startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
       };
-      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
+      const initPage = ({ blockWs, guard, guardPath, stored, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
+        if (window === window.top && stored?.origin === location.origin) {
+          for (const [storage, entries] of [[localStorage, stored.local], [sessionStorage, stored.session]] as const) {
+            storage.clear();
+            for (const [key, value] of entries) storage.setItem(key, value);
+          }
+        }
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -2966,8 +2999,9 @@ export class KikuOracleEngine {
 
     type Viewport = { width: number; height: number; label: string };
     type CreatedPage = Awaited<ReturnType<typeof createPage>>;
-    const inspectViewport = async (vp: Viewport, viewportIdx: number, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>) => {
+    const inspectViewport = async (vp: Viewport, viewportIdx: number, created: CreatedPage, visit: RouteVisit, sample: ReturnType<typeof newSample>, documentLoadMs: number, prepareObserver: (url: string) => Promise<Page>, secondLook?: SecondLook) => {
       const { partialReasons } = sample;
+      const scoped = options.targetSelector !== undefined || secondLook !== undefined;
       const isPrimary = viewportIdx === 0;
       const isDesktopPrimary = viewportIdx === desktopPrimaryIdx;
       // Only keys that survive the probe's retry and publication rules count.
@@ -2977,10 +3011,13 @@ export class KikuOracleEngine {
       // A provisional tab failure can be withdrawn when hydration completes.
       // Require the key on future visits only if we actually publish the finding.
       const tabFailures = new WeakMap<RawFinding, string>();
+      const doubtful = new WeakMap<RawFinding, Omit<Doubt, "violation">>();
       const addFinding = (finding: RawFinding, viewport: string, path: readonly string[]) => {
         const key = tabFailures.get(finding);
         if (key) sample.checks.set(key, true);
-        recordFinding(sample.findings, finding, viewport, path);
+        const violation = recordFinding(sample.findings, finding, viewport, path);
+        const doubt = doubtful.get(finding);
+        if (doubt) sample.doubts.push({ ...doubt, violation });
       };
       const remaining = () => probeStart + budgetMs - performance.now();
       let speculativeReserveMs = 0;
@@ -3069,7 +3106,7 @@ export class KikuOracleEngine {
       const isMobile = vp.width <= 480;
 
       const captureEvidence = async (f: RawFinding) => {
-        if (!wantEvidence || capturingDedupKeys.size >= 6 || remaining() <= 120) return;
+        if (!wantEvidence || secondLook || capturingDedupKeys.size >= 6 || remaining() <= 120) return;
         const dedupKey = `${violationSubKey(f.code, f.measured)}|${f.target.selector}`;
         if (capturingDedupKeys.has(dedupKey)) return;
         capturingDedupKeys.add(dedupKey);
@@ -3160,7 +3197,7 @@ export class KikuOracleEngine {
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
-      if (!options.targetSelector) {
+      if (!scoped) {
         if (mode === "route" && aesthetics.enabled &&
             (aesthetics.disallowSplitColorHeading || aesthetics.disallowCenteredHero ||
               aesthetics.maxBadgesPerViewport !== undefined || aesthetics.maxCardBorderRadiusPx !== undefined)) {
@@ -3289,7 +3326,7 @@ export class KikuOracleEngine {
       };
 
       // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (!options.targetSelector && canScanAltTheme && contrastOpts) {
+      if (!scoped && canScanAltTheme && contrastOpts) {
         await runInAlternateTheme(async (theme) => {
           const altScan = await page.evaluate(
             ({ isMobile, normalTextMin, largeTextMin }) => {
@@ -3317,7 +3354,7 @@ export class KikuOracleEngine {
       }
 
       // Phase 0b: Focus-visible keyboard ring & WCAG 2.2 SC 2.4.11 Focus Not Obscured check (primary viewport only)
-      if (isPrimary && !options.targetSelector) {
+      if (isPrimary && !scoped) {
         type FocusVisualSnapshot = NonNullable<ReturnType<Window["__kikuProbe"]["captureActiveFocusVisual"]>>;
         const preFocusCount = await page.evaluate(() => window.__kikuProbe.listFocusablePreFocus());
         const focusCount = Math.min(preFocusCount, 15);
@@ -3450,7 +3487,7 @@ export class KikuOracleEngine {
       }
 
       // Phase 0c: 200% text-zoom reflow check (WCAG 1.4.4 / 1.4.10) on primary desktop viewport (>= 640px)
-      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 400) {
+      if (isDesktopPrimary && !scoped && mode !== "component" && remaining() > 400) {
         const zoomFindings = (await page.evaluate((mobile) => {
           const html = document.documentElement;
           const prevVal = html.style.getPropertyValue("font-size");
@@ -3503,6 +3540,7 @@ export class KikuOracleEngine {
       );
       const initial = await discover(false);
       const widgetUrl = initial.url;
+      if (secondLook && widgetUrl !== secondLook.url) return;
       const { origin, pathname } = new URL(widgetUrl);
       const widgetPath = (url: string) => {
         const current = new URL(url);
@@ -3644,7 +3682,7 @@ export class KikuOracleEngine {
         }
       };
 
-      if (!options.targetSelector && mode !== "component" && remaining() > 250) {
+      if (!scoped && mode !== "component" && remaining() > 250) {
         const borderline = await page.evaluate(async () => {
           await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
           return window.__kikuProbe?.probeBorderlineShadows("page") ?? [];
@@ -3655,7 +3693,7 @@ export class KikuOracleEngine {
       }
 
       // Phase 2a: :hover contrast regression check (runs after probe-only mutation blocking is active)
-      if (isDesktopPrimary && !options.targetSelector && mode !== "component" && remaining() > 500) {
+      if (isDesktopPrimary && !scoped && mode !== "component" && remaining() > 500) {
         const hoverSavedScroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
         const hoverCandidates = await page.evaluate(
           (co) => window.__kikuProbe.listHoverContrastCandidates(co),
@@ -3818,6 +3856,7 @@ export class KikuOracleEngine {
         record: (...args: WidgetFinding) => void;
         panelChecks: Map<string, boolean>;
         beforeAction: (action: PanelAction) => Promise<boolean>;
+        widget: DiscoveredWidgetDto;
       };
       type ParentOverlayContext = {
         triggerSelector: string;
@@ -4659,6 +4698,12 @@ export class KikuOracleEngine {
                 JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, role]));
             }
             observation.panelChecks.set(key, failed || observation.panelChecks.get(key) === true);
+            return key;
+          };
+          const doubt = (question: DialogQuestion, finding: RawFinding, checkKey: string) => {
+            if (depth !== 1) return;
+            const leftBehind = readLeftBehind(page).catch(() => null);
+            doubtful.set(finding, { question, checkKey, widget: observation.widget, url: widgetUrl, viewportIdx, leftBehind });
           };
           // A verified in-flow panel retires its previous popover obligations.
           if (inspection.inFlowDisclosure && w.kind === "popover") {
@@ -4759,6 +4804,7 @@ export class KikuOracleEngine {
             }
           }
 
+          let tabbed = false;
           if (panelRole === "dialog" && inspection.panelSelector) {
             if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
@@ -4791,7 +4837,10 @@ export class KikuOracleEngine {
               );
             }
 
-            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
+            if (secondLook && !secondLook.asks.has("trap")) {
+              // Tab may move the focus out of the dialog, and then Escape would start from there.
+            } else if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
+              tabbed = true;
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -4868,7 +4917,7 @@ export class KikuOracleEngine {
 
             // Nested depth 2..3: popover/menu/dialog inside open dialog
             let parentClosedByChild = false;
-            if ((depth < 2 || (depth < 3 && remaining() > 250)) && inspection.panelSelector) {
+            if (!secondLook && (depth < 2 || (depth < 3 && remaining() > 250)) && inspection.panelSelector) {
               const nested = (await page.evaluate(
                 (ps) => window.__kikuProbe.discoverWidgets(ps),
                 inspection.panelSelector
@@ -4923,6 +4972,10 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
+            const tabbedOut = tabbed && !(await page.evaluate(
+              panel => window.__kikuProbe.isFocusInside(panel!), inspection.panelSelector));
+            // Only an Escape that Tab cannot have misled answers the question.
+            if (secondLook && (tabbedOut || !secondLook.asks.has("escape"))) return;
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
@@ -4967,7 +5020,11 @@ export class KikuOracleEngine {
               }
             }
 
-            notePanelCheck("escape", stillOpen);
+            if (secondLook) {
+              if (!stillOpen) secondLook.passed.add("escape");
+              return;
+            }
+            const escapeKey = notePanelCheck("escape", stillOpen);
             if (stillOpen) {
               const escFinding: RawFinding = {
                 code: "ESCAPE_NOT_CLOSED",
@@ -5136,6 +5193,18 @@ export class KikuOracleEngine {
         }
       };
 
+      if (secondLook) {
+        restored = initial;
+        readyDeadline = Math.min(performance.now() + 600, probeStart + budgetMs);
+        const match = await resolveWidget(secondLook.widget, "replay");
+        if (match?.complete && match.target) {
+          await probeWidget(match.target, [], 1, {
+            id: secondLook.widget.id, widget: secondLook.widget, panelChecks: new Map(), record: () => {}, beforeAction: async () => true,
+          });
+        }
+        return;
+      }
+
       // A prior click can navigate while the next widget is being examined. Finish the
       // unvisited widgets first, then retry an interrupted widget once on a fresh page.
       let earlierClick = false;
@@ -5277,7 +5346,7 @@ export class KikuOracleEngine {
               candidateTrigger = match.target.triggerSelector;
             }
             const result = await probeWidget(match.target, [], 1, {
-              id: widget.id, panelChecks,
+              id: widget.id, widget, panelChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
                 action = next;
@@ -6178,6 +6247,67 @@ export class KikuOracleEngine {
     };
 
     const desktopPrimaryIdx = viewports.findIndex((v) => v.width >= 640);
+    /**
+     * Ask about a dialog on a page that Kiku has not touched, for a new visitor or one with what the visits so far have
+     * left. Take the same way as the visit of the finding. If it leads to another address, there is no answer.
+     */
+    const lookAgain = async (viewportIdx: number, look: SecondLook, returning: LeftBehind | undefined) => {
+      const vp = viewports[viewportIdx]!;
+      let clean: typeof context | undefined;
+      try {
+        clean = await browser.newContext(contextOptions);
+        await installLoopbackContextGuards(clean);
+        if (returning?.cookies.length) await clean.addCookies(returning.cookies);
+        const created = await createPage(clean, vp, true, returning);
+        const visit = new RouteVisit(created.page, options.url, !!options.allowRedirects, () => probeStart + budgetMs - performance.now(), redirectStubMarker);
+        if (!isDeclaredWidget(look.widget)) created.beginSpeculation();
+        const opening = performance.now();
+        await visit.open();
+        if (activeBrowser === "webkit" && process.platform === "darwin") await created.page.bringToFront().catch(() => {});
+        const documentLoadMs = performance.now() - opening;
+        for (let arrived = false; !arrived;) {
+          try {
+            await visit.settle();
+            await inspectViewport(vp, viewportIdx, created, visit, newSample(), documentLoadMs,
+              () => Promise.reject(new Error("A second look has no observer")), look);
+            arrived = true;
+          } catch (cause) {
+            if (look.passed.size || (await visit.classify(cause)).reason !== "restart") throw cause;
+          }
+        }
+      } catch {
+        // No answer. What has not passed stays reported.
+      } finally {
+        await clean?.close().catch(() => {});
+      }
+    };
+    const withdrawDisproved = async () => {
+      const open = new Set(doubts.filter(doubt => rawViolations.includes(doubt.violation)));
+      for (const first of doubts) {
+        if (!open.has(first)) continue;
+        const same = [...open].filter(d => d.widget === first.widget && d.viewportIdx === first.viewportIdx);
+        for (const doubt of same) open.delete(doubt);
+        const left = await same.at(-1)!.leftBehind;
+        if (!left) continue;
+        let passed: ReadonlySet<DialogQuestion> = new Set(same.map(d => d.question));
+        for (const returning of left.cookies.length + left.local.length + left.session.length ? [undefined, left] : [undefined]) {
+          if (!passed.size) break;
+          if (probeStart + budgetMs - performance.now() <= 0) return;
+          const look: SecondLook = { widget: first.widget, url: first.url, asks: passed, passed: new Set() };
+          await lookAgain(first.viewportIdx, look, returning);
+          // A Tab walk that left the dialog leaves the Escape question for a visit without Tab.
+          if (look.asks.has("trap") && look.asks.has("escape") && !look.passed.has("escape")) {
+            await lookAgain(first.viewportIdx, { ...look, asks: new Set(["escape"]) }, returning);
+          }
+          passed = look.passed;
+        }
+        for (const doubt of same) {
+          if (!passed.has(doubt.question)) continue;
+          rawViolations.splice(rawViolations.indexOf(doubt.violation), 1);
+          observedChecks.set(doubt.checkKey, false);
+        }
+      }
+    };
     const runViewport = async (vp: Viewport, idx: number, created: CreatedPage) => {
       let probeCandidates: Awaited<ReturnType<typeof inspectViewport>>;
       let clean: typeof context | undefined;
@@ -6248,6 +6378,7 @@ export class KikuOracleEngine {
           await probeCandidates?.();
         } finally {
           rawViolations.push(...sample.findings);
+          doubts.push(...sample.doubts);
           for (const [key, failed] of sample.checks) {
             observedChecks.set(key, failed);
             const detail = sample.actions.get(key);
@@ -6358,9 +6489,12 @@ export class KikuOracleEngine {
               ...v,
               target: { ...v.target, sourceHint: resolved },
             };
+            for (const doubt of doubts) if (doubt.violation === v) doubt.violation = rawViolations[idx]!;
           }
         }
       }
+      // Last, so that it spends only what the other work leaves of the budget.
+      await withdrawDisproved();
     } finally {
       await context.close();
     }

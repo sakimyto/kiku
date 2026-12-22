@@ -4731,6 +4731,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return isVisible(panel) && isComposedVisible(panel);
   }
 
+  // The children that are rendered inside the node: those of its shadow root, or the nodes assigned to a slot.
+  function flatChildNodes(node) {
+    const assigned = node.localName === "slot" && node.assignedNodes ? node.assignedNodes() : [];
+    return assigned.length ? assigned : Array.from((node.shadowRoot || node).childNodes);
+  }
+
+  // No script can measure generated content, list markers, or what a custom element keeps in a closed shadow root.
+  function hasUnmeasurableBox(el, cs = getComputedStyle(el)) {
+    return (!el.shadowRoot && Boolean(customElements.get(el.localName))) ||
+      (cs.display.includes("list-item") && (cs.listStyleType !== "none" || cs.listStyleImage !== "none")) ||
+      ["::before", "::after"].some((name) => {
+        const { content, display } = getComputedStyle(el, name);
+        return display !== "none" && !/^(?:none|normal|)$/.test(content);
+      });
+  }
+
   const popupHints = new WeakSet();
   const widgetIds = new WeakMap();
   const widgetById = new Map();
