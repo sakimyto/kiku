@@ -419,17 +419,18 @@ async function labelled() {
     compare("owned", owned, ownedSeconds);
     console.log("the current engine on the same pages", { seconds: currentSeconds, checks: "all of its checks" });
     const json = (x: unknown) => JSON.stringify(x);
+    const flipped = motion.filter((_, i) =>
+      judge(real[i]!).some(v => {
+        const w = judge(again[i]!).find(x => x.code === v.code);
+        return w && v.state !== w.state && v.state !== "unknown" && w.state !== "unknown";
+      }),
+    );
     console.log("own clock of the browser recorded twice", {
       pages: real.length,
       "same verdicts": real.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
-      "opposite verdicts": real.filter((t, i) => {
-        const other = judge(again[i]!);
-        return judge(t).some(v => {
-          const w = other.find(x => x.code === v.code);
-          return w && v.state !== w.state && v.state !== "unknown" && w.state !== "unknown";
-        });
-      }).length,
+      "opposite verdicts": flipped.length,
     });
+    if (flipped.length) fail("opposite verdicts", flipped.map(r => r.id).join(", "));
     // A rule change reads the traces that were timed above from disk and judges them again.
     const saved = join(dir, "traces.json");
     writeFileSync(saved, json(real));

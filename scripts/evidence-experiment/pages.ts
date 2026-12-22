@@ -28,6 +28,11 @@ const OTHERS: Record<string, string> = {
   silent: "setTimeout(shut,D)",
   // Feedback without a mutation, an animation or a move of focus out of the panel.
   "value-late": "setTimeout(()=>{m.firstChild.value='Cancelled'},D-40);setTimeout(shut,D)",
+  // Closes from a frame callback, just before that frame is painted.
+  "silent-frame": "const t=performance.now(),f=()=>performance.now()-t<D?requestAnimationFrame(f):shut();f()",
+  // The page holds back every frame callback until it has closed.
+  "held-frames":
+    "const raf=window.requestAnimationFrame;window.requestAnimationFrame=f=>setTimeout(()=>raf.call(window,f),D+50);setTimeout(shut,D)",
   spinner: "setTimeout(shut,D)",
   "spinner-fade": FADES.timer!,
   random: "setTimeout(shut,D)",
@@ -99,6 +104,8 @@ export const KNOWN: readonly Known[] = [
     [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "", real: NEAR })),
   ),
   { how: "silent", ms: 200, want: LATE, real: PICTURES },
+  { how: "silent-frame", ms: 200, want: LATE, real: PICTURES },
+  { how: "held-frames", ms: 200, want: LATE, real: PICTURES },
   { how: "value-late", ms: 200, want: "", real: PICTURES, owned: ["copies-differ", "moves-in-real-time"] },
   { how: "spinner", ms: 200, want: LATE, real: ["background-moves"] },
   // Feedback that the recorder cannot tell from the spinner. Calling it silent would be a false error.

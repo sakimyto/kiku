@@ -61,8 +61,12 @@ const FRAME = 1000 / 60;
 const TRIGGER = "[aria-haspopup]:not([aria-haspopup=false]), [popovertarget], [commandfor]";
 const PANEL = "dialog[open],[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[popover]";
 
+// Runs before the page, which may replace these functions later.
+const NATIVE =
+  "window.__native = { now: performance.now.bind(performance), later: window.setTimeout.bind(window), raf: window.requestAnimationFrame.bind(window) }";
+
 const PROBE = `window.__obs = (() => {
-  const now = performance.now.bind(performance), later = window.setTimeout.bind(window), raf = window.requestAnimationFrame.bind(window)
+  const { now, later, raf } = __native
   const deep = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a }
   const up = (n) => n.assignedSlot ?? n.parentNode ?? n.host ?? null
   const within = (n, p) => { for (let x = n; x; x = up(x)) if (x === p) return true; return false }
@@ -195,6 +199,7 @@ async function fork<T>(
     const page = await ctx.newPage();
     page.setDefaultTimeout(10000);
     if (clock) await page.addInitScript(clock);
+    await page.addInitScript(NATIVE);
     await page.goto(url);
     await page.evaluate(PROBE);
     await wait(page, clock, 200);
@@ -253,29 +258,33 @@ type Part = Partial<PanelTrace> & { unknown: string | null };
 // Draws the page's own time into a corner on every frame, so a streamed picture says which frame it shows.
 // One white and one black cell come first, because a dialog's backdrop can darken the corner.
 const STAMP = `(() => {
-  const c = document.createElement('canvas'), g = c.getContext('2d'), ticks = [], after = new MessageChannel()
+  const c = document.createElement('canvas'), g = c.getContext('2d'), size = document.createElement('div'), ticks = [], { now, raf } = __native
   c.width = 144; c.height = 8
   c.style.cssText = 'position:fixed;left:0;bottom:0;width:144px;height:8px;margin:0;z-index:2147483647;pointer-events:none'
-  document.documentElement.append(c)
-  const open = () => __obs.panel ? __obs.open() !== false : true
-  // This message runs after the frame is painted. If the panel is open here and was open before, the frame shows it open.
-  after.port1.onmessage = () => { ticks.at(-1).after = open() }
+  size.style.cssText = 'position:fixed;left:0;top:-9px;height:1px'
+  document.documentElement.append(c, size)
+  // A blinking text cursor is not feedback.
+  const still = new CSSStyleSheet()
+  still.replaceSync('* { caret-color: transparent !important }')
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, still]
   const frame = () => {
-    const t = Math.round(performance.now()) % 65536
+    const t = Math.round(now()) % 65536
     for (let i = 0; i < 18; i++) { g.fillStyle = ((t << 2) | 1) >> i & 1 ? '#fff' : '#000'; g.fillRect(i * 8, 0, 8, 8) }
-    ticks.push({ t, open: open(), after: false })
-    after.port2.postMessage(0)
-    requestAnimationFrame(frame)
+    ticks.push({ t, open: null })
+    size.style.width = ticks.length % 2 + 1 + 'px'
+    raf(frame)
   }
+  // The browser calls this after the frame's scripts and layout and before it paints, so this is the state in the picture.
+  new ResizeObserver(() => { if (ticks.length) ticks.at(-1).open = __obs.panel ? __obs.open() !== false : true }).observe(size)
   window.__stamp = { ticks, key: null }
   // Safari opens the panel with a key too, so the last key counts.
-  addEventListener('keydown', () => { __stamp.key = performance.now() }, true)
+  addEventListener('keydown', () => { __stamp.key = now() }, true)
   frame()
 })()`;
 interface Tick {
   readonly t: number;
-  readonly open: boolean;
-  readonly after: boolean;
+  /** Whether the frame showed the panel open. `null` when the browser never got to paint it. */
+  readonly open: boolean | null;
 }
 interface Film {
   readonly ticks: Tick[];
@@ -480,10 +489,10 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
       const samples: PaintSample[] = [];
       let missed = false;
       for (const tick of pressed.ticks.filter(k => k.t > pressed.key)) {
-        if (!tick.open) break;
+        if (tick.open === false) break;
         // The browser can move an animation on while the page is busy, so one stamp may be on several pictures.
         const shown = times.flatMap((t, i) => (t === tick.t ? [`p${i}`] : []));
-        if (!tick.after || !shown.length) missed = true;
+        if (tick.open === null || !shown.length) missed = true;
         else
           for (const name of shown) {
             const { changed, box } = await differs(name, [before[0]!, settled[0]!]);
