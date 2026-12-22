@@ -18,13 +18,17 @@ const [mode, ...rest] = process.argv.slice(2);
 const engines = (rest.length ? rest : ["chromium", "firefox", "webkit"]) as Engine[];
 const launch = (name: Engine): Promise<Browser> =>
   ENGINES[name].launch({ args: name === "chromium" ? ["--disable-gpu"] : [] });
+const answer = (tr: PanelTrace, check = judge) => {
+  const verdicts = check(tr);
+  return verdicts.some(v => v.state === "unknown") ? "unknown" : violated(tr, check);
+};
 const violated = (tr: PanelTrace, check = judge) =>
   check(tr)
     .filter(v => v.state === "violated")
     .map(v => v.code)
     .join();
 const page = (html: string) => new Response(html, { headers: { "content-type": "text/html" } });
-const serve = (respond: (path: string) => Response | undefined) =>
+const serve = (respond: (path: string) => Response | Promise<Response> | undefined) =>
   Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -66,6 +70,9 @@ const OTHERS: Record<string, string> = {
   leak: "shut()",
   trap: "shut()",
   stay: "shut()",
+  // Both spend real time where the owned clock cannot see it, so the only right answer is "unknown".
+  burn: "const t=()=>new Event('x').timeStamp,s=t();while(t()-s<D);shut()",
+  network: "m.style.opacity='0.5';fetch('/wait/'+D).then(shut)",
 };
 const KNOWN = [
   ...Object.keys(FADES).flatMap(how => [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "" }))),
@@ -74,6 +81,8 @@ const KNOWN = [
   { how: "leak", ms: 0, want: "FOCUS_TRAP_ESCAPE" },
   { how: "trap", ms: 0, want: "" },
   { how: "stay", ms: 0, want: "FOCUS_NOT_MOVED_IN" },
+  { how: "burn", ms: 600, want: "unknown" },
+  { how: "network", ms: 200, want: "unknown" },
 ];
 const knownPage = (how: string, ms: string) => {
   const modal = ["leak", "trap", "stay"].includes(how);
@@ -87,6 +96,7 @@ ${how === "stay" ? "o" : "m"}.onkeydown=e=>{if(e.key==='Escape'){${FADES[how] ??
 async function known() {
   const server = serve(path => {
     const [, how, ms] = path.split("/");
+    if (how === "wait") return Bun.sleep(Number(ms)).then(() => new Response("ok"));
     return how && ms ? page(knownPage(how, ms)) : undefined;
   });
   const all: { trace: PanelTrace; how: string; ms: number; want: string }[] = [];
@@ -98,10 +108,10 @@ async function known() {
     }));
     await browser.close();
     all.push(...got);
-    const unknown = got.filter(k => k.trace.unknown).length;
-    const wrong = got.filter(k => !k.trace.unknown && violated(k.trace) !== k.want);
+    const unknown = got.filter(k => answer(k.trace) === "unknown" && k.want !== "unknown").length;
+    const wrong = got.filter(k => ![k.want, "unknown"].includes(answer(k.trace)));
     console.log(name, { pages: got.length, right: got.length - unknown - wrong.length, wrong: wrong.length, unknown });
-    for (const k of wrong) console.log(" ", k.how, k.ms, `expected [${k.want}] got [${violated(k.trace)}]`);
+    for (const k of wrong) console.log(" ", k.how, k.ms, `expected [${k.want}] got [${answer(k.trace)}]`);
   }
   server.stop(true);
 
@@ -128,12 +138,14 @@ async function mutants(cases: { trace: PanelTrace; want: string }[]) {
   const edits: [string, string, string][] = [
     ["deadline 200", "CAP = 350", "CAP = 200"],
     ["deadline 1000", "CAP = 350", "CAP = 1000"],
-    ["feedback not required", "tr.paintChangedAt !== null && tr.paintChangedAt <= closed.t", "true"],
+    ["feedback not required", "closed.t > GRACE && !visible", "false"],
+    ["network ignored", "tr.requests && closed?.t !== 0", "false"],
+    ["blocked time ignored", "closed.t + tr.blockedMs > CAP", "false"],
     ["initial focus never checked", 'tr.entry !== "inside")', "false)"],
     ["focus trap never checked", 'steps.some(f => f !== "inside")', "false"],
-    ["focus return never checked", '"FOCUS_NOT_RESTORED", !back', '"FOCUS_NOT_RESTORED", false'],
+    ["focus return never checked", '!tr.escape.some(f => f.focus === "trigger")', "false"],
   ];
-  const agree = (check: typeof judge) => cases.filter(c => violated(c.trace, check) === c.want).length;
+  const agree = (check: typeof judge) => cases.filter(c => answer(c.trace, check) === c.want).length;
   const base = agree(judge),
     dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
   try {
@@ -194,11 +206,7 @@ async function published() {
       tracePanel(browser, `${servers.get(j.pkg)!.url}${j.id}`, `${j.id} ${j.pkg}`, [800, 600]),
     );
     await browser.close();
-    const bad = jobs.flatMap((j, i) =>
-      got[i]!.unknown || violated(got[i]!) !== j.want
-        ? [`${j.id} ${j.pkg}: ${got[i]!.unknown ?? violated(got[i]!)}`]
-        : [],
-    );
+    const bad = jobs.flatMap((j, i) => (answer(got[i]!) === j.want ? [] : [`${j.id} ${j.pkg}: ${answer(got[i]!)}`]));
     console.log(name, `${jobs.length - bad.length}/${jobs.length}`, bad.join("; "));
   }
   for (const s of servers.values()) s.stop(true);
@@ -243,13 +251,17 @@ async function labelled() {
         : [`${t.page} ${JSON.stringify(t)} -> ${JSON.stringify(again[i])}`],
     );
     console.log("recorded twice", { pages: traces.length, identical: traces.length - changed.length }, changed);
-    const differ = motion.flatMap((r, i) => {
-      const want = codes.filter(c => r.violations.some((v: any) => v.code === c)).join();
-      return !traces[i]!.unknown && violated(traces[i]!) !== want
-        ? [`${r.id} current=[${want}] trace=[${violated(traces[i]!)}]`]
-        : [];
+    const differ: string[] = [],
+      undecided: string[] = [];
+    motion.forEach((r, i) => {
+      const want = codes.filter(c => r.violations.some((v: any) => v.code === c)).join(),
+        verdicts = judge(traces[i]!),
+        got = answer(traces[i]!);
+      if (got === "unknown")
+        undecided.push(`${r.id} current=[${want}] ${verdicts.find(v => v.state === "unknown")!.reason}`);
+      else if (got !== want) differ.push(`${r.id} current=[${want}] trace=[${got}]`);
     });
-    const unknown = traces.filter(t => t.unknown).length;
+    const unknown = undecided.length;
     console.log(
       "exit motion",
       {
@@ -260,6 +272,8 @@ async function labelled() {
         seconds,
       },
       differ,
+      "undecided",
+      undecided,
     );
     const t = performance.now();
     for (const tr of traces) judge(tr);

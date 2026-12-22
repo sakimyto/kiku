@@ -9,6 +9,12 @@ export interface Frame {
   readonly open: boolean;
   readonly focus: "trigger" | "inside" | "chrome" | "outside";
 }
+/** Pixels that Escape changed and an idle key did not, counted by how much their strongest channel moved. */
+export interface PaintSample {
+  readonly t: number;
+  /** 1-2, 3-8, 9-32, 33-128, 129-255 */
+  readonly changed: readonly [number, number, number, number, number];
+}
 export interface PanelTrace {
   readonly v: 1;
   readonly page: string;
@@ -21,10 +27,18 @@ export interface PanelTrace {
   readonly backward: readonly Frame["focus"][];
   readonly forward: readonly Frame["focus"][];
   readonly escape: readonly Frame[];
-  readonly paintChangedAt: number | null;
+  /** How long after Escape the recorder kept looking. */
+  readonly watchedMs: number;
+  /** "some" means three instants, "all" means every frame up to the close. */
+  readonly paintSampled: "none" | "some" | "all";
+  readonly paint: readonly PaintSample[];
+  /** What happened outside the owned clock between Escape and the close. */
+  readonly blockedMs: number;
+  readonly requests: number;
   readonly unknown: string | null;
 }
 const CLOCK = readFileSync(new URL("./clock.js", import.meta.url), "utf8");
+const WATCH = [40, 312, 170];
 const TRIGGER = "[aria-haspopup]:not([aria-haspopup=false]), [popovertarget], [commandfor]";
 
 const PROBE = `window.__obs = (() => {
@@ -91,7 +105,11 @@ export async function tracePanel(
           backward: [],
           forward: [],
           escape: [],
-          paintChangedAt: null,
+          watchedMs: 0,
+          paintSampled: "none",
+          paint: [],
+          blockedMs: 0,
+          requests: 0,
           unknown: "deadline",
         }),
       limitMs,
@@ -117,7 +135,11 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
     backward: [],
     forward: [],
     escape: [],
-    paintChangedAt: null,
+    watchedMs: 0,
+    paintSampled: "none" as const,
+    paint: [],
+    blockedMs: 0,
+    requests: 0,
   };
   // Safari on macOS reaches buttons with Option+Tab.
   const tab = browser.browserType().name() === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
@@ -158,6 +180,9 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
         if (!info) return null;
         const entry = ((await page.evaluate("__obs.look()")) as Frame).focus;
         const t0 = (await page.evaluate("__clock.now")) as number;
+        info.blocked = await page.evaluate("__clock.blocked");
+        info.requests = 0;
+        page.on("request", () => info.requests++);
         await page.keyboard.press(key);
         return then(page, info, entry, t0);
       });
@@ -165,7 +190,7 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
       press("Escape", async (page, info, entry, t0) => {
         const frames: Frame[] = [];
         // Every timer, frame and animation end is one event. Record the panel when an event changed it, at that event's own time.
-        for (const ms of [40, 312, 170]) {
+        for (const ms of WATCH) {
           const seen = (await page.evaluate(`(async () => {
           const log = []; let last = ''
           const note = () => { const f = __obs.look(), k = f.open + f.focus; if (k !== last) { last = k; log.push(f) } }
@@ -176,10 +201,11 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
               frames.push({ ...f, t: Math.round((f.t - t0) * 10) / 10 });
           if (frames.some(f => !f.open && f.focus === "trigger")) break;
         }
-        return { info, entry, frames, paintChangedAt: null as number | null };
+        const blockedMs = Math.round(((await page.evaluate("__clock.blocked")) as number) - info.blocked);
+        return { info, entry, frames, blockedMs, requests: info.requests as number };
       });
     // Feedback is whatever Escape painted that an idle key did not, at the same instant of the same page. Background motion is in both.
-    const paintAfterEscape = async (instants: number[]): Promise<number | null> => {
+    const paintAfterEscape = async (instants: number[]): Promise<PaintSample[]> => {
       const gate = [Promise.withResolvers<Page>(), Promise.withResolvers<Page>()],
         done = Promise.withResolvers<void>();
       let start = 0;
@@ -200,31 +226,52 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
       );
       try {
         const pages = await Promise.all(gate.map(g => g.promise));
+        const samples: PaintSample[] = [];
         for (const t of instants) {
           // Just after a frame, because that is what a 60 Hz screen shows. A state that lives only between two frames is never seen.
           const at = Math.floor(((start + t) * 60) / 1000) * (1000 / 60) + 0.01;
           await Promise.all(pages.map(p => p.evaluate(`__clock.stepTo(${at})`)));
-          if (!((await pages[0]!.evaluate("__obs.look()")) as Frame).open) return null;
+          if (!((await pages[0]!.evaluate("__obs.look()")) as Frame).open) break;
           const shots = await Promise.all(pages.map(p => p.screenshot({ animations: "allow", caret: "hide" })));
           if (shots[0]!.equals(shots[1]!)) continue;
           const [x, y] = shots.map(b => decodePng(b).data) as [Uint8Array, Uint8Array];
-          let n = 0;
-          for (let k = 0; k < x.length; k++) if (Math.abs(x[k]! - y[k]!) > 2 && ++n > 8) return Math.round(t * 10) / 10;
+          const changed: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+          const bpp = x.length / (vp[0] * vp[1]);
+          for (let k = 0; k < x.length; k += bpp) {
+            const d = Math.max(
+              Math.abs(x[k]! - y[k]!),
+              Math.abs(x[k + 1]! - y[k + 1]!),
+              Math.abs(x[k + 2]! - y[k + 2]!),
+            );
+            if (d) changed[d <= 2 ? 0 : d <= 8 ? 1 : d <= 32 ? 2 : d <= 128 ? 3 : 4]++;
+          }
+          if (changed.some(Boolean)) samples.push({ t: Math.round(t * 10) / 10, changed });
         }
-        return null;
+        return samples;
       } finally {
         done.resolve();
         await Promise.allSettled(runs);
       }
     };
-    const first = await escapeRun();
+    let first = await escapeRun();
+    // A busy computer can also make a task look long. Look again and keep the shorter time.
+    if (first?.blockedMs) {
+      const again = await escapeRun();
+      if (again && again.blockedMs < first.blockedMs) first = again;
+    }
     const closedAt = first?.frames.find(f => !f.open)?.t;
     // Record paint for every close that took longer than a frame. The recorder knows no deadline, so a new rule can be replayed on old traces.
+    let paint: PaintSample[] = [],
+      paintSampled: PanelTrace["paintSampled"] = "none";
     if (first && closedAt !== undefined && closedAt > 17) {
-      // The close time is known and the run repeats, so look at three instants first and at every frame only if they show nothing.
+      // The close time is known and the run repeats, so look at three instants first and at every frame only if not one pixel differs.
       const every = Array.from({ length: 31 }, (_, i) => ((i + 1) * 1000) / 60).filter(t => t < closedAt);
-      first.paintChangedAt =
-        (await paintAfterEscape([0.5, 0.25, 0.9].sort().map(k => k * closedAt))) ?? (await paintAfterEscape(every));
+      paint = await paintAfterEscape([0.25, 0.5, 0.9].map(k => k * closedAt));
+      paintSampled = "some";
+      if (!paint.length) {
+        paint = await paintAfterEscape(every);
+        paintSampled = "all";
+      }
     }
     if (!first) return { ...base, unknown: "panel-not-opened" };
     const trap = first.info.modal && first.entry === "inside";
@@ -239,7 +286,11 @@ async function record(browser: Browser, url: string, id: string, vp: [number, nu
       backward,
       forward,
       escape: first.frames,
-      paintChangedAt: first.paintChangedAt,
+      watchedMs: WATCH.reduce((sum, ms) => sum + ms, 0),
+      paintSampled,
+      paint,
+      blockedMs: first.blockedMs,
+      requests: first.requests,
       unknown: null,
     };
   } catch (e: any) {

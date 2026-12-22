@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Test-only page script: timers, frames, Date, performance.now and animations advance only when the driver says so.
 (() => {
-  const real = { setTimeout: window.setTimeout.bind(window), raf: window.requestAnimationFrame.bind(window) };
+  // Each document would get its own clock, and nobody would advance the ones in child frames.
+  if (window !== window.top) return;
+  const real = {
+    setTimeout: window.setTimeout.bind(window),
+    raf: window.requestAnimationFrame.bind(window),
+    now: performance.now.bind(performance),
+  };
   const FRAME = 1000 / 60,
     epoch = Date.now();
   let ended = false,
@@ -52,7 +58,23 @@
     }
     return x;
   };
+  // Work that never asks for the time is invisible to this clock. Report long tasks, so the judge can say it does not know.
+  let blocked = 0;
+  const spent = since => {
+    const ms = real.now() - since;
+    if (ms >= 50) blocked += ms;
+  };
+  for (const type of ["keydown", "transitionend", "animationend"])
+    window.addEventListener(
+      type,
+      () => {
+        const since = real.now();
+        real.setTimeout(() => spent(since), 0);
+      },
+      true,
+    );
   const call = (fn, args) => {
+    const since = real.now();
     try {
       typeof fn === "function" ? fn(...args) : (0, eval)(String(fn));
     } catch (e) {
@@ -60,10 +82,13 @@
         throw e;
       });
     }
+    spent(since);
   };
   const turn = () => new Promise(r => real.setTimeout(r, 0));
   const flush = async () => {
+    const since = real.now();
     await turn();
+    spent(since);
     if (ended) {
       ended = false;
       await new Promise(r => real.raf(() => real.raf(r)));
@@ -106,6 +131,9 @@
   window.__clock = {
     get now() {
       return now;
+    },
+    get blocked() {
+      return blocked;
     },
     onevent: null,
     step(ms) {
