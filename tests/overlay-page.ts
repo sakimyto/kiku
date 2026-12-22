@@ -19,6 +19,7 @@ export interface Overlay {
   /** Element whose Escape key is handled. */
   on?: "panel" | "trigger" | "document";
   wrap?: [string, string];
+  /** Markup before the trigger. The server answers `/late.js` with an empty script after 150 ms. */
   before?: string;
   content?: string;
   hash?: string;
@@ -59,6 +60,7 @@ export function overlayChecks(browser: (typeof browsers)[number]) {
     };
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
       const { pathname } = new URL(request.url);
+      if (pathname === "/late.js") return Bun.sleep(150).then(() => new Response("", { headers: { "content-type": "text/javascript" } }));
       if (pathname === "/moved") return new Response(null, { status: 302, headers: { location: "/" } });
       if (pathname === "/start") return new Response(null, { status: 302, headers: { location: "/", "set-cookie": "active=1" } });
       return new Response(pages[pathname] ?? '<!doctype html><html lang="en"><title>Next</title><p>Next</p></html>', { headers: { "content-type": "text/html" } });

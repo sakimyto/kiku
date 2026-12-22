@@ -64,9 +64,38 @@ for (const browser of browsers) {
       { modal: true, path: "/moved", escape: "shut()" }, ["FOCUS_TRAP_ESCAPE"]);
     check("a page that has a new address on each visit gives no second answer",
       { modal: true, escape: "shut()", setup: "history.replaceState(null, '', '/?visit=' + performance.timeOrigin);" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
+    for (const [name, enter] of [
+      ["the page removes the trigger", "setTimeout(() => trigger.remove(), 350);"],
+      ["the dialog closes by itself", "setTimeout(shut, 350);"],
+      ["the page removes the dialog", "setTimeout(() => panel.remove(), 350);"],
+    ] as const) {
+      check(`a dialog that ignores Escape does not pass because ${name} after 350 ms`,
+        { modal: true, enter, escape: "" }, ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    }
+    check("a dialog that ignores Escape does not pass because Escape removes the trigger",
+      { modal: true, escape: "trigger.remove();" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
+    check("a request at startup that Kiku blocks on later visits makes the dialog ignore Escape",
+      { modal: true, setup: "let busy = false; fetch('/session', { method: 'POST' }).then(reply => reply.text()).then(text => { busy = text !== ''; });", escape: "if (!busy) shut();" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
+    check("a cookie that is set only after the dialog has closed counts too",
+      { modal: true, escape: "shut()", setup: "trigger.addEventListener('focus', () => setTimeout(() => { document.cookie = 'id=1'; }, 1));" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
+    check("an error that the page throws while Kiku looks again is not reported",
+      { modal: true, on: "document", escape: "shut()", enter: "setTimeout(() => panel.firstElementChild.focus(), 200); setTimeout(() => { throw new Error('Late'); }, 800);" }, ["FOCUS_TRAP_ESCAPE"]);
     check("the control that had the focus is replaced when the focus leaves",
       { modal: true, escape: "shut()", setup: "panel.firstChild.onblur = () => panel.firstChild.replaceWith(panel.firstChild.cloneNode(true));" }, ["FOCUS_TRAP_ESCAPE"]);
   });
+
+  test(`${browser}: a visit that ends on another origin does not show what it left behind`, async () => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => new Response(new URL(request.url).pathname === "/" ? html : "<!doctype html><title>Next</title><p>Next</p>",
+      { headers: { "content-type": "text/html" } }) });
+    const html = overlay({ modal: true, escape: "if (!returning) shut();", setup: "const returning = localStorage.seen;",
+      wrap: ["", `<button aria-haspopup="dialog" onclick="localStorage.seen = 1; location.assign('http://localhost:${server.port}/next')">Leave</button>`] });
+    try {
+      const report = await engine.verify({ url: server.url.href, viewports: ["800x600", "680x600"], timeoutBudgetMs: 8000 });
+      expect(report.violations.map(v => `${v.code} ${v.target.selector}`)).toContain("ESCAPE_NOT_CLOSED #panel");
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
 
   test(`${browser}: only a doubtful finding gets another visit, which presses each key anew`, async () => {
     const report = `trigger.addEventListener("click", () => console.debug("op:click"), true);

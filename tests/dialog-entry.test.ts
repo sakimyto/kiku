@@ -1,8 +1,8 @@
-import { describe } from "bun:test";
-import { browsers, overlayChecks } from "./overlay-page.ts";
+import { describe, expect, test } from "bun:test";
+import { browsers, overlay, overlayChecks } from "./overlay-page.ts";
 
 for (const browser of browsers) {
-  const { check } = overlayChecks(browser);
+  const { engine, check } = overlayChecks(browser);
 
   describe(`${browser}: focus may enter a dialog late or on an element around it`, () => {
     check("focus moves in after 200 ms",
@@ -36,7 +36,9 @@ for (const browser of browsers) {
     check("focus is on an element that holds only the dialog",
       { modal: true, wrap: ['<div tabindex="-1">', "</div>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around }, []);
     check("only every second visit moves the focus, and it uses up what the first one left",
-      { modal: true, viewports: ["800x600", "680x600"], on: "document", escape: "shut()", enter: "if (!returning) panel.firstChild.focus()",
+      { modal: true, viewports: ["800x600", "680x600"], on: "document", escape: "shut()",
+        // Chromium visits both viewports at once. Let the narrow one come second.
+        before: `<script>if (innerWidth < 700) document.write('<script src="/late.js"><\\/script>')</script>`, enter: "if (!returning) panel.firstChild.focus()",
         setup: "const returning = localStorage.getItem('next'); if (returning) localStorage.removeItem('next'); else localStorage.setItem('next', '1');" }, ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
     check("the focus comes in and is taken out again by a timer that a later frame started",
       { modal: true, on: "document", escape: "shut()", setup: "panel.addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });",
@@ -68,5 +70,45 @@ for (const browser of browsers) {
     check("focus is on an element that holds other controls too",
       { modal: true, wrap: ['<main tabindex="-1"><button>Outside</button>', "</main>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around },
       ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
+    for (const [what, finding, enter] of [
+      ["keeps the focus out of the dialog", "FOCUS_NOT_MOVED_IN #panel", "panel.dataset.open = ''; if (!compact) panel.firstChild.focus();"],
+      ["keeps the focus out of a dialog that takes it late", "FOCUS_NOT_MOVED_IN #panel", "panel.dataset.open = ''; if (!compact) setTimeout(() => panel.firstChild.focus(), 200);"],
+      ["makes the dialog ignore Escape", "ESCAPE_NOT_CLOSED #panel", "panel.dataset.open = ''; panel.firstChild.focus(); if (compact) panel.dataset.stuck = '';"],
+      ["makes the trigger open another dialog", "FOCUS_NOT_MOVED_IN #other", "if (compact) { panel.hidden = true; other.hidden = false; other.dataset.open = ''; } else panel.dataset.open = '', setTimeout(() => panel.firstChild.focus(), 200);"],
+    ] as const) {
+      test(`a dialog that was opened before ${what}`, async () => {
+        const html = overlay({
+          modal: true, on: "document", escape: "if (!menu.hidden) { menu.hidden = true; view.focus(); } else if (!('stuck' in panel.dataset)) { shut(); other.hidden = true; delete panel.dataset.open; }", enter,
+          before: `<button id="view" aria-haspopup="dialog" aria-controls="menu">View</button><div id="menu" role="dialog" aria-modal="true" aria-label="View" hidden style="position:absolute;top:60px;background:#fff"><button>Compact</button></div>`,
+          wrap: ["", '<div id="other" role="dialog" aria-modal="true" aria-label="Compact settings" hidden style="position:absolute;top:60px;background:#fff"><button>One</button></div>'],
+          setup: "let compact = false; view.onclick = () => { menu.hidden = false; compact = true; menu.firstChild.focus(); }; trigger.removeAttribute('aria-controls');",
+        });
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(html, { headers: { "content-type": "text/html" } }) });
+        try {
+          const report = await engine.verify({ url: server.url.href, viewports: ["800x600"], timeoutBudgetMs: 8000 });
+          expect(report.violations.map(v => `${v.code} ${v.target.selector}`)).toContain(finding);
+        } finally {
+          server.stop(true);
+        }
+      }, 20_000);
+    }
+    for (const [what, finding, first] of [
+      ["a dialog that takes the focus at once", "FOCUS_NOT_MOVED_IN #panel", ""],
+      ["another dialog", "FOCUS_NOT_MOVED_IN #before", "trigger.setAttribute('aria-controls', 'before'); trigger.onclick = () => { before.hidden = false; };"],
+    ] as const) {
+      test(`the server answers the next visit with ${what}`, async () => {
+        const page = (enter: string, setup: string) => overlay({ modal: true, on: "document", escape: "shut(); before.hidden = true;", enter, setup,
+          before: '<div id="before" role="dialog" aria-modal="true" aria-label="Before" hidden style="position:absolute;top:60px;background:#fff"><button>One</button></div>' });
+        let visits = 0;
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(visits++ ? page(first ? "setTimeout(() => panel.firstChild.focus(), 200)" : "panel.firstChild.focus()", "") : page("", first),
+          { headers: { "content-type": "text/html" } }) });
+        try {
+          const report = await engine.verify({ url: server.url.href, targetSelector: "#trigger", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+          expect(report.violations.map(v => `${v.code} ${v.target.selector}`)).toContain(finding);
+        } finally {
+          server.stop(true);
+        }
+      }, 20_000);
+    }
   });
 }

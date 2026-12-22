@@ -2233,19 +2233,37 @@ export class KikuOracleEngine {
     type DialogQuestion = "entry" | "trap" | "escape";
     type Doubt = {
       question: DialogQuestion; violation: OracleViolation; checkKey: string;
-      widget: DiscoveredWidgetDto; url: string; viewportIdx: number;
+      widget: DiscoveredWidgetDto; panel: string | null; url: string; viewportIdx: number;
     };
-    type SecondLook = { widget: DiscoveredWidgetDto; url: string; asks: ReadonlySet<DialogQuestion>; passed: Set<DialogQuestion> };
+    type SecondLook = Pick<Doubt, "widget" | "panel" | "url"> & {
+      /** On the visit of the finding, the focus was not in the dialog in time. */
+      late: boolean;
+      blockedBefore: number;
+      asks: ReadonlySet<DialogQuestion>; passed: Set<DialogQuestion>;
+    };
     // Every visit is a first visit as long as none leaves anything in the browser. Otherwise a second look may differ
     // from the visit of the finding, so it cannot disprove it.
     let leftBehind = false;
-    const noteLeftBehind = async (page: Page) => {
+    const noteLeftBehind = async (page: Page, url: string) => {
       const stored = Promise.all([page.context().cookies(), ...page.frames().map(frame => frame.evaluate(async () => [
         ...Object.keys(localStorage), ...Object.keys(sessionStorage), ...await indexedDB.databases(), ...window.caches ? await caches.keys() : [],
       ]))]).then(found => found.flat().length > 0, () => true);
       // A frame that never loads never answers.
       const unanswered = new Promise<boolean>(resolve => setTimeout(resolve, 250, true).unref());
-      leftBehind ||= await Promise.race([stored, unanswered]);
+      // The storage of an origin is visible only there.
+      const elsewhere = new URL(page.url()).origin !== new URL(url).origin;
+      leftBehind ||= elsewhere || await Promise.race([stored, unanswered]);
+    };
+    // The report leaves out what pages do only because Kiku stays longer or comes again.
+    const offTheRecord = async (work: () => Promise<void>) => {
+      const errors = [...pageErrors], blocked = blockedMutationsLog.length;
+      try {
+        await work();
+      } finally {
+        pageErrors.clear();
+        for (const error of errors) pageErrors.add(error);
+        blockedMutationsLog.length = blocked;
+      }
     };
     const doubts: Doubt[] = [];
     const newSample = () => ({
@@ -3848,6 +3866,8 @@ export class KikuOracleEngine {
         panelChecks: Map<string, boolean>;
         beforeAction: (action: PanelAction) => Promise<boolean>;
         widget: DiscoveredWidgetDto;
+        /** No other widget has been opened in this document. */
+        untouched: boolean;
       };
       type ParentOverlayContext = {
         triggerSelector: string;
@@ -4692,7 +4712,7 @@ export class KikuOracleEngine {
             return key;
           };
           const doubt = (question: DialogQuestion, finding: RawFinding, checkKey: string) => {
-            if (depth === 1) doubtful.set(finding, { question, checkKey, widget: observation.widget, url: widgetUrl, viewportIdx });
+            if (depth === 1 && observation.untouched) doubtful.set(finding, { question, checkKey, widget: observation.widget, panel: inspection.panelSelector, url: widgetUrl, viewportIdx });
           };
           // A verified in-flow panel retires its previous popover obligations.
           if (inspection.inFlowDisclosure && w.kind === "popover") {
@@ -4794,13 +4814,19 @@ export class KikuOracleEngine {
           }
 
           let tabbed = false;
+          // A page may close the dialog or remove its trigger on its own. A check passes only while both are there.
+          const isStillOpen = () => page.evaluate(({ sel, adapter, kind }) => window.__kikuProbe.isStillOpen(sel, adapter, kind),
+            { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind });
+          // The dialog must start as it did on the visit of the finding: the same panel, and no focus in it yet.
+          if (secondLook && (inspection.panelSelector !== secondLook.panel ||
+            (secondLook.late && inspection.focusInsidePanel))) return;
           if (panelRole === "dialog" && inspection.panelSelector) {
-            if (secondLook && (secondLook.asks.has("entry") || !inspection.focusInsidePanel)) {
-              // The dialog has half a second to take the focus. What counts is where the focus is then.
+            if (secondLook && !inspection.focusInsidePanel) {
+              // It has half a second to take the focus. What counts is where the focus is then.
               const entryWindowMs = 500;
               if (remaining() <= entryWindowMs) return;
               await page.waitForTimeout(entryWindowMs);
-              if (!(await onWidgetDocument())) return;
+              if (!(await onWidgetDocument()) || !(await isStillOpen())) return;
               inspection.focusInsidePanel = await page.evaluate(
                 (ps) => window.__kikuProbe.isFocusInside(ps),
                 inspection.panelSelector
@@ -4833,8 +4859,8 @@ export class KikuOracleEngine {
               };
               doubt("entry", finding, entryKey);
               record(finding, vp.label, statePath);
-            } else {
-              secondLook?.passed.add("entry");
+            } else if (secondLook?.asks.has("entry")) {
+              secondLook.passed.add("entry");
             }
 
             if (secondLook && !secondLook.asks.has("trap")) {
@@ -4909,8 +4935,8 @@ export class KikuOracleEngine {
                 // Tab started outside the dialog, so it did not show that the dialog lets it out.
                 if (!enteredInTime) doubt("trap", finding, trapKey);
                 record(finding, vp.label, [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]);
-              } else if (enteredInTime) {
-                secondLook?.passed.add("trap");
+              } else if (secondLook && enteredInTime && await isStillOpen()) {
+                secondLook.passed.add("trap");
               }
             } else {
               notePanelCheck("backward", false);
@@ -4977,7 +5003,7 @@ export class KikuOracleEngine {
             const tabbedOut = tabbed && !(await page.evaluate(
               panel => window.__kikuProbe.isFocusInside(panel!), inspection.panelSelector));
             // Only an Escape that Tab cannot have misled answers the question.
-            if (secondLook && (tabbedOut || !secondLook.asks.has("escape"))) return;
+            if (secondLook && (tabbedOut || !secondLook.asks.has("escape") || !(await isStillOpen()))) return;
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
               { ...escapeTarget, panel: inspection.panelSelector, extraFrames: 2, graceMs: escapeFrameGrace() });
@@ -5023,7 +5049,8 @@ export class KikuOracleEngine {
             }
 
             if (secondLook) {
-              if (!stillOpen) secondLook.passed.add("escape");
+              const hasTrigger = await page.evaluate(sel => window.__kikuProbe.queryComposed(sel) !== null, w.triggerSelector);
+              if (!stillOpen && hasTrigger) secondLook.passed.add("escape");
               return;
             }
             const escapeKey = notePanelCheck("escape", stillOpen);
@@ -5202,9 +5229,12 @@ export class KikuOracleEngine {
         restored = initial;
         readyDeadline = Math.min(performance.now() + 600, probeStart + budgetMs);
         const match = await resolveWidget(secondLook.widget, "replay");
-        if (match?.complete && match.target) {
+        // Kiku blocks requests that change data, here from the start. The visit of the finding sent those of the startup.
+        const blockedAtStart = blockMutations !== "always" &&
+          blockedMutationsLog.slice(secondLook.blockedBefore).some(request => !/^(?:GET|HEAD|WS) /.test(request));
+        if (match?.complete && match.target && !blockedAtStart) {
           await probeWidget(match.target, [], 1, {
-            id: secondLook.widget.id, widget: secondLook.widget, panelChecks: new Map(), record: () => {}, beforeAction: async () => true,
+            id: secondLook.widget.id, widget: secondLook.widget, untouched: true, panelChecks: new Map(), record: () => {}, beforeAction: async () => true,
           });
         }
         return;
@@ -5351,7 +5381,7 @@ export class KikuOracleEngine {
               candidateTrigger = match.target.triggerSelector;
             }
             const result = await probeWidget(match.target, [], 1, {
-              id: widget.id, widget, panelChecks,
+              id: widget.id, widget, untouched: !earlierClick, panelChecks,
               record: (...args) => { pending.push(args); },
               beforeAction: async (next) => {
                 action = next;
@@ -6256,9 +6286,9 @@ export class KikuOracleEngine {
      * Ask about a dialog on a page that Kiku has not touched. Take the same way as the visit of the finding. A visit
      * that fails, ends at another address or leaves something behind gives no answer.
      */
-    const lookAgain = async ({ widget, url, viewportIdx }: Doubt, asks: ReadonlySet<DialogQuestion>): Promise<ReadonlySet<DialogQuestion>> => {
+    const lookAgain = async ({ widget, panel, url, viewportIdx }: Doubt, late: boolean, asks: ReadonlySet<DialogQuestion>): Promise<ReadonlySet<DialogQuestion>> => {
       const vp = viewports[viewportIdx]!;
-      const look: SecondLook = { widget, url, asks, passed: new Set() };
+      const look: SecondLook = { widget, panel, url, late, asks, blockedBefore: blockedMutationsLog.length, passed: new Set() };
       let clean: typeof context | undefined;
       try {
         clean = await browser.newContext(contextOptions);
@@ -6280,7 +6310,7 @@ export class KikuOracleEngine {
             if (look.passed.size || (await visit.classify(cause)).reason !== "restart") throw cause;
           }
         }
-        await noteLeftBehind(created.page);
+        await noteLeftBehind(created.page, url);
         return look.passed;
       } catch {
         return new Set();
@@ -6293,13 +6323,14 @@ export class KikuOracleEngine {
       const disproved = new Set<Doubt>();
       for (const first of open) {
         if (leftBehind || probeStart + budgetMs - performance.now() <= 0) return;
-        const same = [...open].filter(d => d.widget === first.widget && d.viewportIdx === first.viewportIdx);
+        const same = [...open].filter(d => d.widget === first.widget && d.panel === first.panel && d.viewportIdx === first.viewportIdx);
         for (const doubt of same) open.delete(doubt);
         const asks = new Set(same.map(d => d.question));
-        const passed = new Set(await lookAgain(first, asks));
+        const late = asks.has("entry");
+        const passed = new Set(await lookAgain(first, late, asks));
         // A Tab walk that left the dialog leaves the Escape question for a visit without Tab.
         if (asks.has("trap") && asks.has("escape") && !passed.has("escape")) {
-          for (const question of await lookAgain(first, new Set(["escape"]))) passed.add(question);
+          for (const question of await lookAgain(first, late, new Set(["escape"]))) passed.add(question);
         }
         for (const doubt of same) if (passed.has(doubt.question)) disproved.add(doubt);
       }
@@ -6371,7 +6402,6 @@ export class KikuOracleEngine {
           finalUrl = sample.finalUrl ?? created.page.url();
           httpStatus = sample.httpStatus ?? visit.response?.status();
         }
-        await noteLeftBehind(created.page);
         await prepared?.catch(() => {});
         await clean?.close();
       }
@@ -6379,6 +6409,7 @@ export class KikuOracleEngine {
         try {
           await probeCandidates?.();
         } finally {
+          if (sample.doubts.length) await offTheRecord(() => noteLeftBehind(created.page, sample.doubts[0]!.url));
           rawViolations.push(...sample.findings);
           doubts.push(...sample.doubts);
           for (const [key, failed] of sample.checks) {
@@ -6496,7 +6527,7 @@ export class KikuOracleEngine {
         }
       }
       // Last, so that it spends only what the other work leaves of the budget.
-      await withdrawDisproved();
+      await offTheRecord(withdrawDisproved);
     } finally {
       await context.close();
     }
