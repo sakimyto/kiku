@@ -4712,14 +4712,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (adapter === "native-unannotated" || adapter === "declarative-modal") {
       return !!resolvePanelAndPositioner(trigger, adapter, kind).panel;
     }
-    if (kind === "tooltip") {
-      const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
-      return Boolean(panel && isVisible(panel) && isComposedVisible(panel));
-    }
+    const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
+    if (kind !== "tooltip" && isMarkedOpen(trigger, panel)) return true;
+    return Boolean(panel && isVisible(panel) && isComposedVisible(panel));
+  }
+
+  // The page itself says that the panel is open, whatever can be seen of it.
+  function isMarkedOpen(trigger, panel) {
     if (trigger.getAttribute("aria-expanded") === "true") return true;
     if (trigger.hasAttribute("data-popup-open")) return true;
     if (trigger.getAttribute("data-state") === "open") return true;
-    const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
     if (!panel) return false;
     if (panel.tagName === "DIALOG" && panel.hasAttribute("open")) return true;
     if (panel.tagName === "DETAILS" && panel.hasAttribute("open")) return true;
@@ -4727,8 +4729,50 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (panel.matches(":popover-open")) return true;
     } catch {}
     if (panel.hasAttribute("data-open")) return true;
-    if (panel.getAttribute("data-state") === "open") return true;
-    return isVisible(panel) && isComposedVisible(panel);
+    return panel.getAttribute("data-state") === "open";
+  }
+
+  function inTopLayer(el) {
+    try { return el.matches(":popover-open") || el.matches("dialog:modal"); }
+    catch { return false; }
+  }
+
+  // Whether any of the element's box can be painted inside the viewport. Boxes are compared upright, so a rotated
+  // clip counts as larger than it is and the answer stays "yes" when in doubt.
+  function reachesViewport(el) {
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    const clip = (l, t, r, b) => {
+      left = Math.max(left, l); top = Math.max(top, t); right = Math.min(right, r); bottom = Math.min(bottom, b);
+      return right - left >= 1 && bottom - top >= 1;
+    };
+    if (!clip(0, 0, window.innerWidth, window.innerHeight)) return false;
+    let position = getComputedStyle(el).position;
+    let topLayer = false;
+    let contained = true;
+    for (let cur = el; cur && !topLayer; cur = composedParentOf(cur)) {
+      const cs = getComputedStyle(cur);
+      // clip-path cuts every descendant, overflow only those whose containing block is inside.
+      if (isElementClipPathEmpty(cur, cs)) return false;
+      if (cur !== el && cur !== document.body && cur !== document.documentElement && cs.display !== "contents") {
+        contained = createsFixedContainingBlock(cs) || cs.transformStyle === "preserve-3d" ||
+          (position !== "fixed" && (position !== "absolute" || cs.position !== "static"));
+        if (contained) position = cs.position;
+        if (contained && cs.display !== "inline") {
+          const r = cur.getBoundingClientRect();
+          const o = resolveOverflowClipInfo(cur, cs);
+          const sx = o.ancW > 0 ? r.width / o.ancW : 1;
+          const sy = o.ancH > 0 ? r.height / o.ancH : 1;
+          clip(
+            clipsAxis(cs.overflowX, cs) ? r.left + o.padL * sx : -Infinity,
+            clipsAxis(cs.overflowY, cs) ? r.top + o.padT * sy : -Infinity,
+            clipsAxis(cs.overflowX, cs) ? r.left + o.padR * sx : Infinity,
+            clipsAxis(cs.overflowY, cs) ? r.top + o.padB * sy : Infinity,
+          );
+        }
+      }
+      topLayer = inTopLayer(cur);
+    }
+    return clip(-Infinity, -Infinity, Infinity, Infinity);
   }
 
   const popupHints = new WeakSet();
@@ -9799,10 +9843,6 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
       // 3. Ancestor overflow clipping
-      const inTopLayer = (el) => {
-        try { return el.matches(":popover-open") || el.matches("dialog:modal"); }
-        catch { return false; }
-      };
       const hitRootNode = panel.getRootNode();
       const hitRoot =
         typeof ShadowRoot !== "undefined" &&
@@ -12612,6 +12652,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return isWidgetOpen(trigger, adapter, kind);
   }
 
+  // Where the panel was right before Escape, if any of it could be seen then.
+  let escapeSight = null;
+  const scrollersOf = (el) => {
+    const out = [document.scrollingElement || document.documentElement];
+    for (let cur = composedParentOf(el); cur; cur = composedParentOf(cur)) if (!out.includes(cur)) out.push(cur);
+    return out.map((node) => ({ node, left: node.scrollLeft, top: node.scrollTop }));
+  };
+  // A fixed child can stay on the screen when the panel around it leaves.
+  const isPanelInSight = (panel) => reachesViewport(panel) || collectShadowRoots(panel, false).some((root) =>
+    Array.from(root.querySelectorAll("*")).some((el) => reachesViewport(el) && isVisible(el)));
+
+  // An exit may move or clip a panel away and leave its box in the document. Unless the page still marks it as
+  // open, it counts as closed once nothing of it can be painted in the viewport.
+  function isOpenAfterEscape(triggerSelector, adapter, kind) {
+    const trigger = queryComposedSelector(triggerSelector);
+    if (!trigger || !isWidgetOpen(trigger, adapter, kind)) return false;
+    const { panel } = resolvePanelAndPositioner(trigger, adapter, kind);
+    if (!panel || panel !== escapeSight?.panel || isMarkedOpen(trigger, panel) || panel.matches(".is-open")) return true;
+    if (isPanelInSight(panel)) return true;
+    // Focus that returns to the trigger can scroll an open panel out of view.
+    const { rect, scrollers } = escapeSight;
+    const now = panel.getBoundingClientRect();
+    const dx = scrollers.reduce((sum, s) => sum + s.left - s.node.scrollLeft, 0);
+    const dy = scrollers.reduce((sum, s) => sum + s.top - s.node.scrollTop, 0);
+    return (dx !== 0 || dy !== 0) && Math.abs(now.left - rect.left - dx) <= 2 && Math.abs(now.top - rect.top - dy) <= 2;
+  }
+
   // Keep the original nodes even if a portal stops matching its open-state selector.
   let escapePanel;
   let escapeFocus;
@@ -12684,7 +12751,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // Mutation delivery is independent of delayed paint/deadline callbacks. Keep
       // only a timely close of these nodes, and discard it if the overlay reopens.
       const noteState = () => {
-        if (isStillOpen(triggerSelector, adapter, kind)) closedWithinGrace = false;
+        if (isOpenAfterEscape(triggerSelector, adapter, kind)) closedWithinGrace = false;
         else if (performance.now() <= due) closedWithinGrace = true;
       };
       const mutations = new MutationObserver(noteState);
@@ -12694,7 +12761,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         mutations.observe(node, { attributes: nodes.has(node), childList: true });
       }
       const read = () => {
-        const stillOpen = isStillOpen(triggerSelector, adapter, kind);
+        const stillOpen = isOpenAfterEscape(triggerSelector, adapter, kind);
         if (!stillOpen && !closedWithinGrace && performance.now() > due + 16) {
           return { reason: "escape-observation-timeout" };
         }
@@ -12840,6 +12907,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
       }
     }
+    escapeSight = panel && isPanelInSight(panel)
+      ? { panel, rect: panel.getBoundingClientRect(), scrollers: scrollersOf(panel) } : null;
     clearEscapeFocus();
     escapePanel?.stopCapObserver?.();
     borderlineCandidates.clear();
@@ -12925,7 +12994,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const { triggerSelector, adapter, kind } = grace;
     const capDue = (panelState.pressedAt ?? performance.now()) + 350;
     panelState.capDue = capDue;
-    const open = () => isStillOpen(triggerSelector, adapter, kind);
+    const open = () => isOpenAfterEscape(triggerSelector, adapter, kind);
     let closedWithinCap = !open() && performance.now() <= capDue;
     let observedOpenAfterCap = open() && performance.now() > capDue;
     const noteState = () => {
@@ -12961,6 +13030,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (open()) panelState.finalizeCapSnapshot();
         return;
       }
+      // A panel that slides away ends its exit without a mutation.
+      noteState();
       capRaf = requestAnimationFrame(watchCapFrame);
     };
     if (panelState.pressedAt != null && typeof Animation === "function" &&
@@ -13170,7 +13241,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   async function waitEscapeCapOrClosed(panelState, budgetMs, animations = []) {
     if (!panelState?.grace || budgetMs <= 0) return;
     const { triggerSelector, adapter, kind } = panelState.grace;
-    if (!isStillOpen(triggerSelector, adapter, kind)) return;
+    if (!isOpenAfterEscape(triggerSelector, adapter, kind)) return;
     const { panel, scope } = panelState;
     const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await new Promise((resolve) => {
@@ -13186,7 +13257,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         resolve();
       };
       const onState = () => {
-        if (!isStillOpen(triggerSelector, adapter, kind)) done();
+        if (!isOpenAfterEscape(triggerSelector, adapter, kind)) done();
       };
       const mutations = new MutationObserver(onState);
       const nodes = new Set([queryComposedSelector(triggerSelector), panel, scope].filter(Boolean));
@@ -13198,7 +13269,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       }
       for (const node of nodes) mutations.observe(node, { attributes: node.nodeType === 1, childList: true });
       const stopPopover = observeEscapePopover(panel, onState, () => {});
-      if (!isStillOpen(triggerSelector, adapter, kind)) { done(); return; }
+      if (!isOpenAfterEscape(triggerSelector, adapter, kind)) { done(); return; }
       deadline = setTimeout(done, budgetMs);
       if (animations.length) {
         Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
@@ -13215,7 +13286,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const animations = panelState?.pendingBorderlineAnimations ? [...panelState.pendingBorderlineAnimations] : [];
     if (!panelState?.grace || !animations.length) return;
     const { triggerSelector, adapter, kind } = panelState.grace;
-    if (!isStillOpen(triggerSelector, adapter, kind)) return;
+    if (!isOpenAfterEscape(triggerSelector, adapter, kind)) return;
     const capRemaining = escapeCapRemainingMs(panelState, startAt, availableMs);
     if (panelState.capDue != null && startAt > panelState.capDue) panelState.finalizeCapSnapshot?.();
     const budgetMs = Math.min(availableMs, capRemaining);
@@ -13249,7 +13320,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         const stillOpen = cap && !("reason" in cap)
           ? cap.stillOpen
           : (panelState.capDue == null && availableMs >= 350 &&
-             isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind));
+             isOpenAfterEscape(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind));
         if (!stillOpen) {
           return { finding: null, capReason: "escape-observation-timeout" };
         }
@@ -13299,7 +13370,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!verifiedMotion) return unresolvedEscape ? settled(null) : null;
         const remainingBudget = Math.min(availableMs, escapeCapRemainingMs(panelState, performance.now(), availableMs));
         if (remainingBudget > 0 && panelState?.grace &&
-            isStillOpen(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {
+            isOpenAfterEscape(panelState.grace.triggerSelector, panelState.grace.adapter, panelState.grace.kind)) {
           // Verified motion can leave getAnimations() or playState="running" right before
           // its .finished / animationend / transitionend close handler runs.
           await waitForCloseHandlers(remainingBudget);
@@ -14539,6 +14610,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     resolveDeepActiveElement,
     isFocusOnTrigger,
     isStillOpen,
+    isOpenAfterEscape,
     rememberEscapePanel,
     escapeObservation,
     observeEscapeFocus,

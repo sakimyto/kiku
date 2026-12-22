@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Treat an overlay as closed once Escape has moved it off the screen or clipped it away, unless the page still marks it as open. Off-canvas menus that slide out no longer get `ESCAPE_NOT_CLOSED`.
 - Look at an overlay for three frames after Escape in every browser, as WebKit already did. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms.
 - Put focus back where opening a dialog left it before pressing Escape. A dialog that let Tab out was also reported as `ESCAPE_NOT_CLOSED`, although Escape closes it.
 - Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.

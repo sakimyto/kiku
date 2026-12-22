@@ -4936,7 +4936,7 @@ export class KikuOracleEngine {
             if (!(await onWidgetDocument())) return;
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
-              stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              stillOpen: window.__kikuProbe.isOpenAfterEscape(sel, adapter, kind),
               focusRestored: window.__kikuProbe.isFocusOnTrigger(sel),
             }), escapeTarget);
             const cleanupEscape = async () => {
@@ -4945,7 +4945,7 @@ export class KikuOracleEngine {
               // Re-reading live state avoids clicking the trigger to reopen that overlay.
               const closeBtnSel = await page.evaluate(({ ps, sel, adapter, kind }) => {
                 const probe = window.__kikuProbe;
-                return probe.isStillOpen(sel, adapter, kind) ? probe.getFallbackCloseSelector(ps, sel) : null;
+                return probe.isOpenAfterEscape(sel, adapter, kind) ? probe.getFallbackCloseSelector(ps, sel) : null;
               }, { ps: inspection.panelSelector, ...escapeTarget });
               if (closeBtnSel) await page.locator(closeBtnSel).first().click({ timeout: 300 }).catch(() => {});
               if ((await onWidgetDocument()) && (await readEscapeState()).stillOpen) await page.mouse.click(2, 2).catch(() => {});
@@ -6048,7 +6048,7 @@ export class KikuOracleEngine {
                       partialReasons.add(firstTipEscapeState?.reason ?? "escape-observation-timeout");
                     } else {
                       const readTipOpen = () => page.evaluate(
-                        (sel) => window.__kikuProbe.isStillOpen(sel, "tooltip", "tooltip"),
+                        (sel) => window.__kikuProbe.isOpenAfterEscape(sel, "tooltip", "tooltip"),
                         tt.triggerSelector
                       );
                       let { stillOpen } = firstTipEscapeState;
@@ -7042,6 +7042,7 @@ declare global {
       resolveDeepActiveElement: () => Element | null;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
+      isOpenAfterEscape: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
       escapeObservation: (deliveryWaitMs: number) => Promise<
         { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
