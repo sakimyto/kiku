@@ -12515,6 +12515,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
     const active = resolveDeepActiveElement() || document.activeElement;
     const focusInsidePanel = Boolean(active && composedContains(panel, active));
+    fieldAtOpening = { panel, field: focusedTextField(panel) };
     // The trigger can precede its panel in the DOM. Only promote its own visible,
     // explicitly modal target, never a dialog found elsewhere on the page.
     const actualModal = panel.matches("dialog:modal") || panel.getAttribute("aria-modal") === "true";
@@ -12846,6 +12847,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  // The text field outside the panel that has had the focus since the panel opened, before Kiku pressed any key in it.
+  let fieldAtOpening = null;
+  function keptTextField(panel) {
+    const field = focusedTextField(panel);
+    return field && fieldAtOpening?.panel === panel && fieldAtOpening.field === field ? field : null;
+  }
+
+  // The text field outside the panel that the user is typing in, if any.
+  function focusedTextField(panel) {
+    const active = resolveDeepActiveElement();
+    if (!(active instanceof HTMLElement) || (panel && composedContains(panel, active))) return null;
+    if (active.readOnly) return null;
+    const typesText = active instanceof HTMLInputElement
+      ? !/^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/.test(active.type)
+      : active instanceof HTMLTextAreaElement || active.isContentEditable;
+    return typesText && isVisible(active) && isComposedVisible(active) ? active : null;
+  }
+
   function noteEscapeKey(event) {
     if (event.key !== "Escape" || !event.isTrusted) return;
     window.removeEventListener("keydown", noteEscapeKey, true);
@@ -12861,7 +12880,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (trigger && kind !== "tooltip") {
       // Listen on the trigger: focus changes within a shadow root may never reach window.
       const focus = { selector: triggerSelector, trigger, start: pressedAt,
-        returnMs: isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
+        field: keptTextField(panelState.panel), returnMs: isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
       focus.onFocus = () => {
         focus.returnMs = performance.now() - pressedAt;
         if (focus.check) queueMicrotask(focus.check);
@@ -13008,7 +13027,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         }
         if (now >= deadline) {
           const pending = window.__kikuKeyProbeControl?.("read").pending;
-          return finish({ status: deadline < until || pending ? "timeout" : "not-restored" });
+          if (deadline < until || pending) return finish({ status: "timeout" });
+          return finish({ status: focus.field && focusedTextField(null) === focus.field ? "kept" : "not-restored" });
         }
         clearTimeout(timer);
         timer = setTimeout(check, Math.ceil(deadline - now));
