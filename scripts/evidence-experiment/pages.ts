@@ -26,6 +26,8 @@ export const FADES: Record<string, string> = {
 
 const OTHERS: Record<string, string> = {
   silent: "setTimeout(shut,D)",
+  // Feedback without a mutation, an animation or a move of focus out of the panel.
+  "value-late": "setTimeout(()=>{m.firstChild.value='Cancelled'},D-40);setTimeout(shut,D)",
   spinner: "setTimeout(shut,D)",
   "spinner-fade": FADES.timer!,
   random: "setTimeout(shut,D)",
@@ -52,9 +54,14 @@ const OTHERS: Record<string, string> = {
   "swap-same-id": "m.replaceWith(m.cloneNode(true));o.focus()",
   "swap-new-id": "const c=m.cloneNode(true);c.id='n';m.replaceWith(c);o.focus()",
   "swap-hidden": "const c=m.cloneNode(true);c.id='n';m.after(c);shut()",
-  // Closed for good, but another menu appears.
+  // Closed for good, but another menu appears elsewhere.
   "opens-another":
-    "shut();const c=m.cloneNode(true);c.id='n';c.hidden=false;c.firstChild.textContent='Undo';m.after(c)",
+    "shut();const c=m.cloneNode(true);c.id='n';c.hidden=false;c.firstChild.textContent='Undo';c.style.top='300px';m.after(c)",
+  "swap-roleless": "const c=m.cloneNode(true);c.id='n';c.removeAttribute('role');m.replaceWith(c);o.focus()",
+  // Gone from the screen, although the element is neither hidden nor empty.
+  "slides-out": "m.style.transform='translateX(-400px)';o.focus()",
+  "clip-path": "m.style.clipPath='inset(100%)';o.focus()",
+  "clipped-away": "m.parentNode.style.height=0;o.focus()",
   reopens: "shut();setTimeout(reopen,D)",
   // The page cancels the second frame callback in a microtask of the first. The clocks can agree on the close and differ in the rest.
   "microtask-focus":
@@ -76,18 +83,21 @@ const OTHERS: Record<string, string> = {
 
 // The browser's own clock cannot settle a close near 350 ms, and a slow computer may miss the pictures of a short fade.
 const NEAR = ["too-close-to-call", "paint-undersampled"];
-const REPLACED = { real: ["panel-replaced"], owned: ["panel-replaced"] };
+// It cannot photograph every frame, so it can prove feedback but never silence.
+const PICTURES = ["paint-undersampled"];
+const REPLACED = { real: ["panel-unclear"], owned: ["panel-unclear"] };
 const BLOCKED = { real: ["too-close-to-call"], owned: ["page-blocked"] };
 
 export const KNOWN: readonly Known[] = [
   ...Object.keys(FADES).flatMap(how =>
     [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "", real: NEAR })),
   ),
-  { how: "silent", ms: 200, want: LATE },
+  { how: "silent", ms: 200, want: LATE, real: PICTURES },
+  { how: "value-late", ms: 200, want: "", real: PICTURES, owned: ["copies-differ", "moves-in-real-time"] },
   { how: "spinner", ms: 200, want: LATE, real: ["background-moves"] },
   // Feedback that the recorder cannot tell from the spinner. Calling it silent would be a false error.
   { how: "spinner-fade", ms: 200, want: "", real: ["background-moves"] },
-  { how: "random", ms: 200, want: LATE, owned: ["copies-differ"] },
+  { how: "random", ms: 200, want: LATE, real: PICTURES, owned: ["copies-differ"] },
   { how: "worker", ms: 200, want: LATE, real: ["background-moves"], owned: ["moves-in-real-time"] },
   { how: "never", ms: 0, want: LATE },
   { how: "lost", ms: 200, want: LOST, real: NEAR },
@@ -108,18 +118,22 @@ export const KNOWN: readonly Known[] = [
   { how: "swap-same-id", ms: 0, want: LATE },
   { how: "swap-new-id", ms: 0, want: LATE, ...REPLACED },
   { how: "swap-hidden", ms: 0, want: LATE, ...REPLACED },
+  { how: "swap-roleless", ms: 0, want: LATE, ...REPLACED },
+  { how: "slides-out", ms: 0, want: "", ...REPLACED },
+  { how: "clip-path", ms: 0, want: "", ...REPLACED },
+  { how: "clipped-away", ms: 0, want: "", ...REPLACED },
   { how: "opens-another", ms: 0, want: "", ...REPLACED },
   { how: "reopens", ms: 50, want: LATE },
   { how: "reopens", ms: 180, want: LATE },
   { how: "microtask-focus", ms: 345, want: "", real: NEAR },
   { how: "microtask-lost", ms: 345, want: LOST, real: NEAR },
-  { how: "microtask-paint", ms: 200, want: LATE, real: ["paint-undersampled"] },
+  { how: "microtask-paint", ms: 200, want: LATE, real: PICTURES },
   { how: "swap-shadow", ms: 0, want: LATE, ...REPLACED },
   { how: "leaves-trigger", ms: 0, want: LOST },
   { how: "returns-then-leaves", ms: 50, want: LOST },
-  { how: "f9-undone", ms: 200, want: LATE },
-  { how: "f9-paints", ms: 200, want: LATE },
-  { how: "others-paint", ms: 200, want: LATE },
+  { how: "f9-undone", ms: 200, want: LATE, real: PICTURES },
+  { how: "f9-paints", ms: 200, want: LATE, real: PICTURES },
+  { how: "others-paint", ms: 200, want: LATE, real: PICTURES },
 ];
 
 export const knownPage = (how: string, ms: string) => {
@@ -137,7 +151,7 @@ export const knownPage = (how: string, ms: string) => {
   return `<!doctype html><html lang="en"><title>t</title><style>body{margin:0;font:16px sans-serif}button{min-width:80px;min-height:44px}
 #m,#n{position:absolute;top:60px;left:8px;width:200px;background:#fff;border:1px solid #111;padding:8px;transition:opacity ${ms}ms linear}#m[hidden]{display:none}@keyframes bye{to{opacity:0}}.bye{animation:bye ${ms}ms linear forwards}
 @keyframes spin{to{rotate:360deg}}.spin{position:absolute;top:300px;left:300px;width:40px;height:40px;background:linear-gradient(90deg,#000,#fff);animation:spin 1s linear infinite}</style>
-<button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button><div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden><button${modal ? "" : ' role="menuitem"'}>One</button></div><button id="x">After</button>${how.startsWith("spinner") ? '<div class="spin"></div>' : how === "worker" ? '<div class="box" style="position:absolute;top:300px;left:0px;width:40px;height:40px;background:#000"></div>' : ""}
+<button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button>${how === "clipped-away" ? '<div style="position:absolute;top:50px;left:0;width:400px;height:150px;overflow:hidden">' : ""}<div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden>${how === "value-late" ? '<input value="Search">' : `<button${modal ? "" : ' role="menuitem"'}>One</button>`}</div>${how === "clipped-away" ? "</div>" : ""}<button id="x">After</button>${how.startsWith("spinner") ? '<div class="spin"></div>' : how === "worker" ? '<div class="box" style="position:absolute;top:300px;left:0px;width:40px;height:40px;background:#000"></div>' : ""}
 <script>const D=${ms},o=document.getElementById('o'),m=document.getElementById('m'),x=document.getElementById('x'),shut=()=>{m.hidden=true;o.focus()},reopen=()=>{m.hidden=false;m.firstChild.focus()},real=()=>new Event('x').timeStamp,burn=()=>{const t=real();while(real()-t<D);};
 o.onclick=()=>{m.hidden=false;${["stay", "leaves-trigger"].includes(how) ? "" : "m.firstChild.focus()"}};
 ${["stay", "leaves-trigger"].includes(how) ? "o" : "m"}.${on}=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}};${extra[how] ?? ""}</script></html>`;

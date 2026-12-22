@@ -196,10 +196,10 @@ function laws(cases: Case[]) {
     const v = judge(t, 1000).find(x => x.code === LATE)!;
     if (v.reason !== "stopped-watching") fail("law 2", k.name, clock, v);
   }
-  // Law 3: taking evidence away may lose an answer. It must never change one.
+  // Law 3: taking evidence away may lose an answer. It must never give another one.
   const less: Record<string, (t: PanelTrace) => PanelTrace> = {
     "no keys": t => ({ ...t, backward: [], forward: [] }),
-    "no pictures": t => ({ ...t, paint: { status: "none", samples: [] } }),
+    "no pictures": t => ({ ...t, end: null, paint: { status: "none", samples: [] } }),
     "stopped at once": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
     "stopped after 150 ms": t => ({ ...t, escape: t.escape.filter(f => f.t <= 150), watchedMs: 150 }),
     failed: t => ({ ...t, unknown: "test" }),
@@ -211,8 +211,8 @@ function laws(cases: Case[]) {
       for (const v of judge(take(t))) {
         const was = before.find(x => x.code === v.code);
         compared++;
-        if (v.state !== "unknown" && was && was.state !== "unknown" && was.state !== v.state)
-          fail("law 3", what, k.name, k.how, k.ms, clock, `${v.code} ${was.state} -> ${v.state}`);
+        if (v.state !== "unknown" && v.state !== was?.state)
+          fail("law 3", what, k.name, k.how, k.ms, clock, `${v.code} ${was?.state} -> ${v.state}`);
       }
     }
   console.log("laws 1 to 3 checked", { traces: traces.length, weakened: compared });
@@ -229,6 +229,7 @@ async function mutants(cases: Case[]) {
     ["blocked time ignored", "f.t + f.later", "f.t"],
     ["uncertainty ignored", "f.t - f.early", "f.t"],
     ["replaced panel ignored", "f.open === null)", "false)"],
+    ["screen not asked", "] > 0.5)", "] > 1)"],
     ["pictures assumed complete", 'status !== "all"', "false"],
     ["every Escape verdict open", "const close = (() => {", 'const close = (() => {\n    if (tr) return "bogus";'],
     [

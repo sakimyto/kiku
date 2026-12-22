@@ -23,13 +23,18 @@ export interface PaintSample {
   readonly box: readonly [number, number, number, number];
 }
 export interface Paint {
-  /** "all" means nothing visible could have been missed before the close, "some" means a few instants. */
+  /** "all" means every frame before the close, "some" means a few instants. */
   readonly status: "none" | "some" | "all" | "unusable";
   readonly why?: string;
   readonly samples: readonly PaintSample[];
 }
+/** What the panel's own pixels looked like when the recorder stopped, as shares of the pixels that opening it had changed. */
+export interface End {
+  readonly asOpened: number;
+  readonly asBefore: number;
+}
 export interface PanelTrace {
-  readonly v: 2;
+  readonly v: 3;
   readonly clock: Clock;
   readonly page: string;
   readonly viewport: string;
@@ -43,6 +48,7 @@ export interface PanelTrace {
   readonly escape: readonly Frame[];
   /** How long after Escape the recorder kept looking. */
   readonly watchedMs: number;
+  readonly end: End | null;
   readonly paint: Paint;
   readonly requests: number;
   readonly unknown: string | null;
@@ -72,7 +78,8 @@ const PROBE = `window.__obs = (() => {
       const p = o.panel, f = [...p.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && o.visible(e))
       o.role = role(p)
       o.before = shown()
-      return { role: o.role, modal: p.getAttribute('aria-modal') === 'true' || p.matches('dialog:modal'), focusables: f.length }
+      const b = p.getBoundingClientRect()
+      return { box: [b.left, b.top, b.right, b.bottom], role: o.role, modal: p.getAttribute('aria-modal') === 'true' || p.matches('dialog:modal'), focusables: f.length }
     },
     visible(e) { const r = e.getBoundingClientRect(); return e.isConnected && e.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && r.width > 0 && r.height > 0 },
     // A framework may replace the element. The same id is the same panel. Another new panel of the same kind may be, so that is unclear.
@@ -91,11 +98,9 @@ const PROBE = `window.__obs = (() => {
     // Watches the next Escape on the browser's own clock. Between two looks the page could have changed at any time, so the longest gap is the uncertainty.
     watch() {
       const log = []
-      // These can repaint without a mutation or an animation.
-      let quiet = !document.querySelector('canvas,video,iframe,object,embed')
       let start = null, seen = 0, gap = 0, last = '', frameAt = now(), slow = ${FRAME}, moving = false, stop
       const done = new Promise((r) => (stop = r))
-      const note = (changed) => {
+      const note = () => {
         if (start === null || !stop) return
         const at = now()
         gap = Math.max(gap, at - seen)
@@ -103,14 +108,13 @@ const PROBE = `window.__obs = (() => {
         seen = at
         const f = o.look(), k = f.open + f.focus
         // An animation starts and ends on a frame, so its close may be late by two of the longest frames seen here.
-        if (document.getAnimations().length) { moving = true; quiet = false }
-        if (f.open && (changed || (last && k !== last))) quiet = false
+        if (document.getAnimations().length) moving = true
         if (k !== last) { last = k; log.push({ ...f, t: at - start, early: at === start ? 0 : gap + (moving ? 2 * slow : 0) }) }
-        if (at - start > ${WATCH_MS}) { stop({ log, quiet, watchedMs: at - start }); stop = null }
+        if (at - start > ${WATCH_MS}) { stop({ log, watchedMs: at - start }); stop = null }
       }
-      addEventListener('keydown', (e) => { if (e.key === 'Escape' && start === null) { start = seen = Math.min(now(), e.timeStamp); note(false) } }, true)
-      new MutationObserver(() => note(true)).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
-      const beat = () => { note(false); later(beat, 4) }, frame = () => { note(false); frameAt = now(); raf(frame) }
+      addEventListener('keydown', (e) => { if (e.key === 'Escape' && start === null) { start = seen = Math.min(now(), e.timeStamp); note() } }, true)
+      new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
+      const beat = () => { note(); later(beat, 4) }, frame = () => { note(); frameAt = now(); raf(frame) }
       beat(); frame()
       o.done = done
     },
@@ -151,6 +155,25 @@ function compare(t: number, a: Shot, controls: Shot[], width: number, height: nu
 }
 /** Two pictures that should be the same page in the same state. Two levels of one channel is encoder and blending noise. */
 const same = (a: Shot, b: Shot, w: number, h: number) => !compare(0, a, [b], w, h)?.changed.slice(1).some(Boolean);
+/** The panel can leave the screen while the document still says it is open, or stay on it under another name. Its pixels tell. */
+function ending(before: Shot, opened: Shot, last: Shot, panel: number[], width: number, height: number): End {
+  const [a, b, c] = [before, opened, last].map(pixels) as [Uint8Array, Uint8Array, Uint8Array],
+    bpp = a.length / (width * height),
+    equal = (x: Uint8Array, y: Uint8Array, k: number) => [0, 1, 2].every(n => Math.abs(x[k + n]! - y[k + n]!) <= 2);
+  let all = 0,
+    asOpened = 0,
+    asBefore = 0;
+  for (let y = Math.max(0, Math.ceil(panel[1]!)); y < Math.min(height, panel[3]!); y++)
+    for (let x = Math.max(0, Math.ceil(panel[0]!)); x < Math.min(width, panel[2]!); x++) {
+      const k = (y * width + x) * bpp;
+      if (equal(a, b, k)) continue;
+      all++;
+      if (equal(c, b, k)) asOpened++;
+      if (equal(c, a, k)) asBefore++;
+    }
+  const share = (n: number) => (all ? Math.round((n / all) * 1000) / 1000 : 0);
+  return { asOpened: share(asOpened), asBefore: share(asBefore) };
+}
 const shoot = async (page: Page): Promise<Shot> => ({
   png: await page.screenshot({ animations: "allow", caret: "hide" }),
 });
@@ -179,7 +202,7 @@ const wait = (page: Page, clock: string | null, ms: number) =>
   clock ? page.evaluate(`__clock.step(${ms})`) : page.waitForTimeout(ms);
 
 const EMPTY = {
-  v: 2 as const,
+  v: 3 as const,
   role: "",
   modal: false,
   focusables: 0,
@@ -189,6 +212,7 @@ const EMPTY = {
   forward: [],
   escape: [],
   watchedMs: 0,
+  end: null,
   paint: { status: "none" as const, samples: [] },
   requests: 0,
 };
@@ -225,11 +249,12 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
   const look = (page: Page) => page.evaluate("__obs.look()") as Promise<Frame>;
   // Safari on macOS reaches buttons with Option+Tab.
   const tab = browser.browserType().name() === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-  const open = async (page: Page): Promise<any> => {
+  const open = async (page: Page, first?: (page: Page) => Promise<unknown>): Promise<any> => {
     if (!(await page.evaluate("__obs.find()"))) return null;
     const at = (await page.evaluate(
       "(() => { const t = __obs.trigger; t.scrollIntoView({ block: 'nearest', behavior: 'instant' }); t.focus(); const r = t.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()",
     )) as [number, number];
+    await first?.(page);
     // A mouse press on Safari for macOS takes focus off a native button, so open it with Enter there.
     if (tab === "Alt+Tab" && (await page.evaluate("__obs.trigger.matches('button,a[href],summary')")))
       await page.keyboard.press("Enter");
@@ -237,9 +262,9 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     await wait(page, clock, 50);
     return page.evaluate("__obs.bind()");
   };
-  const opened = <T>(then: (page: Page, info: any) => Promise<T>) =>
+  const opened = <T>(then: (page: Page, info: any) => Promise<T>, first?: (page: Page) => Promise<unknown>) =>
     fork(browser, url, vp, clock, async page => {
-      const info = await open(page);
+      const info = await open(page, first);
       return info ? then(page, info) : null;
     });
   const keys = async (key: string, n: number) =>
@@ -259,29 +284,36 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
       return out;
     })) ?? [];
 
-  const escapeRun = () =>
-    opened(async (page, info) => {
-      const entry = (await look(page)).focus;
-      let requests = 0;
-      page.on("request", () => requests++);
-      if (!clock) {
-        await page.evaluate("__obs.watch()");
+  const escapeRun = () => {
+    let before: Shot;
+    return opened(
+      async (page, { box, ...info }) => {
+        const entry = (await look(page)).focus,
+          open = await shoot(page),
+          end = async () => ending(before, open, await shoot(page), box, ...vp);
+        let requests = 0;
+        page.on("request", () => requests++);
+        if (!clock) {
+          await page.evaluate("__obs.watch()");
+          await page.keyboard.press("Escape");
+          const { log, watchedMs } = (await page.evaluate("__obs.done")) as any;
+          const frames = (log as Frame[]).map(f => ({ ...f, t: round(f.t), early: round(f.early) }));
+          return { info, entry, frames, watchedMs: Math.floor(watchedMs), end: await end(), requests };
+        }
+        const { t: t0, later } = await look(page);
         await page.keyboard.press("Escape");
-        const { log, quiet, watchedMs } = (await page.evaluate("__obs.done")) as any;
-        const frames = (log as Frame[]).map(f => ({ ...f, t: round(f.t), early: round(f.early) }));
-        return { info, entry, frames, quiet: quiet as boolean, watchedMs: Math.floor(watchedMs), requests };
-      }
-      const { t: t0, later } = await look(page);
-      await page.keyboard.press("Escape");
-      // Every timer, frame and animation end is one event. Record the panel when an event changed it, at that event's own time.
-      const log = (await page.evaluate(`(async () => {
+        // Every timer, frame and animation end is one event. Record the panel when an event changed it, at that event's own time.
+        const log = (await page.evaluate(`(async () => {
         const log = []; let last = ''
         const note = () => { const f = __obs.look(), k = f.open + f.focus; if (k !== last) { last = k; log.push(f) } }
         note(); __clock.onevent = note; await __clock.step(${WATCH_MS}); note(); return log
       })()`)) as Frame[];
-      const frames = log.map(f => ({ ...f, t: round(f.t - t0), later: Math.round(f.later - later) }));
-      return { info, entry, frames, quiet: false, watchedMs: WATCH_MS, requests };
-    });
+        const frames = log.map(f => ({ ...f, t: round(f.t - t0), later: Math.round(f.later - later) }));
+        return { info, entry, frames, watchedMs: WATCH_MS, end: await end(), requests };
+      },
+      async page => (before = await shoot(page)),
+    );
+  };
 
   // The same instant of three copies: Escape, an idle key, and no key. Background motion is in all of them, and a page that reacts to any key is in the first two.
   const ownedPaint = async (closedAt: number): Promise<Paint> => {
@@ -336,7 +368,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
   };
   const unusable = (why: string): Paint => ({ status: "unusable", why, samples: [] });
   // Real time cannot be stopped for a picture, so keep the pictures that both started and ended while the panel was open.
-  const realPaint = async (quiet: boolean): Promise<Paint> => {
+  const realPaint = async (): Promise<Paint> => {
     const seen = await opened(async page => {
       const before = await still(page);
       if (!before) return null;
@@ -354,7 +386,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     if (!seen) return unusable("background-moves");
     const { before, shots } = seen;
     const changed = shots.filter(s => !same(s.shot, before, ...vp));
-    if (!changed.length) return { status: quiet && shots.length ? "all" : "some", samples: [] };
+    if (!changed.length) return { status: "some", samples: [] };
     // Something changed. Another copy shows what any key would have changed.
     const idle = await opened(async page => {
       const was = await still(page);
@@ -376,12 +408,24 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     const again = await escapeRun();
     if (again && doubt(again) < doubt(first)) first = again;
   }
-  const { info, entry, frames, quiet, watchedMs, requests } = first;
+  const { info, entry, frames, watchedMs, end, requests } = first;
   const closed = frames.find(f => !f.open);
   // Record paint for every close that took longer than a frame. The recorder knows no deadline, so a new rule can be replayed on old traces.
   const paint: Paint =
-    closed && closed.t > 17 ? await (clock ? ownedPaint(closed.t) : realPaint(quiet)) : { status: "none", samples: [] };
+    closed && closed.t > 17 ? await (clock ? ownedPaint(closed.t) : realPaint()) : { status: "none", samples: [] };
   const trap = info.modal && entry === "inside";
   const [backward, forward] = trap ? await Promise.all([keys(`Shift+${tab}`, 3), keys(tab, 6)]) : [[], []];
-  return { ...info, opened: true, entry, backward, forward, escape: frames, watchedMs, paint, requests, unknown: null };
+  return {
+    ...info,
+    opened: true,
+    entry,
+    backward,
+    forward,
+    escape: frames,
+    watchedMs,
+    end,
+    paint,
+    requests,
+    unknown: null,
+  };
 }

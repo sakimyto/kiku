@@ -44,9 +44,12 @@ export function judge(tr: PanelTrace, CAP = 350): Verdict[] {
   const doubt = (frames: Frame[]) => (frames.some(f => f.later) ? "page-blocked" : "too-close-to-call");
   const close = (() => {
     if (tr.watchedMs < end) return "stopped-watching";
-    if ([...seen, ...maybe].some(f => f.open === null)) return "panel-replaced";
+    if ([...seen, ...maybe].some(f => f.open === null)) return "panel-unclear";
     if (tr.clock === "owned" && tr.requests && closed?.t !== 0) return "waited-on-network";
     if (!last || maybe.some(f => f.open !== last.open)) return doubt(maybe);
+    // The document and the screen must agree on whether the panel is gone.
+    if (!tr.end) return "no-final-picture";
+    if (tr.end[last.open ? "asBefore" : "asOpened"] > 0.5) return "panel-unclear";
     if (!closed) return false;
     const [from, to] = span(closed);
     if (from > CAP) return false;
