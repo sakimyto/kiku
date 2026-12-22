@@ -5084,7 +5084,9 @@ export class KikuOracleEngine {
                 windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
               });
               if (!(await onWidgetDocument())) return;
-              const missedReturn = focus.status === "not-restored" && (w.adapter !== "declarative-modal" ||
+              // The Tab walk may be what put focus in a field outside a dialog.
+              const lostFocus = focus.status === "not-restored" || (focus.status === "kept" && panelRole === "dialog");
+              const missedReturn = lostFocus && (w.adapter !== "declarative-modal" ||
                 await page.evaluate(sel => {
                   const el = window.__kikuProbe.queryComposed(sel);
                   if (!(el instanceof HTMLElement)) return false;
@@ -7130,7 +7132,7 @@ declare global {
         { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
       > | { reason: "escape-observation-timeout" | "escape-key-not-delivered" };
       observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
-        { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
+        { status: "restored"; elapsedMs: number } | { status: "not-restored" | "kept" | "timeout" }
       >;
       waitEscapePendingMotion: (availableMs: number) => Promise<void>;
       settleEscapeMotion: (budgetMs: number) => Promise<{
