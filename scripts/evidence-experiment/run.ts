@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled
+// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | faults [engine] | published [engine...] | labelled
 // Reruns the measurements in docs/target-architecture.md. Nothing here ships in the package.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,9 +7,12 @@ import { join } from "node:path";
 import { chromium, firefox, webkit, type Browser } from "playwright-core";
 import ts from "typescript";
 import { BROWSER_PROBE_SCRIPT } from "../../src/browser-probe.ts";
+import { KikuOracleEngine } from "../../src/oracle.ts";
 import { measureClipping } from "./clip.ts";
-import { judge } from "./judge.ts";
-import { tracePanel, type PanelTrace } from "./trace.ts";
+import * as rules from "./judge.ts";
+import type { Verdict } from "./judge.ts";
+import { CLIPS, FADES, KNOWN, knownPage, type Known } from "./pages.ts";
+import { CLOCK, tracePanel, type Clock, type PanelTrace } from "./trace.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const ENGINES = { chromium, firefox, webkit };
@@ -18,15 +21,16 @@ const [mode, ...rest] = process.argv.slice(2);
 const engines = (rest.length ? rest : ["chromium", "firefox", "webkit"]) as Engine[];
 const launch = (name: Engine): Promise<Browser> =>
   ENGINES[name].launch({ args: name === "chromium" ? ["--disable-gpu"] : [] });
-const answer = (tr: PanelTrace, check = judge) => {
-  const verdicts = check(tr);
-  return verdicts.some(v => v.state === "unknown") ? "unknown" : violated(tr, check);
-};
-const violated = (tr: PanelTrace, check = judge) =>
-  check(tr)
+type Judge = typeof rules;
+const { judge } = rules;
+const answer = (verdicts: Verdict[]) => {
+  const open = verdicts.find(v => v.state === "unknown");
+  if (open) return `unknown ${open.reason}`;
+  return verdicts
     .filter(v => v.state === "violated")
     .map(v => v.code)
     .join();
+};
 const page = (html: string) => new Response(html, { headers: { "content-type": "text/html" } });
 const serve = (respond: (path: string) => Response | Promise<Response> | undefined) =>
   Bun.serve({
@@ -53,108 +57,239 @@ async function pool<T, R>(
   return out;
 }
 
-// Panels whose behavior is written in the page, so the right answer needs no oracle.
+const CODES = ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE", "ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"];
 const LATE = "ESCAPE_NOT_CLOSED";
-const FADES: Record<string, string> = {
-  transitionend: "m.addEventListener('transitionend',shut,{once:true});m.style.opacity='0'",
-  animationend: "m.addEventListener('animationend',shut,{once:true});m.classList.add('bye')",
-  onfinish: "m.animate([{opacity:1},{opacity:0}],D).onfinish=shut",
-  finished: "m.animate([{opacity:1},{opacity:0}],D).finished.then(shut)",
-  timer: "m.style.opacity='0';setTimeout(shut,D)",
-  // Closes early but blocks the page for 100 ms, so nobody can see the close before D.
-  stall: "m.style.opacity='0';setTimeout(()=>{shut();const e=performance.now()+100;while(performance.now()<e);},D-100)",
+type Traces = { real: PanelTrace; owned: PanelTrace };
+type Case = Known & Traces & { name: Engine };
+/** Three ways to answer from traces: the browser's own clock, the owned clock, and the first backed by the second. */
+const METHODS: Record<string, (t: Traces, judged?: Judge, cap?: number) => Verdict[]> = {
+  real: (t, j = rules, cap) => j.judge(t.real, cap),
+  owned: (t, j = rules, cap) => j.judge(t.owned, cap),
+  both: (t, j = rules, cap) => j.combine(t.real, t.owned, cap),
 };
-const OTHERS: Record<string, string> = {
-  silent: "setTimeout(shut,D)",
-  lost: "m.style.opacity='0';setTimeout(()=>{m.hidden=true},D)",
-  leak: "shut()",
-  trap: "shut()",
-  stay: "shut()",
-  // Both spend real time where the owned clock cannot see it, so the only right answer is "unknown".
-  burn: "const t=()=>new Event('x').timeStamp,s=t();while(t()-s<D);shut()",
-  network: "m.style.opacity='0.5';fetch('/wait/'+D).then(shut)",
+let failures = 0;
+const fail = (...what: unknown[]) => {
+  failures++;
+  console.log("  FAIL", ...what);
 };
-const KNOWN = [
-  ...Object.keys(FADES).flatMap(how => [200, 320, 345, 356, 400].map(ms => ({ how, ms, want: ms > 350 ? LATE : "" }))),
-  { how: "silent", ms: 200, want: LATE },
-  { how: "lost", ms: 200, want: "FOCUS_NOT_RESTORED" },
-  { how: "leak", ms: 0, want: "FOCUS_TRAP_ESCAPE" },
-  { how: "trap", ms: 0, want: "" },
-  { how: "stay", ms: 0, want: "FOCUS_NOT_MOVED_IN" },
-  { how: "burn", ms: 600, want: "unknown" },
-  { how: "network", ms: 200, want: "unknown" },
-];
-const knownPage = (how: string, ms: string) => {
-  const modal = ["leak", "trap", "stay"].includes(how);
-  return `<!doctype html><html lang="en"><title>t</title><style>body{margin:0;font:16px sans-serif}button{min-width:80px;min-height:44px}
-#m{position:absolute;top:60px;left:8px;width:200px;background:#fff;border:1px solid #111;padding:8px;transition:opacity ${ms}ms linear}#m[hidden]{display:none}@keyframes bye{to{opacity:0}}.bye{animation:bye ${ms}ms linear forwards}</style>
-<button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button><div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden><button${modal ? "" : ' role="menuitem"'}>One</button></div><button>After</button>
-<script>const D=${ms},o=document.getElementById('o'),m=document.getElementById('m'),shut=()=>{m.hidden=true;o.focus()};o.onclick=()=>{m.hidden=false;${how === "stay" ? "" : "m.firstChild.focus()"}};
-${how === "stay" ? "o" : "m"}.onkeydown=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}${how === "trap" ? "if(e.key==='Tab')e.preventDefault()" : ""}}</script></html>`;
-};
-
-async function known() {
-  const server = serve(path => {
+const knownServer = () =>
+  serve(path => {
     const [, how, ms] = path.split("/");
     if (how === "wait") return Bun.sleep(Number(ms)).then(() => new Response("ok"));
     return how && ms ? page(knownPage(how, ms)) : undefined;
   });
-  const all: { trace: PanelTrace; how: string; ms: number; want: string }[] = [];
-  for (const name of engines) {
-    const browser = await launch(name);
-    const got = await pool(KNOWN, 2, async k => ({
-      ...k,
-      trace: await tracePanel(browser, `${server.url}${k.how}/${k.ms}`, `${name} ${k.how} ${k.ms}`, [800, 600]),
-    }));
-    await browser.close();
-    all.push(...got);
-    const unknown = got.filter(k => answer(k.trace) === "unknown" && k.want !== "unknown").length;
-    const wrong = got.filter(k => ![k.want, "unknown"].includes(answer(k.trace)));
-    console.log(name, { pages: got.length, right: got.length - unknown - wrong.length, wrong: wrong.length, unknown });
-    for (const k of wrong) console.log(" ", k.how, k.ms, `expected [${k.want}] got [${answer(k.trace)}]`);
-  }
-  server.stop(true);
 
-  const fades = all.filter(k => k.how in FADES);
-  let right = 0,
-    wrong = 0,
-    undecided = 0;
-  const start = performance.now();
-  for (let cap = 251; cap <= 449; cap += 2)
-    for (const k of fades) {
-      const v = judge(k.trace, cap).find(x => x.code === LATE)!;
-      if (v.state === "unknown") undecided++;
-      else if ((v.state === "violated") === k.ms > cap) right++;
-      else wrong++;
+async function known() {
+  const server = knownServer();
+  const cases = (
+    await Promise.all(
+      engines.map(async name => {
+        const browser = await launch(name),
+          seconds: Record<string, number> = {};
+        const timed = async <R>(what: string, workers: number, run: (k: Known, url: string) => Promise<R>) => {
+          const start = performance.now();
+          const got = await pool(KNOWN, workers, k => run(k, `${server.url}${k.how}/${k.ms}`));
+          seconds[what] = Math.round((performance.now() - start) / 1000);
+          return got;
+        };
+        const id = (k: Known) => `${name} ${k.how} ${k.ms}`;
+        // Four busy pages were too many for Firefox.
+        const workers = name === "firefox" ? 3 : 5;
+        const real = await timed("real", workers, (k, url) => tracePanel(browser, url, id(k), [800, 600], "real"));
+        const owned = await timed("owned", workers, (k, url) => tracePanel(browser, url, id(k), [800, 600], "owned"));
+        const clips = await pool(CLIPS, 2, async c => {
+          const p = await browser.newPage();
+          await p.setContent(c.html);
+          const got = await measureClipping(p, "#m");
+          await p.close();
+          return got;
+        });
+        await browser.close();
+        const spare = Array.from({ length: 3 }, () => new KikuOracleEngine({ browser: name }));
+        const current = await timed("current", spare.length, async (_, url) => {
+          const engine = spare.pop()!;
+          try {
+            return await currentAnswer(engine, url);
+          } finally {
+            spare.push(engine);
+          }
+        });
+        await Promise.all(spare.map(e => e.close()));
+
+        const rows = KNOWN.map((k, i) => ({ ...k, name, real: real[i]!, owned: owned[i]! }));
+        const table: Record<string, object> = {};
+        const add = (what: string, answers: string[], strict: boolean) => {
+          const bad: string[] = [];
+          let right = 0,
+            unknown = 0;
+          answers.forEach((a, i) => {
+            const k = KNOWN[i]!;
+            if (a === k.want) right++;
+            else if (a.startsWith("unknown")) unknown++;
+            else bad.push(`${k.how} ${k.ms}: expected [${k.want}] got [${a}]`);
+          });
+          table[what] = { right, wrong: bad.length, unknown, seconds: seconds[what] ?? "" };
+          for (const b of bad) strict ? fail(name, what, b) : console.log("  wrong", name, what, b);
+        };
+        for (const m of Object.keys(METHODS))
+          add(
+            m,
+            rows.map(r => answer(METHODS[m]!(r))),
+            true,
+          );
+        add("current", current, false);
+        // An "unknown" for the wrong reason is luck, so the owned clock must name the right one.
+        for (const r of rows) {
+          const got = answer(judge(r.owned));
+          if (r.owned.unknown === null && r.want !== got && got !== `unknown ${r.reason}`)
+            fail(name, "owned", r.how, r.ms, `expected unknown ${r.reason} got ${got}`);
+          if (r.owned.unknown) fail(name, "owned", r.how, r.ms, r.owned.unknown);
+        }
+        CLIPS.forEach((c, i) => {
+          const got = clips[i]!.status === "unknown" ? null : clips[i]!.lostPx;
+          if (got !== c.lost) fail(name, "clipping", c.name, `expected ${c.lost} got ${got}`);
+        });
+        console.log(name, `${KNOWN.length} pages and ${CLIPS.length} clips`);
+        console.table(table);
+        return rows as Case[];
+      }),
+    )
+  ).flat();
+  server.stop(true);
+  if (process.env.TRACES) writeFileSync(process.env.TRACES, JSON.stringify(cases));
+  deadlines(cases);
+  laws(cases);
+  await mutants(cases);
+}
+
+// The owned clock imitates the browser, so it can be wrong. Break it on purpose and count the wrong answers that get through.
+async function faults() {
+  const broken: [string, string, string][] = [
+    ["cancelled frames still run", "    running.delete(id);\n  };", "  };"],
+    ["blocked time not noticed", "return ms >= 50 ? ms : 0;", "return 0;"],
+    ["timers 20% late", "Math.max(0, Number(ms) || 0), fn", "Math.max(0, Number(ms) || 0) * 1.2, fn"],
+    ["animations 20% fast", "+ dt * (a.playbackRate || 0)", "+ dt * 1.2 * (a.playbackRate || 0)"],
+    ["CSS animations left to real time", "for (const a of document.getAnimations()) {", "for (const a of []) {"],
+  ];
+  const server = knownServer(),
+    name = engines[0]!,
+    browser = await launch(name);
+  const record = (clock: Clock, source?: string) =>
+    pool(KNOWN, 5, k => tracePanel(browser, `${server.url}${k.how}/${k.ms}`, k.how, [800, 600], clock, { source }));
+  const real = await record("real");
+  const table: Record<string, object> = {};
+  for (const [what, from, to] of broken) {
+    if (!CLOCK.includes(from)) throw new Error(`Fault no longer applies: ${what}`);
+    const owned = await record("owned", CLOCK.replace(from, to));
+    const wrong = (method: string) =>
+      KNOWN.filter((k, i) => {
+        const got = answer(METHODS[method]!({ real: real[i]!, owned: owned[i]! }));
+        if (got === k.want || got.startsWith("unknown")) return false;
+        if (method === "both") fail(what, k.how, k.ms, `expected [${k.want}] got [${got}]`);
+        return true;
+      }).length;
+    table[what] = { "wrong with the owned clock alone": wrong("owned"), "wrong with both": wrong("both") };
+  }
+  await browser.close();
+  server.stop(true);
+  console.log(name, `${KNOWN.length} pages per broken clock`);
+  console.table(table);
+}
+
+async function currentAnswer(engine: KikuOracleEngine, url: string) {
+  const report = await engine.verify({ url, targetSelector: "#o", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+  const codes = CODES.filter(c => report.violations.some(v => v.code === c)).join();
+  return report.partial ? `unknown ${report.partialReasons?.join()}` : codes;
+}
+
+// One recording answers any deadline, so ask it 100 of them.
+function deadlines(cases: Case[]) {
+  const table: Record<string, object> = {};
+  for (const [method, ask] of Object.entries(METHODS)) {
+    let right = 0,
+      wrong = 0,
+      undecided = 0;
+    const start = performance.now();
+    for (let cap = 251; cap <= 449; cap += 2)
+      for (const k of cases.filter(k => k.how in FADES)) {
+        const v = ask(k, rules, cap).find(x => x.code === LATE)!;
+        if (v.state === "unknown") undecided++;
+        else if ((v.state === "violated") === k.ms > cap) right++;
+        else wrong++;
+      }
+    table[method] = { right, wrong, undecided, ms: +(performance.now() - start).toFixed(1) };
+  }
+  console.log("100 deadlines replayed");
+  console.table(table);
+}
+
+function laws(cases: Case[]) {
+  const frozen = (x: any): any => (x && typeof x === "object" && Object.values(x).forEach(frozen), Object.freeze(x));
+  for (const k of cases)
+    for (const [method, ask] of Object.entries(METHODS)) {
+      const t = frozen(structuredClone({ real: k.real, owned: k.owned }));
+      if (JSON.stringify(ask(t)) !== JSON.stringify(ask(t))) fail("law 1", method, k.how);
     }
-  const ms = +(performance.now() - start).toFixed(1);
-  console.log("replayed 100 deadlines", { verdicts: right + wrong + undecided, right, wrong, undecided, ms });
-  await mutants(all);
+  // Law 2: a deadline beyond what the recorder watched has no answer.
+  for (const k of cases.filter(k => k.how === "never"))
+    for (const t of [k.real, k.owned]) {
+      const v = judge(t, 1000).find(x => x.code === LATE)!;
+      if (v.reason !== "stopped-watching") fail("law 2", k.name, t.clock, v);
+    }
+  // Law 3: taking evidence away may lose an answer. It must never change one.
+  const less: Record<string, (t: PanelTrace) => PanelTrace> = {
+    "no keys": t => ({ ...t, backward: [], forward: [] }),
+    "no pictures": t => ({ ...t, paint: { status: "none", samples: [] } }),
+    "stopped early": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
+    failed: t => ({ ...t, unknown: "test" }),
+  };
+  let compared = 0;
+  for (const k of cases)
+    for (const t of [k.real, k.owned])
+      for (const [what, take] of Object.entries(less)) {
+        const before = judge(t);
+        for (const v of judge(take(t))) {
+          const was = before.find(x => x.code === v.code);
+          compared++;
+          if (v.state !== "unknown" && was && was.state !== "unknown" && was.state !== v.state)
+            fail("law 3", what, k.name, k.how, k.ms, t.clock, `${v.code} ${was.state} -> ${v.state}`);
+        }
+      }
+  console.log("laws 1 to 3 checked", { traces: cases.length * 2, weakened: compared });
 }
 
 // A replay that cannot fail proves nothing, so replay broken judges too.
-async function mutants(cases: { trace: PanelTrace; want: string }[]) {
+async function mutants(cases: Case[]) {
   const source = readFileSync(join(import.meta.dir, "judge.ts"), "utf8");
   const edits: [string, string, string][] = [
-    ["deadline 200", "CAP = 350", "CAP = 200"],
-    ["deadline 1000", "CAP = 350", "CAP = 1000"],
-    ["feedback not required", "closed.t > GRACE && !visible", "false"],
-    ["network ignored", "tr.requests && closed?.t !== 0", "false"],
-    ["blocked time ignored", "closed.t + tr.blockedMs > CAP", "false"],
+    ["deadline 200", "CAP = 350): Verdict[] {\n  const codes", "CAP = 200): Verdict[] {\n  const codes"],
+    ["deadline 1000", "CAP = 350): Verdict[] {\n  const codes", "CAP = 1000): Verdict[] {\n  const codes"],
+    ["feedback not required", "if (to <= GRACE) return true;", "return true;"],
+    ["network ignored", 'tr.clock === "owned" && tr.requests', "false"],
+    ["blocked time ignored", "f.t + f.later", "f.t"],
+    ["replaced panel ignored", "f.open === null)", "false)"],
+    ["pictures assumed complete", 'status !== "all"', "false"],
     ["initial focus never checked", 'tr.entry !== "inside")', "false)"],
     ["focus trap never checked", 'steps.some(f => f !== "inside")', "false"],
-    ["focus return never checked", '!tr.escape.some(f => f.focus === "trigger")', "false"],
+    ["focus return never checked", 'say("FOCUS_NOT_RESTORED", true)', 'say("FOCUS_NOT_RESTORED", false)'],
+    [
+      "return of the panel ignored",
+      "f.open === false ? (closed ?? f) : null",
+      "closed ?? (f.open === false ? f : null)",
+    ],
+    ["focus deadline 1000", "FOCUS_CAP = 500", "FOCUS_CAP = 1000"],
   ];
-  const agree = (check: typeof judge) => cases.filter(c => answer(c.trace, check) === c.want).length;
-  const base = agree(judge),
-    dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
+  // Compare the reasons as well: a verdict that is unknown for another reason is another verdict.
+  const same = (j: Judge) => cases.filter(k => answer(j.judge(k.owned)) === answer(judge(k.owned))).length;
+  const dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
   try {
     for (const [name, from, to] of edits) {
       if (!source.includes(from)) throw new Error(`Mutant no longer applies: ${name}`);
       const file = join(dir, `${name.replaceAll(" ", "-")}.ts`);
       writeFileSync(file, source.replace(from, to));
-      const n = agree((await import(file)).judge);
-      console.log(n < base ? "caught" : "MISSED", name, `${n}/${cases.length} (unbroken ${base})`);
+      const n = same(await import(file));
+      if (n === cases.length) fail("broken judge not caught:", name);
+      else console.log("caught", name, `on ${cases.length - n} of ${cases.length} pages`);
     }
   } finally {
     rmSync(dir, { recursive: true });
@@ -170,13 +305,14 @@ async function published() {
     [2172, "ui177", "ui178", "FOCUS_TRAP_ESCAPE"],
     [3704, "ui222", "ui223", "FOCUS_NOT_RESTORED"],
     [3389, "ui227", "ui228", "FOCUS_TRAP_ESCAPE"],
+    // These fixes need an action this prototype does not perform, so they only show that it stays silent.
     [1424, "ui161", "ui162", ""],
     [3766, "ui226", "ui227", ""],
     [3768, "ui226", "ui227", ""],
   ] as const;
   const jobs = pairs.flatMap(([id, before, after, code]) => [
-    { id, pkg: before as string, want: code as string },
-    { id, pkg: after as string, want: "" },
+    { id, pkg: before as string, want: code as string, changes: !!code },
+    { id, pkg: after as string, want: "", changes: !!code },
   ]);
   const js = new Map<string, string>();
   for (const pkg of new Set(jobs.map(j => j.pkg))) {
@@ -200,15 +336,30 @@ async function published() {
       ),
     ]),
   );
-  for (const name of engines) {
-    const browser = await launch(name);
-    const got = await pool(jobs, 3, j =>
-      tracePanel(browser, `${servers.get(j.pkg)!.url}${j.id}`, `${j.id} ${j.pkg}`, [800, 600]),
-    );
-    await browser.close();
-    const bad = jobs.flatMap((j, i) => (answer(got[i]!) === j.want ? [] : [`${j.id} ${j.pkg}: ${answer(got[i]!)}`]));
-    console.log(name, `${jobs.length - bad.length}/${jobs.length}`, bad.join("; "));
-  }
+  await Promise.all(
+    engines.map(async name => {
+      const browser = await launch(name);
+      const got = await pool(jobs, 2, async j => {
+        const url = `${servers.get(j.pkg)!.url}${j.id}`,
+          record = (clock: Clock) => tracePanel(browser, url, `${j.id} ${j.pkg}`, [800, 600], clock);
+        return { real: await record("real"), owned: await record("owned") };
+      });
+      await browser.close();
+      for (const [method, ask] of Object.entries(METHODS)) {
+        const bad = jobs.filter((j, i) => answer(ask(got[i]!)) !== j.want);
+        const score = (some: typeof jobs) => `${some.filter(j => !bad.includes(j)).length}/${some.length}`;
+        console.log(name, method, {
+          "releases that differ": score(jobs.filter(j => j.changes)),
+          "releases that must stay silent": score(jobs.filter(j => !j.changes)),
+        });
+        for (const j of bad) {
+          const got_ = answer(ask(got[jobs.indexOf(j)]!)),
+            line = `${j.id} ${j.pkg}: expected [${j.want}] got [${got_}]`;
+          got_.startsWith("unknown") ? console.log("  undecided", line) : fail(name, method, line);
+        }
+      }
+    }),
+  );
   for (const s of servers.values()) s.stop(true);
 }
 
@@ -216,8 +367,7 @@ async function published() {
 async function labelled() {
   const dir = mkdtempSync(join(tmpdir(), "kiku-labels-"));
   const read = async (test: string) => {
-    const out = join(dir, "pages.jsonl");
-    rmSync(out, { force: true });
+    const out = join(dir, test.replaceAll("/", "-") + ".jsonl");
     const run = Bun.spawn(
       ["bun", "--no-env-file", "test", "--preload", join(import.meta.dir, "harvest.ts"), "-t", "chromium", test],
       { cwd: ROOT, env: { ...process.env, HARVEST_OUT: out }, stdout: "ignore", stderr: "ignore" },
@@ -233,51 +383,92 @@ async function labelled() {
   const size = (r: any) => (r.options.viewports?.[0] ?? "1280x800").split("x").map(Number) as [number, number];
   const browser = await launch("chromium");
   try {
-    const motion = (await read("tests/motion-exit-oracle.test.ts")).filter(r => r.widgets > 0);
-    const clipping = (await read("tests/ancestor-clipping.test.ts")).filter(r => r.options.targetSelector);
+    const [exits, clips] = await Promise.all(
+      ["tests/motion-exit-oracle.test.ts", "tests/ancestor-clipping.test.ts"].map(read),
+    );
+    const motion = exits!.filter(r => r.widgets > 0),
+      clipping = clips!.filter(r => r.options.targetSelector);
+    console.log("pages collected from the tests", { exits: motion.length, clipping: clipping.length });
     const rows = [...motion, ...clipping];
     const server = serve(path => {
       const r = rows[Number(path.slice(1))];
       return r && path !== "/" ? page(r.html) : undefined;
     });
-    const codes = ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE", "ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"];
-    const start = performance.now();
-    const traces = await pool(motion, 6, (r, i) => tracePanel(browser, `${server.url}${i}`, r.id, size(r)));
-    const seconds = Math.round((performance.now() - start) / 1000);
-    const again = await pool(motion, 6, (r, i) => tracePanel(browser, `${server.url}${i}`, r.id, size(r)));
-    const changed = traces.flatMap((t, i) =>
-      JSON.stringify(t) === JSON.stringify(again[i])
-        ? []
-        : [`${t.page} ${JSON.stringify(t)} -> ${JSON.stringify(again[i])}`],
+    const url = (i: number) => `${server.url}${i}`;
+    const timed = async <T>(run: () => Promise<T>) => {
+      const start = performance.now();
+      return [await run(), +((performance.now() - start) / 1000).toFixed(1)] as const;
+    };
+    const record = (clock: Clock) => () => pool(motion, 6, (r, i) => tracePanel(browser, url(i), r.id, size(r), clock));
+    const [real, realSeconds] = await timed(record("real"));
+    const open = motion.flatMap((_, i) => (judge(real[i]!).some(v => v.state === "unknown") ? [i] : []));
+    // What the owned clock adds in practice: only the pages that real time left open.
+    const [, backupSeconds] = await timed(() =>
+      pool(open, 6, i => tracePanel(browser, url(i), motion[i]!.id, size(motion[i]), "owned")),
     );
-    console.log("recorded twice", { pages: traces.length, identical: traces.length - changed.length }, changed);
-    const differ: string[] = [],
-      undecided: string[] = [];
-    motion.forEach((r, i) => {
-      const want = codes.filter(c => r.violations.some((v: any) => v.code === c)).join(),
-        verdicts = judge(traces[i]!),
-        got = answer(traces[i]!);
-      if (got === "unknown")
-        undecided.push(`${r.id} current=[${want}] ${verdicts.find(v => v.state === "unknown")!.reason}`);
-      else if (got !== want) differ.push(`${r.id} current=[${want}] trace=[${got}]`);
+    const [owned, ownedSeconds] = await timed(record("owned"));
+    const again = await record("owned")();
+    const spare = Array.from({ length: 6 }, () => new KikuOracleEngine({ browser: "chromium" }));
+    await Promise.all(spare.map(e => e.ensureBrowser()));
+    const [, currentSeconds] = await timed(async () => {
+      let next = 0;
+      await Promise.all(
+        spare.map(async e => {
+          for (let i; (i = next++) < motion.length; ) {
+            const { targetSelector, viewports } = motion[i]!.options;
+            await e.verify({ url: url(i), targetSelector, viewports, timeoutBudgetMs: 8000 });
+          }
+        }),
+      );
     });
-    const unknown = undecided.length;
+    await Promise.all(spare.map(e => e.close()));
+
+    const traces = motion.map((_, i) => ({ real: real[i]!, owned: owned[i]! }));
+    const seconds = {
+      real: realSeconds,
+      owned: ownedSeconds,
+      both: +(realSeconds + backupSeconds).toFixed(1),
+    };
+    for (const [method, ask] of Object.entries(METHODS)) {
+      const differ: string[] = [],
+        undecided: string[] = [];
+      motion.forEach((r, i) => {
+        const want = CODES.filter(c => r.violations.some((v: any) => v.code === c)).join(),
+          got = answer(ask(traces[i]!));
+        if (got.startsWith("unknown")) undecided.push(`${r.id} current=[${want}] ${got}`);
+        else if (got !== want) differ.push(`${r.id} current=[${want}] trace=[${got}]`);
+      });
+      console.log(
+        "exit motion",
+        method,
+        {
+          pages: motion.length,
+          agree: motion.length - differ.length - undecided.length,
+          differ: differ.length,
+          undecided: undecided.length,
+          seconds: seconds[method as Clock],
+        },
+        differ,
+        undecided,
+      );
+    }
+    console.log("the current engine on the same pages", { seconds: currentSeconds, checks: "all of its checks" });
+    const changed = owned.flatMap((t, i) => (JSON.stringify(t) === JSON.stringify(again[i]) ? [] : [t.page]));
     console.log(
-      "exit motion",
-      {
-        pages: motion.length,
-        agree: motion.length - differ.length - unknown,
-        differ: differ.length,
-        unknown,
-        seconds,
-      },
-      differ,
-      "undecided",
-      undecided,
+      "owned clock recorded twice",
+      { pages: owned.length, identical: owned.length - changed.length },
+      changed,
     );
-    const t = performance.now();
-    for (const tr of traces) judge(tr);
-    console.log("one replay of those traces", +(performance.now() - t).toFixed(3), "ms");
+    // A rule change reads the saved traces from disk and judges them again.
+    const saved = join(dir, "traces.json");
+    writeFileSync(saved, JSON.stringify(traces));
+    const start = performance.now();
+    const loaded = JSON.parse(readFileSync(saved, "utf8")) as Traces[];
+    for (const t of loaded) rules.combine(t.real, t.owned);
+    console.log("saved traces read and judged again", {
+      ms: +(performance.now() - start).toFixed(2),
+      bytes: readFileSync(saved).length,
+    });
 
     const pixels = await pool(clipping, 5, async (r, i) => {
       const [width, height] = size(r),
@@ -396,8 +587,9 @@ function baseline() {
   }
 }
 
-const modes: Record<string, () => unknown> = { baseline, known, published, labelled };
+const modes: Record<string, () => unknown> = { baseline, known, faults, published, labelled };
 if (!mode || !modes[mode] || engines.some(e => !(e in ENGINES)))
   throw new Error(`Usage: run.ts ${Object.keys(modes).join(" | ")} [engine...]`);
 await modes[mode]();
-process.exit(0);
+if (failures) console.log(`${failures} failed`);
+process.exit(failures ? 1 : 0);

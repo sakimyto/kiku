@@ -16,6 +16,7 @@
     nextFrame = FRAME;
   const timers = new Map(),
     frames = new Map(),
+    running = new Map(),
     adopted = new Set();
   // Reads are free, so asking for the time never shifts an animation. After 1000 reads with no event between them it is a busy-wait, and each read costs 50 us so that it ends.
   let reads = 0;
@@ -37,6 +38,7 @@
   };
   window.cancelAnimationFrame = id => {
     frames.delete(id);
+    running.delete(id);
   };
   window.requestIdleCallback = fn => add(() => fn({ didTimeout: false, timeRemaining: () => 10 }), 1, 0, []);
   window.cancelIdleCallback = window.clearTimeout;
@@ -58,23 +60,20 @@
     }
     return x;
   };
-  // Work that never asks for the time is invisible to this clock. Report long tasks, so the judge can say it does not know.
-  let blocked = 0;
-  const spent = since => {
-    const ms = real.now() - since;
-    if (ms >= 50) blocked += ms;
+  // Work that never asks for the time is invisible to this clock. A real-time heartbeat notices it, whatever event started it.
+  let blocked = 0,
+    beat = real.now();
+  const gap = () => {
+    const ms = real.now() - beat;
+    return ms >= 50 ? ms : 0;
   };
-  for (const type of ["keydown", "transitionend", "animationend"])
-    window.addEventListener(
-      type,
-      () => {
-        const since = real.now();
-        real.setTimeout(() => spent(since), 0);
-      },
-      true,
-    );
+  const pulse = () => {
+    blocked += gap();
+    beat = real.now();
+    real.setTimeout(pulse, 4);
+  };
+  pulse();
   const call = (fn, args) => {
-    const since = real.now();
     try {
       typeof fn === "function" ? fn(...args) : (0, eval)(String(fn));
     } catch (e) {
@@ -82,13 +81,10 @@
         throw e;
       });
     }
-    spent(since);
   };
   const turn = () => new Promise(r => real.setTimeout(r, 0));
   const flush = async () => {
-    const since = real.now();
     await turn();
-    spent(since);
     if (ended) {
       ended = false;
       await new Promise(r => real.raf(() => real.raf(r)));
@@ -133,7 +129,7 @@
       return now;
     },
     get blocked() {
-      return blocked;
+      return blocked + gap();
     },
     onevent: null,
     step(ms) {
@@ -178,9 +174,13 @@
             now = nextFrame;
           }
           nextFrame += FRAME;
-          const batch = [...frames];
+          for (const [id, fn] of frames) running.set(id, fn);
           frames.clear();
-          for (const [, fn] of batch) call(fn, [now]);
+          // A callback can cancel a later one of the same frame.
+          for (const [id, fn] of running) {
+            running.delete(id);
+            call(fn, [now]);
+          }
         }
         await flush();
         adopt();
