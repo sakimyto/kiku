@@ -1,6 +1,6 @@
 # Target architecture: record evidence first, judge it later
 
-Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193` (v0.1.16). The last independent review ended with "needs fixes", and no review has covered the corrections made after it. It changes nothing in `src/`. On 2026-12-22 the owner approved stage 1 alone (KIKU-U-20, tracked as KIKU-R-80). Every other stage is on hold.
+Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193`, six commits after the v0.1.16 release. Below, "v0.1.16" means that commit. The last independent review ended with "needs fixes", and no review has covered the corrections made after it. It changes nothing in `src/`. On 2026-12-22 the owner approved stage 1 alone (KIKU-U-20, tracked as KIKU-R-80), and [it did not pass](#stage-1-did-not-pass). Every other stage is on hold.
 
 ## The decision
 
@@ -322,6 +322,16 @@ Four more things are fixed before stage 2 starts, and CI reads all of them from 
 - **It is slow.** Nothing measured here shows that 1.5x is reachable. Stage 2 adds recording time to CI, so it needs its own parallel job.
 
 If stage 2 cannot meet its bar, stop. Stage 1 is useful without the rest.
+
+### Stage 1 did not pass
+
+Stage 1 was tried twice on 2026-12-22 and 23. None of it is on `main`. Six independent reviews each found pages on which the change drops a real finding that v0.1.16 reports.
+
+- **First attempt.** The engine looked at a doubtful dialog again in a new browser context and withdrew the finding when the dialog passed there. Five reviews broke it.
+- **Second attempt.** Every condition for a withdrawal that those reviews had named was closed. The sixth review still broke five of the six rules. [Seven tests](https://github.com/sakimyto/kiku/blob/wip/stage1-try2/tests/second-attempt-counterexamples.test.ts) keep its pages. They pass with the engine of v0.1.16 and fail with the change, in every engine they run in.
+- **The rule that passed.** Firefox gets the same three frames after Escape as WebKit. Alone, it stops the wrong `ESCAPE_NOT_CLOSED` for an overlay that closes 10 to 40 ms after the key in Firefox. It corrects none of the pages that stage 1 names. The owner decides whether it merges (KIKU-U-21).
+
+Exceptions added to the current rules did not converge under the bar that no real finding may be lost. Another attempt needs a different design, not another exception.
 
 This differs from the reverted rewrite in three ways. Success is measured in replay time and listed differences, not lines. The old engine stays the authority until each check has been compared. Old code is deleted per check, after its replacement has shipped.
 
