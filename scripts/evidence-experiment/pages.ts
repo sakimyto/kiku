@@ -83,7 +83,7 @@ const OTHERS: Record<string, string> = {
 
 // The browser's own clock cannot settle a close near 350 ms, and a slow computer may miss the pictures of a short fade.
 const NEAR = ["too-close-to-call", "paint-undersampled"];
-// It cannot photograph every frame, so it can prove feedback but never silence.
+// Firefox and WebKit stream about 25 pictures a second, so they can prove feedback but not silence.
 const PICTURES = ["paint-undersampled"];
 const REPLACED = { real: ["panel-unclear"], owned: ["panel-unclear"] };
 const BLOCKED = { real: ["too-close-to-call"], owned: ["page-blocked"] };

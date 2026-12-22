@@ -122,22 +122,20 @@ const PROBE = `window.__obs = (() => {
   return o
 })()`;
 
+const round = (n: number) => Math.round(n * 10) / 10;
 interface Shot {
   readonly png: Buffer;
   data?: Uint8Array;
 }
 const pixels = (s: Shot) => (s.data ??= decodePng(s.png).data);
-/** Pixels where `a` differs from every control. */
-function compare(t: number, a: Shot, controls: Shot[], width: number, height: number): PaintSample | null {
-  if (controls.some(c => c.png.equals(a.png))) return null;
-  const x = pixels(a),
-    others = controls.map(pixels),
-    bpp = x.length / (width * height);
-  const changed: [number, number, number, number, number] = [0, 0, 0, 0, 0],
+/** Pixels where `x` differs from every control. Runs here and inside a page, so it uses nothing from outside. */
+function diff(x: ArrayLike<number>, controls: ArrayLike<number>[], width: number, height: number) {
+  const bpp = x.length / (width * height),
+    changed: [number, number, number, number, number] = [0, 0, 0, 0, 0],
     box: [number, number, number, number] = [width, height, 0, 0];
   for (let i = 0, k = 0; k < x.length; i++, k += bpp) {
     let d = 255;
-    for (const y of others)
+    for (const y of controls)
       d = Math.min(
         d,
         Math.max(Math.abs(x[k]! - y[k]!), Math.abs(x[k + 1]! - y[k + 1]!), Math.abs(x[k + 2]! - y[k + 2]!)),
@@ -151,7 +149,12 @@ function compare(t: number, a: Shot, controls: Shot[], width: number, height: nu
     box[2] = Math.max(box[2], cx + 1);
     box[3] = Math.max(box[3], cy + 1);
   }
-  return changed.some(Boolean) ? { t: Math.round(t * 10) / 10, changed, box } : null;
+  return { changed, box };
+}
+function compare(t: number, a: Shot, controls: Shot[], width: number, height: number): PaintSample | null {
+  if (controls.some(c => c.png.equals(a.png))) return null;
+  const { changed, box } = diff(pixels(a), controls.map(pixels), width, height);
+  return changed.some(Boolean) ? { t: round(t), changed, box } : null;
 }
 /** Two pictures that should be the same page in the same state. Two levels of one channel is encoder and blending noise. */
 const same = (a: Shot, b: Shot, w: number, h: number) => !compare(0, a, [b], w, h)?.changed.slice(1).some(Boolean);
@@ -243,7 +246,39 @@ export async function tracePanel(
 }
 
 type Part = Partial<PanelTrace> & { unknown: string | null };
-const round = (n: number) => Math.round(n * 10) / 10;
+
+// Draws the page's own time into a corner on every frame, so a streamed picture says which frame it shows.
+// One white and one black cell come first, because a dialog's backdrop can darken the corner.
+const STAMP = `(() => {
+  const c = document.createElement('canvas'), g = c.getContext('2d'), ticks = [], after = new MessageChannel()
+  c.width = 144; c.height = 8
+  c.style.cssText = 'position:fixed;left:0;bottom:0;width:144px;height:8px;margin:0;z-index:2147483647;pointer-events:none'
+  document.documentElement.append(c)
+  const open = () => __obs.panel ? __obs.open() !== false : true
+  // This message runs after the frame is painted. If the panel is open here and was open before, the frame shows it open.
+  after.port1.onmessage = () => { ticks.at(-1).after = open() }
+  const frame = () => {
+    const t = Math.round(performance.now()) % 65536
+    for (let i = 0; i < 18; i++) { g.fillStyle = ((t << 2) | 1) >> i & 1 ? '#fff' : '#000'; g.fillRect(i * 8, 0, 8, 8) }
+    ticks.push({ t, open: open(), after: false })
+    after.port2.postMessage(0)
+    requestAnimationFrame(frame)
+  }
+  window.__stamp = { ticks, key: null }
+  // Safari opens the panel with a key too, so the last key counts.
+  addEventListener('keydown', () => { __stamp.key = performance.now() }, true)
+  frame()
+})()`;
+interface Tick {
+  readonly t: number;
+  readonly open: boolean;
+  readonly after: boolean;
+}
+interface Film {
+  readonly ticks: Tick[];
+  readonly key: number;
+  readonly frames: string[];
+}
 
 async function record(browser: Browser, url: string, vp: [number, number], clock: string | null): Promise<Part> {
   const look = (page: Page) => page.evaluate("__obs.look()") as Promise<Frame>;
@@ -357,47 +392,97 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     }
   };
 
-  // Three equal pictures, or nothing when the page moves by itself.
-  const still = async (page: Page): Promise<Shot | null> => {
-    const shots: Shot[] = [];
-    for (let i = 0; i < 3; i++) {
-      await page.waitForTimeout(40);
-      shots.push(await shoot(page));
-    }
-    return shots.every(s => same(s, shots[0]!, ...vp)) ? shots[0]! : null;
-  };
   const unusable = (why: string): Paint => ({ status: "unusable", why, samples: [] });
-  // Real time cannot be stopped for a picture, so keep the pictures that both started and ended while the panel was open.
+  // Real time cannot be stopped for a picture, so take the frames that the browser itself streams.
+  const film = async (key: string): Promise<Film | null> => {
+    const frames: string[] = [];
+    // A busy computer streams few pictures, so wait for pictures and not for a time.
+    const more = async (page: Page) => {
+      const from = frames.length;
+      for (let i = 0; i < 60 && frames.length < from + 5; i++) await page.waitForTimeout(25);
+    };
+    return opened(
+      async page => {
+        await more(page);
+        await page.keyboard.press(key);
+        if (key === "Escape")
+          await page.waitForFunction("__obs.open() === false", undefined, { timeout: WATCH_MS }).catch(() => {});
+        await more(page);
+        const { ticks, key: at } = (await page.evaluate("__stamp")) as any;
+        await page.screencast.stop();
+        return { ticks, key: at, frames };
+      },
+      async page => {
+        await page.evaluate(STAMP);
+        await page.screencast.start({
+          onFrame: f => void frames.push(f.data.toString("base64")),
+          size: { width: vp[0], height: vp[1] },
+          quality: 100,
+        });
+      },
+    );
+  };
   const realPaint = async (): Promise<Paint> => {
-    const seen = await opened(async page => {
-      const before = await still(page);
-      if (!before) return null;
-      const { t: t0 } = await look(page);
-      await page.keyboard.press("Escape");
-      const shots: { t: number; shot: Shot }[] = [];
-      for (let f = await look(page); f.open && f.t - t0 < WATCH_MS; ) {
-        const shot = await shoot(page),
-          after = await look(page);
-        if (after.open) shots.push({ t: f.t - t0, shot });
-        f = after;
+    const [pressed, idle] = await Promise.all([film("Escape"), film("F9")]);
+    if (!pressed || !idle) return unusable("panel-not-opened");
+    const page = await browser.newPage();
+    try {
+      await page.evaluate(`window.__film = { diff: ${diff}, shots: {}, async add(name, data) {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), image = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
+        const c = document.createElement('canvas'), { width: w, height: h } = image
+        c.width = w; c.height = h
+        const g = c.getContext('2d', { willReadFrequently: true })
+        g.drawImage(image, 0, 0)
+        const x = g.getImageData(0, 0, w, h).data
+        const cell = (i) => x[((h - 4) * w + i * 8 + 4) * 4], middle = (cell(0) + cell(1)) / 2
+        let t = 0
+        for (let i = 0; i < 16; i++) if (cell(i + 2) > middle) t |= 1 << i
+        // The stamp itself, with the blocks that JPEG blends it into.
+        for (let y = h - 16; y < h; y++) x.fill(0, y * w * 4, (y * w + 160) * 4)
+        __film.shots[name] = { x, w, h }
+        return t
+      }, compare(name, controls) { const s = __film.shots, a = s[name]; return __film.diff(a.x, controls.map((c) => s[c].x), a.w, a.h) } }`);
+      // The last frames before the key and, for the idle key, the last frames of all.
+      const load = async (name: string, f: Film) => {
+        const times: number[] = [];
+        for (const [i, data] of f.frames.entries())
+          times.push(await page.evaluate(([n, d]) => (window as any).__film.add(n, d), [`${name}${i}`, data] as const));
+        return times;
+      };
+      const [times, idleTimes] = [await load("p", pressed), await load("i", idle)];
+      const same = async (a: string, b: string) => !(await differs(a, [b])).changed.slice(1).some(Boolean);
+      const differs = (name: string, controls: string[]) =>
+        page.evaluate(([n, c]) => (window as any).__film.compare(n, c), [name, controls] as const) as Promise<
+          ReturnType<typeof diff>
+        >;
+      const last = (name: string, all: number[], until: number) => {
+        return all.flatMap((t, i) => (t <= until ? [`${name}${i}`] : [])).slice(-3);
+      };
+      const before = last("p", times, pressed.key),
+        was = last("i", idleTimes, idle.key),
+        settled = last("i", idleTimes, Infinity);
+      if (before.length < 3 || was.length < 3 || settled.length < 3) return unusable("no-frames");
+      for (const three of [before, settled])
+        if (!(await same(three[0]!, three[2]!)) || !(await same(three[1]!, three[2]!)))
+          return unusable("background-moves");
+      if (!(await same(before[2]!, was[2]!))) return unusable("copies-differ");
+      const samples: PaintSample[] = [];
+      let missed = false;
+      for (const tick of pressed.ticks.filter(k => k.t > pressed.key)) {
+        if (!tick.open) break;
+        // The browser can move an animation on while the page is busy, so one stamp may be on several pictures.
+        const shown = times.flatMap((t, i) => (t === tick.t ? [`p${i}`] : []));
+        if (!tick.after || !shown.length) missed = true;
+        else
+          for (const name of shown) {
+            const { changed, box } = await differs(name, [before[2]!, settled[2]!]);
+            if (changed.some(Boolean)) samples.push({ t: round(tick.t - pressed.key), changed, box });
+          }
       }
-      return { before, shots };
-    });
-    if (!seen) return unusable("background-moves");
-    const { before, shots } = seen;
-    const changed = shots.filter(s => !same(s.shot, before, ...vp));
-    if (!changed.length) return { status: "some", samples: [] };
-    // Something changed. Another copy shows what any key would have changed.
-    const idle = await opened(async page => {
-      const was = await still(page);
-      await page.keyboard.press("F9");
-      const after = await still(page);
-      return was && after && { was, after };
-    });
-    if (!idle) return unusable("background-moves");
-    if (!same(idle.was, before, ...vp)) return unusable("copies-differ");
-    const samples = changed.flatMap(s => compare(s.t, s.shot, [before, idle.after], ...vp) ?? []);
-    return { status: "some", samples };
+      return { status: missed ? "some" : "all", samples };
+    } finally {
+      await page.close();
+    }
   };
 
   const doubt = (r: { frames: Frame[] }) => Math.max(0, ...r.frames.map(f => f.early + f.later));

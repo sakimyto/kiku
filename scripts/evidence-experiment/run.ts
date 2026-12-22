@@ -95,13 +95,16 @@ async function known() {
         // Four busy pages were too many for Firefox.
         const workers = name === "firefox" ? 3 : 5;
         const real = await timed("real", workers, one("real"));
-        // A crowded computer can leave a rule open. Look once more with nothing else running. A wrong answer gets no second look.
-        for (const [i, k] of KNOWN.entries()) {
-          const { wrong } = grade(judge(real[i]!), k.want, k.real);
-          if (!wrong.length || !wrong.every(w => w.includes(" unknown "))) continue;
-          console.log("  recorded again", name, k.how, k.ms, wrong.join(", "));
-          real[i] = await one("real")(k, `${server.url}${k.how}/${k.ms}`);
-        }
+        // Chromium streams every frame, so there a missed picture is not a reason to leave a rule open.
+        const allowed = (k: Known) => k.real?.filter(r => name !== "chromium" || r !== "paint-undersampled");
+        // A crowded computer can leave a rule open. Look again with nothing else running. A wrong answer gets no second look.
+        for (const [i, k] of KNOWN.entries())
+          for (let look = 0; look < 2; look++) {
+            const { wrong } = grade(judge(real[i]!), k.want, allowed(k));
+            if (!wrong.length || !wrong.every(w => w.includes(" unknown "))) break;
+            console.log("  recorded again", name, k.how, k.ms, wrong.join(", "));
+            real[i] = await one("real")(k, `${server.url}${k.how}/${k.ms}`);
+          }
         const owned = await timed("owned", workers, one("owned"));
         const clips = await pool(CLIPS, 2, async c => {
           const p = await browser.newPage();
@@ -133,7 +136,7 @@ async function known() {
           table[what] = { ...count, seconds: seconds[what] };
         };
         // Only the browser's own clock gives verdicts in this design, so only its errors fail the run.
-        add("real", true, (k, i) => grade(judge(real[i]!), k.want, k.real));
+        add("real", true, (k, i) => grade(judge(real[i]!), k.want, allowed(k)));
         add("owned", false, (k, i) => grade(judge(owned[i]!), k.want, k.owned));
         add("current", false, (k, i) => {
           const { codes, partial } = current[i]!;
