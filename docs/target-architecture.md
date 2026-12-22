@@ -1,6 +1,6 @@
 # Target architecture: record evidence first, judge it later
 
-Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193` (v0.1.16). The last independent review ended with "needs fixes", and no review has covered the corrections made after it. It changes nothing in `src/`. Implementation starts only after the owner decides KIKU-U-20.
+Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193` (v0.1.16). The last independent review ended with "needs fixes", and no review has covered the corrections made after it. It changes nothing in `src/`. On 2026-12-22 the owner approved stage 1 alone (KIKU-U-20, tracked as KIKU-R-80). Every other stage is on hold.
 
 ## The decision
 
