@@ -301,7 +301,7 @@ for (const browser of browsers) {
   checkPanel("transformed overflow:clip ancestor follows live browser clip-margin painting", menuPage({
     headerStyle: "position: relative; height: 204px; transform: translate(0, 0); overflow: clip; overflow-clip-margin: 30px;",
     panelStyle: absoluteMenu,
-  }), browser === "firefox" ? [] : ["ANCESTOR_CLIPPING"], "#hdr");
+  }), browser === "webkit" ? ["ANCESTOR_CLIPPING"] : [], "#hdr");
   test(`${browser}: transformed overflow:clip with panel clip-path reports true painted loss only`, async () => {
     const html = menuPage({
       headerStyle: "position: relative; height: 204px; transform: translate(0, 0); overflow: clip; overflow-clip-margin: 30px;",
@@ -312,7 +312,7 @@ for (const browser of browsers) {
       async (url) => {
         const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
-        if (browser === "firefox") {
+        if (browser !== "webkit") {
           expect(report.violations.map((v) => v.code)).toEqual([]);
         } else {
           expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
@@ -523,7 +523,7 @@ for (const browser of browsers) {
         const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
         expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
-        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "firefox" ? "#outer" : "#hdr");
+        expect(report.violations[0]?.measured.ancestorSelector).toBe(browser === "webkit" ? "#hdr" : "#outer");
       },
     );
   }, 30_000);
@@ -1881,8 +1881,8 @@ for (const browser of browsers) {
           "position: relative; width: 500px; height: 120px;",
           ' style="overflow:hidden !important"',
           "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
-          browser === "firefox" ? "#hdr" : "#outer",
-          browser === "firefox" ? 108 : 20,
+          browser === "webkit" ? "#outer" : "#hdr",
+          browser === "webkit" ? 20 : 108,
         ],
         [
           "outer-contain-paint-140px-will-change-transform",
@@ -1891,7 +1891,7 @@ for (const browser of browsers) {
           ' style="overflow:hidden !important"',
           "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
           "#hdr",
-          browser === "firefox" ? 108 : 20,
+          browser === "webkit" ? 20 : 108,
         ],
         [
           "outer-contain-paint-140px-translateZ0",
@@ -1900,7 +1900,7 @@ for (const browser of browsers) {
           ' style="overflow:hidden !important"',
           "position: absolute; left: 8px; top: 48px; width: 200px; height: 180px; clip-path: inset(0);",
           "#hdr",
-          browser === "firefox" ? 108 : 20,
+          browser === "webkit" ? 20 : 108,
         ],
         // v35 HIGH 1: outer clip-path reference boxes (content-box on all 4 sides, padding-box + border)
         [
@@ -2485,8 +2485,8 @@ for (const browser of browsers) {
         const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
         expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
-        const expectedAncestor = browser === "firefox" ? "#outer" : "#hdr";
-        const expectedPx = browser === "firefox" ? 58 : 68;
+        const expectedAncestor = browser === "webkit" ? "#hdr" : "#outer";
+        const expectedPx = browser === "webkit" ? 68 : 58;
         expect(report.violations[0]?.measured.ancestorSelector).toBe(expectedAncestor);
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
@@ -2503,8 +2503,8 @@ for (const browser of browsers) {
         const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
         expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
         expect(report.violations.map((v) => v.code)).toEqual(["ANCESTOR_CLIPPING"]);
-        const expectedAncestor = browser === "firefox" ? "#outer" : "#hdr";
-        const expectedPx = browser === "firefox" ? 89 : 108;
+        const expectedAncestor = browser === "webkit" ? "#hdr" : "#outer";
+        const expectedPx = browser === "webkit" ? 108 : 89;
         expect(report.violations[0]?.measured.ancestorSelector).toBe(expectedAncestor);
         expect(Math.abs(Number(report.violations[0]?.measured.clippedByPx) - expectedPx)).toBeLessThanOrEqual(2);
       },
@@ -3018,4 +3018,197 @@ for (const browser of browsers) {
       },
     );
   }, 45_000);
+
+  // Chromium paints the overflow-clip-margin area of a transformed clipper but ignores clicks there. WebKit clips it away.
+  for (const [transform, scale] of [
+    ["transform: translate(0, 0)", 1], ["will-change: transform", 1], ["perspective: 500px", 1],
+    ["animation: nudge 100s steps(1) infinite", 1], ["scale: 1.5; transform-origin: 0 0", 1.5], ["rotate: -4deg; transform-origin: 0 0; margin-top: 20px", 1],
+  ] as const) for (const clip of ["overflow: clip", "contain: paint"]) {
+    test(`${browser}: tells painted from clickable in the clip margin of "${clip}; ${transform}"`, async () => {
+      const verify = async (height: number, margin: number) => {
+        const html = menuPage({
+          headerStyle: `position: relative; width: 300px; height: ${height}px; ${clip}; overflow-clip-margin: ${margin}px; ${transform};`,
+          panelStyle: absoluteMenu,
+        }).replace("<style>", "<style>@keyframes nudge { to { transform: translate(0, 1px) } }");
+        let found: { selector: unknown; clippedByPx?: number; unclickableControls?: unknown; cause: string }[] = [];
+        await withServer(
+          () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+          async (url) => {
+            const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+            expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+            expect(report.violations.map((v) => v.code).filter((code) => code !== "ANCESTOR_CLIPPING")).toEqual([]);
+            found = report.violations.map((v) => ({
+              selector: v.measured.ancestorSelector, cause: v.fixHint.cause, unclickableControls: v.measured.unclickableControls,
+              ...(v.measured.clippedByPx === undefined ? {} : { clippedByPx: Number(v.measured.clippedByPx) }),
+            }));
+          },
+        );
+        return found;
+      };
+      const expectLoss = (found: Awaited<ReturnType<typeof verify>>, px: number) => {
+        expect(found.map((v) => v.selector)).toEqual(["#hdr"]);
+        expect(Math.abs((found[0]!.clippedByPx ?? NaN) - px * scale)).toBeLessThanOrEqual(3);
+      };
+
+      const buttonInMargin = await verify(120, 110);
+      const emptyMargin = await verify(160, 70);
+      const cutBelowMargin = await verify(160, 40);
+      if (browser === "webkit") {
+        expectLoss(buttonInMargin, 108);
+        expectLoss(emptyMargin, 68);
+        expectLoss(cutBelowMargin, 68);
+        return;
+      }
+      if (browser === "chromium") {
+        expect(buttonInMargin).toEqual([{
+          selector: "#hdr", unclickableControls: 1, cause: expect.stringContaining("#i2 in the opened panel is visible but cannot be clicked"),
+        }]);
+      } else expect(buttonInMargin).toEqual([]);
+      expect(emptyMargin).toEqual([]);
+      expectLoss(cutBelowMargin, 28);
+    }, 30_000);
+  }
+  test(`${browser}: real clicks agree with the clip-margin finding, and the page's styles come back`, async () => {
+    const instance = await playwright[browser].launch();
+    try {
+      const page = await instance.newPage({ viewport: { width: 800, height: 600 } });
+      await page.setContent(menuPage({
+        headerStyle: "position: relative; height: 120px; overflow: clip; overflow-clip-margin: 110px; transform: translate(0, 0); transition: all 5s allow-discrete;",
+        panelStyle: absoluteMenu,
+      }));
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      await page.click("#open");
+      const result = await page.evaluate(() => {
+        const hdr = document.getElementById("hdr")!;
+        const state = () => {
+          const { overflow, contain, clipPath, transitionProperty } = getComputedStyle(hdr);
+          return JSON.stringify([overflow, contain, clipPath, transitionProperty, hdr.getAttribute("style"),
+            document.adoptedStyleSheets.length, hdr.getAnimations().length]);
+        };
+        const before = state();
+        const { findings } = window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false);
+        (window as unknown as { clicked: string[] }).clicked = [];
+        document.addEventListener("click", (e) => (window as unknown as { clicked: string[] }).clicked.push((e.target as Element).id));
+        return {
+          restored: state() === before,
+          unclickable: findings.filter((f: { measured: Record<string, unknown> }) => f.measured.unclickableControls === 1).length,
+          centers: ["i1", "i2"].map((id) => {
+            const r = document.getElementById(id)!.getBoundingClientRect();
+            return [r.left + r.width / 2, r.top + r.height / 2] as const;
+          }),
+        };
+      });
+      for (const [x, y] of result.centers) await page.mouse.click(x, y);
+      const clicked = await page.evaluate(() => (window as unknown as { clicked: string[] }).clicked);
+      expect(result.restored).toBe(true);
+      expect(clicked.includes("i1")).toBe(true);
+      expect(clicked.includes("i2")).toBe(browser === "firefox");
+      expect(result.unclickable).toBe(browser === "chromium" ? 1 : 0);
+    } finally {
+      await instance.close();
+    }
+  }, 30_000);
+  test(`${browser}: an ARIA item without a tab stop in the clip margin is named as unclickable`, async () => {
+    const html = menuPage({
+      headerStyle: "position: relative; height: 120px; overflow: clip; overflow-clip-margin: 110px; transform: translate(0, 0);",
+      panelStyle: absoluteMenu,
+    }).replace('<button role="menuitem" id="i2">Two</button>', '<div role="menuitem" id="i2" style="height: 44px">Two</div>');
+    await withServer(
+      () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+      async (url) => {
+        const report = await engine.verify({ url, targetSelector: "#open", viewports: ["800x600"], timeoutBudgetMs: 8000 });
+        expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
+        const clipping = report.violations.filter((v) => v.code === "ANCESTOR_CLIPPING").map((v) => v.measured.unclickableControls ?? "clipped");
+        expect(clipping).toEqual(browser === "chromium" ? [1] : browser === "webkit" ? ["clipped"] : []);
+      },
+    );
+  }, 15_000);
 }
+
+test("chromium: the clip-path that replaces a clip margin covers the pixels that Chromium paints", async () => {
+  const instance = await playwright.chromium.launch();
+  try {
+    const page = await instance.newPage({ viewport: { width: 500, height: 400 } });
+    for (const style of [
+      "border-radius: 0; overflow: clip; overflow-clip-margin: 20px; transform: translate(0, 0)",
+      "border-radius: 12px; border: 18px solid transparent; overflow: clip; overflow-clip-margin: 45px; will-change: transform",
+      "border-radius: 0 80px 20px 5px / 10px 30px 90px 0; border: 4px solid transparent; contain: paint; overflow-clip-margin: border-box 45px; rotate: 7deg",
+      "border-radius: 10% 40%; border: 4px solid transparent; padding: 30px; contain: content; overflow-clip-margin: content-box 20px; scale: 1.2",
+      "border-radius: 9999px; padding: 10px; overflow: clip; overflow-clip-margin: 5px; transform: translate(0, 0)",
+    ]) {
+      await page.setContent(`<!doctype html><style>
+        body { margin: 0; background: #fff }
+        #open { position: fixed; right: 0; bottom: 0 }
+        #clip { position: absolute; box-sizing: border-box; left: 120px; top: 100px; width: 220px; height: 150px; ${style} }
+        #menu { position: absolute; left: -100px; top: -90px; width: 420px; height: 330px; background: #000 }
+      </style><button id="open" aria-expanded="true" aria-controls="menu" aria-haspopup="menu">Menu</button><div id="clip"><div id="menu" role="menu"></div></div>`);
+      await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+      const native = (await page.screenshot()).toString("base64");
+      const declarations = await page.evaluate(() => {
+        const sheets: string[] = [];
+        const replaceSync = CSSStyleSheet.prototype.replaceSync;
+        CSSStyleSheet.prototype.replaceSync = function (text) { sheets.push(text); replaceSync.call(this, text); };
+        try { window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false); }
+        finally { CSSStyleSheet.prototype.replaceSync = replaceSync; }
+        const sheet = sheets.find((text) => text.includes("clip-path")) ?? "";
+        const block = sheet.slice(sheet.lastIndexOf("{") + 1, sheet.lastIndexOf("}"));
+        document.getElementById("clip")!.style.cssText += block;
+        return block;
+      });
+      expect(declarations, style).toContain("clip-path");
+      const replaced = (await page.screenshot()).toString("base64");
+      const { differing, black } = await page.evaluate(async (images) => {
+        const [a, b] = await Promise.all(images.map(async (data) => {
+          const image = new Image();
+          image.src = "data:image/png;base64," + data;
+          await image.decode();
+          const context = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height }).getContext("2d")!;
+          context.drawImage(image, 0, 0);
+          return context.getImageData(0, 0, image.width, image.height).data;
+        }));
+        let differing = 0, black = 0;
+        for (let i = 0; i < a!.length; i += 4) {
+          if (Math.abs(a![i]! - b![i]!) > 128) differing++;
+          if (a![i]! < 128) black++;
+        }
+        return { differing, black };
+      }, [native, replaced]);
+      expect(black, style).toBeGreaterThan(5000);
+      expect(differing, style).toBe(0);
+    }
+  } finally {
+    await instance.close();
+  }
+}, 30_000);
+
+test("chromium: an error while the replacement clip is on leaves the page as it was", async () => {
+  const instance = await playwright.chromium.launch();
+  try {
+    const page = await instance.newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(menuPage({
+      headerStyle: "position: relative; height: 120px; overflow: clip; overflow-clip-margin: 110px; transform: translate(0, 0);",
+      panelStyle: "position: absolute; top: 48px; left: 8px; width: 200px; height: 180px;",
+    }));
+    await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+    await page.click("#open");
+    const result = await page.evaluate(() => {
+      const header = document.getElementById("hdr")!;
+      const original = Element.prototype.getBoundingClientRect;
+      let thrown = 0;
+      Element.prototype.getBoundingClientRect = function () {
+        if (getComputedStyle(header).clipPath !== "none") {
+          thrown++;
+          throw new Error("layout read failed");
+        }
+        return original.call(this);
+      };
+      try { window.__kikuProbe.inspectOpenPanel("#open", "aria", "menu", false); } catch {}
+      finally { Element.prototype.getBoundingClientRect = original; }
+      const { overflow, clipPath } = getComputedStyle(header);
+      return { thrown: thrown > 0, overflow, clipPath, sheets: document.adoptedStyleSheets.length };
+    });
+    expect(result).toEqual({ thrown: true, overflow: "clip", clipPath: "none", sheets: 0 });
+  } finally {
+    await instance.close();
+  }
+}, 30_000);
