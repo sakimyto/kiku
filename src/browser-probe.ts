@@ -14536,6 +14536,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getReadableSelector,
     focusTrapState,
     isFocusInside,
+    resolveDeepActiveElement,
     isFocusOnTrigger,
     isStillOpen,
     rememberEscapePanel,

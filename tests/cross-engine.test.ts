@@ -348,6 +348,7 @@ test("Escape observation waits for trusted delivery and cleanup never reopens a 
           ${late ? "void fetch('/trigger-click');" : ""}
           panel.hidden = false; trigger.setAttribute('aria-expanded', 'true'); panel.firstElementChild.focus();
         };
+        panel.onkeydown = event => { if (event.key === 'Tab') event.preventDefault(); };
         addEventListener('keydown', event => {
           if (event.key !== 'Escape' || panel.hidden) return;
           ${late ? "setTimeout(close, 215);" : "close();"}

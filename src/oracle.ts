@@ -3818,6 +3818,10 @@ export class KikuOracleEngine {
         record: (...args: WidgetFinding) => void;
         panelChecks: Map<string, boolean>;
         beforeAction: (action: PanelAction) => Promise<boolean>;
+        /** The page is fresh and only the keys of the Escape path may be pressed. */
+        escapeOnly: boolean;
+        escapeAnswered: () => void;
+        requestEscapeOnly: () => void;
       };
       type ParentOverlayContext = {
         triggerSelector: string;
@@ -4759,6 +4763,7 @@ export class KikuOracleEngine {
             }
           }
 
+          let entryFocus: JSHandle<Element | null> | undefined;
           if (panelRole === "dialog" && inspection.panelSelector) {
             if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
@@ -4791,9 +4796,10 @@ export class KikuOracleEngine {
               );
             }
 
-            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
+            if (!observation.escapeOnly && (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal)) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
+              if (inspection.focusInsidePanel) entryFocus = await page.evaluateHandle(() => window.__kikuProbe.resolveDeepActiveElement());
               let escaped = false;
               let escapeDirection: "forward" | "backward" = "forward";
               let stepsTaken = 0;
@@ -4868,7 +4874,7 @@ export class KikuOracleEngine {
 
             // Nested depth 2..3: popover/menu/dialog inside open dialog
             let parentClosedByChild = false;
-            if ((depth < 2 || (depth < 3 && remaining() > 250)) && inspection.panelSelector) {
+            if (!observation.escapeOnly && (depth < 2 || (depth < 3 && remaining() > 250)) && inspection.panelSelector) {
               const nested = (await page.evaluate(
                 (ps) => window.__kikuProbe.discoverWidgets(ps),
                 inspection.panelSelector
@@ -4923,12 +4929,18 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
-              window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
-              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
-            await prepareEscape(escapeMeta?.prewarmDpr);
-            await page.keyboard.press("Escape");
-            const firstEscapeState = await readEscapeObservation();
+            const pressEscape = async (from?: JSHandle<Element | null>) => {
+              const meta = await page.evaluate(({ sel, adapter, kind, panel, from, extraFrames, graceMs }) => {
+                if (from instanceof HTMLElement) from.focus({ preventScroll: true });
+                return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs);
+              }, { ...escapeTarget, panel: inspection.panelSelector, from: from ?? null, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
+              await prepareEscape(meta?.prewarmDpr);
+              await page.keyboard.press("Escape");
+              return readEscapeObservation();
+            };
+            const leftDialog = Boolean(entryFocus) && !(await page.evaluate(
+              panel => window.__kikuProbe.isFocusInside(panel!), inspection.panelSelector));
+            const firstEscapeState = await pressEscape();
             if (!(await onWidgetDocument())) return;
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
@@ -4967,6 +4979,22 @@ export class KikuOracleEngine {
               }
             }
 
+            if (stillOpen && leftDialog && depth === 1) {
+              // The Tab walk took focus out of the dialog, which may be all that kept Escape from it. If the dialog
+              // closes from where the click put focus, only a fresh page can tell what the click and Escape alone do.
+              const state = await pressEscape(entryFocus);
+              if (!(await onWidgetDocument())) return;
+              if (state && !("reason" in state)) {
+                const settled = state.stillOpen ? (await settleEscape(true)).settled : null;
+                if (!(await onWidgetDocument())) return;
+                if (!state.stillOpen || settled?.stillOpen === false) {
+                  observation.requestEscapeOnly();
+                  return;
+                }
+              }
+            }
+
+            observation.escapeAnswered();
             notePanelCheck("escape", stillOpen);
             if (stillOpen) {
               const escFinding: RawFinding = {
@@ -5140,6 +5168,7 @@ export class KikuOracleEngine {
       // unvisited widgets first, then retry an interrupted widget once on a fresh page.
       let earlierClick = false;
       const retry = new Map<DiscoveredWidgetDto, PanelAction | undefined>();
+      const escapeOnly = new Set<DiscoveredWidgetDto>();
       let retryProbeMs = 0;
       const replayReserve = () => retryProbeMs + retry.size * restoreCostMs;
       const startupDeadline = () => probeStart + budgetMs - replayReserve();
@@ -5225,7 +5254,21 @@ export class KikuOracleEngine {
           }
           if (replay || resetAfterCandidate || !(await onWidgetDocument())) {
             if (speculative && speculativeRemaining() <= estimateReload() + 150) break;
+            if (replay && activeBrowser === "firefox") {
+              // After a reload Firefox puts back what the last visit left in the fields.
+              await page.evaluate(() => {
+                for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input:not([type=file]), textarea, select")) {
+                  if (field instanceof HTMLSelectElement) for (const option of field.options) option.selected = option.defaultSelected;
+                  else field.value = field.defaultValue;
+                  if (field instanceof HTMLInputElement) field.checked = field.defaultChecked;
+                }
+              }).catch(() => {});
+            }
             if (!(await restoreWidgetDocument(replay || resetAfterCandidate))) {
+              if (replay && escapeOnly.has(widget)) {
+                partialReasons.add("widget-unavailable");
+                continue;
+              }
               if (!speculative) await visit.settle(true);
               break;
             }
@@ -5257,6 +5300,8 @@ export class KikuOracleEngine {
           let action: PanelAction | undefined;
           let candidateTrigger: string | undefined;
           let openedDialog = false;
+          const direct = replay && escapeOnly.has(widget);
+          let escapeAnswered = false;
           try {
             const match = await resolveWidget(widget, pass);
             if (speculative && (!match?.complete || !match.target)) continue;
@@ -5278,7 +5323,11 @@ export class KikuOracleEngine {
             }
             const result = await probeWidget(match.target, [], 1, {
               id: widget.id, panelChecks,
-              record: (...args) => { pending.push(args); },
+              // The first visit has reported everything else.
+              record: (...args) => { if (!direct || args[2].at(-1) === "Escape") pending.push(args); },
+              escapeOnly: direct,
+              escapeAnswered: () => { escapeAnswered = true; },
+              requestEscapeOnly: () => { escapeOnly.add(widget); },
               beforeAction: async (next) => {
                 action = next;
                 if (replay && retry.get(widget) === next && pending.length) {
@@ -5309,8 +5358,17 @@ export class KikuOracleEngine {
             }
             publish();
             earlierClick = true;
+            // The dialog may not open a second time, and then the Escape answer stays unknown.
+            if (direct && !escapeAnswered) partialReasons.add("widget-unavailable");
+            if (!direct && escapeOnly.has(widget)) {
+              if (replay || speculative) await runPass("replay", [widget]);
+              else queueReplay();
+            }
           } else if (!speculative && !replay && (earlierClick || (action && pending.length))) {
             queueReplay(action);
+          } else if (direct) {
+            if (!escapeAnswered) partialReasons.add("widget-unavailable");
+            publish();
           } else if (!speculative && pending.length > 0) {
             await visit.settle(true);
           }
@@ -7035,6 +7093,7 @@ declare global {
       getReadableSelector: (selector: string) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
+      resolveDeepActiveElement: () => Element | null;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };

@@ -9,8 +9,15 @@ type EscapeRegion = "timely" | "late" | "no-motion";
 type EscapeReport = Pick<KikuOracleReport, "violations" | "partial" | "partialReasons">;
 type EscapeSnapshot = { stillOpen?: boolean; capReason?: string };
 
+// A dialog that lets Tab out and stays open gets more than the one Escape these tests time.
+const keepTabInside = `<script>
+  window.addEventListener("keydown", e => {
+    if (e.key === "Tab" && e.composedPath().some(n => n instanceof Element && n.matches("dialog, [role=dialog]"))) e.preventDefault();
+  }, true);
+</script>`;
+
 // Record the DOM change synchronously. A mutation observer may run after a fixture's stall.
-const escapeClock = `<script>
+const escapeClock = `${keepTabInside}<script>
   window.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
     const keyAt = performance.now();
@@ -1519,7 +1526,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           };
           const doc = makeGapDoc(exitBody, extraCss);
           // Closing three frames after a short exit misses the handler turn, independent of the cap.
-          const report = label === "delayed-close-after-short-motion" ? await verify(doc, 1)
+          const report = label === "delayed-close-after-short-motion" ? await verify(doc.replace("</title>", "</title>" + keepTabInside), 1)
             : await timedEscape(testEngine, label === "unclosed-after-post-finish-gap" ? "late" : "timely", doc, verify);
           expect(gapHits, label).toBe(1);
           expect(report.partial, JSON.stringify(report.partialReasons)).toBe(false);
