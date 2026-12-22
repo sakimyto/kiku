@@ -22,16 +22,17 @@ export function judge(tr: PanelTrace, CAP = 350): Verdict[] {
   const say = (code: string, bad: boolean) => out.push({ code, state: bad ? "violated" : "held" });
   const unsure = (code: string, reason: string) => out.push({ code, state: "unknown", reason });
 
-  if (tr.role === "dialog" || tr.role === "alertdialog") say("FOCUS_NOT_MOVED_IN", tr.entry !== "inside");
+  if (tr.role === "dialog" || tr.role === "alertdialog") {
+    if (tr.entry !== "inside" && tr.entryWatchedMs < SETTLED) unsure("FOCUS_NOT_MOVED_IN", "stopped-watching");
+    else say("FOCUS_NOT_MOVED_IN", tr.entry !== "inside");
+  }
 
   if (tr.modal && tr.entry === "inside") {
-    const steps = [...tr.backward, ...tr.forward];
-    // No key was pressed, so nothing was observed: that is unknown, never held.
-    if (!steps.length) unsure("FOCUS_TRAP_ESCAPE", "no-key-pressed");
-    else {
-      const left = steps.some(f => f !== "inside");
-      say("FOCUS_TRAP_ESCAPE", left);
-    }
+    // "Held" needs a walk all the way round in both directions.
+    if ([...tr.backward, ...tr.forward].some(f => f !== "inside")) say("FOCUS_TRAP_ESCAPE", true);
+    else if (Math.min(tr.backward.length, tr.forward.length) <= tr.focusables)
+      unsure("FOCUS_TRAP_ESCAPE", "not-walked-round");
+    else say("FOCUS_TRAP_ESCAPE", false);
   }
 
   // Both rules ask for the state in which the page settled, so a panel that comes back has not closed.

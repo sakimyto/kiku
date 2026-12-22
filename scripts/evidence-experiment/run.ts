@@ -187,6 +187,26 @@ function deadlines(cases: Case[]) {
   console.table(table);
 }
 
+// Law 3: taking evidence away may lose an answer. It must never give another one.
+const WEAKER: Record<string, (t: PanelTrace) => PanelTrace> = {
+  "no keys": t => ({ ...t, backward: [], forward: [] }),
+  "one key": t => ({ ...t, backward: t.backward.slice(0, 1), forward: t.forward.slice(0, 1) }),
+  "a glance at the entry": t => ({ ...t, entry: "outside", entryWatchedMs: 50 }),
+  "no pictures": t => ({ ...t, end: null, paint: { status: "none", samples: [] } }),
+  "stopped at once": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
+  "stopped after 150 ms": t => ({ ...t, escape: t.escape.filter(f => f.t <= 150), watchedMs: 150 }),
+  failed: t => ({ ...t, unknown: "test" }),
+};
+function weakened(check: typeof judge, t: PanelTrace) {
+  const before = check(t);
+  return Object.entries(WEAKER).flatMap(([what, take]) =>
+    check(take(t)).flatMap(v => {
+      const was = before.find(x => x.code === v.code)?.state;
+      return v.state !== "unknown" && v.state !== was ? [`${what}: ${v.code} ${was} -> ${v.state}`] : [];
+    }),
+  );
+}
+
 function laws(cases: Case[]) {
   const frozen = (x: any): any => (x && typeof x === "object" && Object.values(x).forEach(frozen), Object.freeze(x));
   const traces = cases.flatMap(k => CLOCKS.map(clock => ({ k, clock, t: k.traces[clock] })));
@@ -199,26 +219,9 @@ function laws(cases: Case[]) {
     const v = judge(t, 1000).find(x => x.code === LATE)!;
     if (v.reason !== "stopped-watching") fail("law 2", k.name, clock, v);
   }
-  // Law 3: taking evidence away may lose an answer. It must never give another one.
-  const less: Record<string, (t: PanelTrace) => PanelTrace> = {
-    "no keys": t => ({ ...t, backward: [], forward: [] }),
-    "no pictures": t => ({ ...t, end: null, paint: { status: "none", samples: [] } }),
-    "stopped at once": t => ({ ...t, escape: t.escape.slice(0, 1), watchedMs: 0 }),
-    "stopped after 150 ms": t => ({ ...t, escape: t.escape.filter(f => f.t <= 150), watchedMs: 150 }),
-    failed: t => ({ ...t, unknown: "test" }),
-  };
-  let compared = 0;
   for (const { k, clock, t } of traces)
-    for (const [what, take] of Object.entries(less)) {
-      const before = judge(t);
-      for (const v of judge(take(t))) {
-        const was = before.find(x => x.code === v.code);
-        compared++;
-        if (v.state !== "unknown" && v.state !== was?.state)
-          fail("law 3", what, k.name, k.how, k.ms, clock, `${v.code} ${was?.state} -> ${v.state}`);
-      }
-    }
-  console.log("laws 1 to 3 checked", { traces: traces.length, weakened: compared });
+    for (const what of weakened(judge, t)) fail("law 3", k.name, k.how, k.ms, clock, what);
+  console.log("laws 1 to 3 checked", { traces: traces.length, "ways to weaken each": Object.keys(WEAKER).length });
 }
 
 // A replay that cannot fail proves nothing, so replay broken judges too. Each must break an expectation written in the pages.
@@ -240,14 +243,22 @@ async function mutants(cases: Case[]) {
       "f.open === false ? (closed ?? f) : null",
       "closed ?? (f.open === false ? f : null)",
     ],
-    ["initial focus never checked", 'tr.entry !== "inside")', "false)"],
-    ["focus trap never checked", 'steps.some(f => f !== "inside")', "false"],
+    [
+      "initial focus never checked",
+      'say("FOCUS_NOT_MOVED_IN", tr.entry !== "inside")',
+      'say("FOCUS_NOT_MOVED_IN", false)',
+    ],
+    ["a glance at the entry is enough", "tr.entryWatchedMs < SETTLED", "false"],
+    ["focus trap never checked", '.some(f => f !== "inside"))', ".some(() => false))"],
+    ["one step is enough", "<= tr.focusables", "< 1"],
     ["focus return never checked", "!back(last))", "false)"],
     ["any earlier focus counts", "!back(last))", "!tr.escape.some(back))"],
     ["page settles after 600 ms", "SETTLED = 500", "SETTLED = 600"],
   ];
   const errors = (check: typeof judge) =>
-    cases.flatMap(k => CLOCKS.filter(c => grade(check(k.traces[c]), k.want, k[c]).wrong.length)).length;
+    cases.flatMap(k =>
+      CLOCKS.filter(c => grade(check(k.traces[c]), k.want, k[c]).wrong.length || weakened(check, k.traces[c]).length),
+    ).length;
   const usual = errors(judge);
   const dir = mkdtempSync(join(tmpdir(), "kiku-judge-"));
   try {

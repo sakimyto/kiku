@@ -37,6 +37,12 @@ const OTHERS: Record<string, string> = {
   focus: "m.hidden=true;setTimeout(()=>o.focus(),D)",
   leak: "shut()",
   trap: "shut()",
+  // Shift+Tab is held inside, but Tab leaves after the last of eight buttons.
+  "leaks-at-end": "shut()",
+  "late-entry": "shut()",
+  // A counter elsewhere on the page changes every 120 or 400 ms.
+  "counter-120": "setTimeout(shut,D)",
+  "counter-400": "setTimeout(shut,D)",
   stay: "shut()",
   // Real time the owned clock cannot see.
   burn: "burn();shut()",
@@ -98,6 +104,8 @@ export const KNOWN: readonly Known[] = [
   // Feedback that the recorder cannot tell from the spinner. Calling it silent would be a false error.
   { how: "spinner-fade", ms: 200, want: "", real: ["background-moves"] },
   { how: "random", ms: 200, want: LATE, real: PICTURES, owned: ["copies-differ"] },
+  { how: "counter-120", ms: 200, want: LATE, real: ["background-moves"] },
+  { how: "counter-400", ms: 300, want: LATE, real: ["background-moves"] },
   { how: "worker", ms: 200, want: LATE, real: ["background-moves"], owned: ["moves-in-real-time"] },
   { how: "never", ms: 0, want: LATE },
   { how: "lost", ms: 200, want: LOST, real: NEAR },
@@ -105,6 +113,8 @@ export const KNOWN: readonly Known[] = [
   { how: "focus", ms: 515, want: LOST, real: ["too-close-to-call"] },
   { how: "leak", ms: 0, want: "FOCUS_TRAP_ESCAPE" },
   { how: "trap", ms: 0, want: "" },
+  { how: "leaks-at-end", ms: 0, want: "FOCUS_TRAP_ESCAPE" },
+  { how: "late-entry", ms: 200, want: "" },
   { how: "stay", ms: 0, want: "FOCUS_NOT_MOVED_IN" },
   { how: "burn", ms: 600, want: LATE, ...BLOCKED },
   { how: "burn-keyup", ms: 600, want: LATE, ...BLOCKED },
@@ -136,11 +146,20 @@ export const KNOWN: readonly Known[] = [
   { how: "others-paint", ms: 200, want: LATE, real: PICTURES },
 ];
 
+const COUNTER =
+  "{let n=1;const p=document.createElement('p');p.style.cssText='position:absolute;top:300px;left:300px;font-size:40px';document.body.append(p);setInterval(()=>p.textContent=n*=7,+HOW.split('-')[1])}";
+
 export const knownPage = (how: string, ms: string) => {
-  const modal = ["leak", "trap", "stay"].includes(how);
+  const modal = ["leak", "trap", "stay", "leaks-at-end", "late-entry"].includes(how);
   const on = how === "burn-keyup" ? "onkeyup" : "onkeydown";
   const extra: Record<string, string> = {
     trap: "m.addEventListener('keydown',e=>{if(e.key==='Tab')e.preventDefault()})",
+    "leaks-at-end":
+      "for(let i=0;i<7;i++)m.append(m.firstChild.cloneNode(true));m.addEventListener('keydown',e=>{if(e.key==='Tab'&&e.shiftKey)e.preventDefault()})",
+    "late-entry":
+      "m.addEventListener('keydown',e=>{if(e.key==='Tab')e.preventDefault()});o.addEventListener('click',()=>setTimeout(()=>m.firstChild.focus(),D))",
+    "counter-120": COUNTER,
+    "counter-400": COUNTER,
     worker:
       "new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),20)']))).onmessage=()=>{const s=document.querySelector('.box').style;s.left=(parseFloat(s.left)+3)%300+'px'}",
     random: "document.body.style.background='hsl('+Math.random()*360+' 80% 60%)'",
@@ -152,8 +171,8 @@ export const knownPage = (how: string, ms: string) => {
 #m,#n{position:absolute;top:60px;left:8px;width:200px;background:#fff;border:1px solid #111;padding:8px;transition:opacity ${ms}ms linear}#m[hidden]{display:none}@keyframes bye{to{opacity:0}}.bye{animation:bye ${ms}ms linear forwards}
 @keyframes spin{to{rotate:360deg}}.spin{position:absolute;top:300px;left:300px;width:40px;height:40px;background:linear-gradient(90deg,#000,#fff);animation:spin 1s linear infinite}</style>
 <button id="o" aria-haspopup="${modal ? "dialog" : "menu"}" aria-controls="m">Open</button>${how === "clipped-away" ? '<div style="position:absolute;top:50px;left:0;width:400px;height:150px;overflow:hidden">' : ""}<div id="m" ${modal ? 'role="dialog" aria-modal="true"' : 'role="menu"'} hidden>${how === "value-late" ? '<input value="Search">' : `<button${modal ? "" : ' role="menuitem"'}>One</button>`}</div>${how === "clipped-away" ? "</div>" : ""}<button id="x">After</button>${how.startsWith("spinner") ? '<div class="spin"></div>' : how === "worker" ? '<div class="box" style="position:absolute;top:300px;left:0px;width:40px;height:40px;background:#000"></div>' : ""}
-<script>const D=${ms},o=document.getElementById('o'),m=document.getElementById('m'),x=document.getElementById('x'),shut=()=>{m.hidden=true;o.focus()},reopen=()=>{m.hidden=false;m.firstChild.focus()},real=()=>new Event('x').timeStamp,burn=()=>{const t=real();while(real()-t<D);};
-o.onclick=()=>{m.hidden=false;${["stay", "leaves-trigger"].includes(how) ? "" : "m.firstChild.focus()"}};
+<script>const D=${ms},HOW='${how}',o=document.getElementById('o'),m=document.getElementById('m'),x=document.getElementById('x'),shut=()=>{m.hidden=true;o.focus()},reopen=()=>{m.hidden=false;m.firstChild.focus()},real=()=>new Event('x').timeStamp,burn=()=>{const t=real();while(real()-t<D);};
+o.onclick=()=>{m.hidden=false;${["stay", "leaves-trigger", "late-entry"].includes(how) ? "" : "m.firstChild.focus()"}};
 ${["stay", "leaves-trigger"].includes(how) ? "o" : "m"}.${on}=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}};${extra[how] ?? ""}</script></html>`;
 };
 

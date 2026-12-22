@@ -42,7 +42,9 @@ export interface PanelTrace {
   readonly modal: boolean;
   readonly focusables: number;
   readonly opened: boolean;
+  /** Where focus was once it moved in, or when the recorder stopped waiting for that. */
   readonly entry: Frame["focus"];
+  readonly entryWatchedMs: number;
   readonly backward: readonly Frame["focus"][];
   readonly forward: readonly Frame["focus"][];
   readonly escape: readonly Frame[];
@@ -211,6 +213,7 @@ const EMPTY = {
   focusables: 0,
   opened: false,
   entry: "outside" as const,
+  entryWatchedMs: 0,
   backward: [],
   forward: [],
   escape: [],
@@ -295,7 +298,16 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
       await page.keyboard.press("Enter");
     else await page.mouse.click(at[0], at[1]);
     await wait(page, clock, 50);
-    return page.evaluate("__obs.bind()");
+    const info = (await page.evaluate("__obs.bind()")) as any;
+    if (!info) return null;
+    // A dialog may move focus in a little later.
+    let entry = (await look(page)).focus,
+      entryWatchedMs = 50;
+    for (; /dialog/.test(info.role) && entry !== "inside" && entryWatchedMs < WATCH_MS; entryWatchedMs += 50) {
+      await wait(page, clock, 50);
+      entry = (await look(page)).focus;
+    }
+    return { ...info, entry, entryWatchedMs };
   };
   const opened = <T>(then: (page: Page, info: any) => Promise<T>, first?: (page: Page) => Promise<unknown>) =>
     fork(browser, url, vp, clock, async page => {
@@ -323,8 +335,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     let before: Shot;
     return opened(
       async (page, { box, ...info }) => {
-        const entry = (await look(page)).focus,
-          open = await shoot(page),
+        const open = await shoot(page),
           end = async () => ending(before, open, await shoot(page), box, ...vp);
         let requests = 0;
         page.on("request", () => requests++);
@@ -333,7 +344,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
           await page.keyboard.press("Escape");
           const { log, watchedMs } = (await page.evaluate("__obs.done")) as any;
           const frames = (log as Frame[]).map(f => ({ ...f, t: round(f.t), early: round(f.early) }));
-          return { info, entry, frames, watchedMs: Math.floor(watchedMs), end: await end(), requests };
+          return { info, frames, watchedMs: Math.floor(watchedMs), end: await end(), requests };
         }
         const { t: t0, later } = await look(page);
         await page.keyboard.press("Escape");
@@ -344,7 +355,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
         note(); __clock.onevent = note; await __clock.step(${WATCH_MS}); note(); return log
       })()`)) as Frame[];
         const frames = log.map(f => ({ ...f, t: round(f.t - t0), later: Math.round(f.later - later) }));
-        return { info, entry, frames, watchedMs: WATCH_MS, end: await end(), requests };
+        return { info, frames, watchedMs: WATCH_MS, end: await end(), requests };
       },
       async page => (before = await shoot(page)),
     );
@@ -405,8 +416,9 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
       async page => {
         await more(page);
         await page.keyboard.press(key);
-        if (key === "Escape")
-          await page.waitForFunction("__obs.open() === false", undefined, { timeout: WATCH_MS }).catch(() => {});
+        // The idle copy is watched as long as any close may take, so that slow changes elsewhere show up.
+        if (key === "F9") await page.waitForTimeout(WATCH_MS);
+        else await page.waitForFunction("__obs.open() === false", undefined, { timeout: WATCH_MS }).catch(() => {});
         await more(page);
         const { ticks, key: at } = (await page.evaluate("__stamp")) as any;
         await page.screencast.stop();
@@ -455,17 +467,16 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
         page.evaluate(([n, c]) => (window as any).__film.compare(n, c), [name, controls] as const) as Promise<
           ReturnType<typeof diff>
         >;
-      const last = (name: string, all: number[], until: number) => {
-        return all.flatMap((t, i) => (t <= until ? [`${name}${i}`] : [])).slice(-3);
-      };
-      const before = last("p", times, pressed.key),
-        was = last("i", idleTimes, idle.key),
-        settled = last("i", idleTimes, Infinity);
-      if (before.length < 3 || was.length < 3 || settled.length < 3) return unusable("no-frames");
-      for (const three of [before, settled])
-        if (!(await same(three[0]!, three[2]!)) || !(await same(three[1]!, three[2]!)))
-          return unusable("background-moves");
-      if (!(await same(before[2]!, was[2]!))) return unusable("copies-differ");
+      const between = (name: string, all: number[], from: number, to: number) =>
+        all.flatMap((t, i) => (t > from && t <= to ? [`${name}${i}`] : []));
+      const before = between("p", times, 0, pressed.key).slice(-3),
+        was = between("i", idleTimes, 0, idle.key).slice(-3),
+        // The page has 100 ms to react to the idle key and must then stand still.
+        settled = between("i", idleTimes, idle.key + 100, Infinity);
+      if ([before, was, settled].some(some => some.length < 3)) return unusable("no-frames");
+      for (const some of [before, was, settled])
+        for (const name of some.slice(1)) if (!(await same(name, some[0]!))) return unusable("background-moves");
+      if (!(await same(before[0]!, was[0]!))) return unusable("copies-differ");
       const samples: PaintSample[] = [];
       let missed = false;
       for (const tick of pressed.ticks.filter(k => k.t > pressed.key)) {
@@ -475,7 +486,7 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
         if (!tick.after || !shown.length) missed = true;
         else
           for (const name of shown) {
-            const { changed, box } = await differs(name, [before[2]!, settled[2]!]);
+            const { changed, box } = await differs(name, [before[0]!, settled[0]!]);
             if (changed.some(Boolean)) samples.push({ t: round(tick.t - pressed.key), changed, box });
           }
       }
@@ -493,17 +504,18 @@ async function record(browser: Browser, url: string, vp: [number, number], clock
     const again = await escapeRun();
     if (again && doubt(again) < doubt(first)) first = again;
   }
-  const { info, entry, frames, watchedMs, end, requests } = first;
+  const { info, frames, watchedMs, end, requests } = first;
   const closed = frames.find(f => !f.open);
   // Record paint for every close that took longer than a frame. The recorder knows no deadline, so a new rule can be replayed on old traces.
   const paint: Paint =
     closed && closed.t > 17 ? await (clock ? ownedPaint(closed.t) : realPaint()) : { status: "none", samples: [] };
-  const trap = info.modal && entry === "inside";
-  const [backward, forward] = trap ? await Promise.all([keys(`Shift+${tab}`, 3), keys(tab, 6)]) : [[], []];
+  const trap = info.modal && info.entry === "inside",
+    // One step more than there are stops goes all the way round.
+    steps = Math.min(info.focusables + 1, 40);
+  const [backward, forward] = trap ? await Promise.all([keys(`Shift+${tab}`, steps), keys(tab, steps)]) : [[], []];
   return {
     ...info,
     opened: true,
-    entry,
     backward,
     forward,
     escape: frames,
