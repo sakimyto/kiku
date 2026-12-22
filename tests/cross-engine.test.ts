@@ -331,10 +331,11 @@ for (const browser of engines) {
 
 test("Escape observation waits for trusted delivery and cleanup never reopens a closed overlay", async () => {
   const engine = new KikuOracleEngine({ browser: "chromium" });
-  let lateTriggerClicks = 0;
+  const lateTriggerClicks = new Map<string, number>();
+  let loads = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
-    const path = new URL(req.url).pathname;
-    if (path === "/trigger-click") { lateTriggerClicks++; return new Response(null, { status: 204 }); }
+    const { pathname: path, search: visit } = new URL(req.url);
+    if (path === "/trigger-click") { lateTriggerClicks.set(visit, (lateTriggerClicks.get(visit) ?? 0) + 1); return new Response(null, { status: 204 }); }
     const late = path === "/late-close";
     return new Response(`<!doctype html><html lang="en"><title>Escape delivery</title>
       <button id="trigger" type="button" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false" style="min-height:48px">Open overlay</button>
@@ -345,7 +346,7 @@ test("Escape observation waits for trusted delivery and cleanup never reopens a 
         const panel = document.querySelector('#panel');
         const close = () => { panel.hidden = true; trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); };
         trigger.onclick = () => {
-          ${late ? "void fetch('/trigger-click');" : ""}
+          ${late ? `void fetch('/trigger-click?${++loads}');` : ""}
           panel.hidden = false; trigger.setAttribute('aria-expanded', 'true'); panel.firstElementChild.focus();
         };
         addEventListener('keydown', event => {
@@ -380,11 +381,12 @@ test("Escape observation waits for trusted delivery and cleanup never reopens a 
     const early = await verify("/early-ack");
     const lost = await verify("/not-delivered");
     expect({
-      late: { partial: late.partial, found: late.violations.some(v => v.code === "ESCAPE_NOT_CLOSED"), clicks: lateTriggerClicks },
+      late: { partial: late.partial, found: late.violations.some(v => v.code === "ESCAPE_NOT_CLOSED"), clicks: [...lateTriggerClicks.values()] },
       early: { partial: early.partial, found: early.violations.some(v => v.code === "ESCAPE_NOT_CLOSED") },
       lost: { reason: lost.partialReasons, found: lost.violations.some(v => v.code === "ESCAPE_NOT_CLOSED") },
     }).toEqual({
-      late: { partial: false, found: true, clicks: 1 },
+      // Tab leaves this dialog, so a second look on a page of its own confirms the finding.
+      late: { partial: false, found: true, clicks: [1, 1] },
       early: { partial: false, found: false },
       lost: { reason: ["escape-key-not-delivered"], found: false },
     });
