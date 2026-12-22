@@ -3792,6 +3792,25 @@ export class KikuOracleEngine {
           throw error;
         }
       };
+      // The measured boxes say that nothing of the panel is left. Two equal pictures, with and without the panel, must
+      // confirm it. A page that never stands still confirms nothing.
+      const leavesNoTrace = async (target: { sel: string; adapter: string; kind: string }) => {
+        const shoot = () => page.screenshot({ type: "png", timeout: Math.min(450, Math.max(80, Math.floor(remaining()))) });
+        const isUnreachable = () => page.evaluate(({ sel, adapter, kind }) =>
+          !window.__kikuProbe.isOpenAfterEscape(sel, adapter, kind) && window.__kikuProbe.isEscapePanelUnreachable(), target);
+        try {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (remaining() <= 400 || !(await isUnreachable())) return false;
+            const shown = await shoot();
+            if (!(await page.evaluate(() => window.__kikuProbe.hideEscapePanel(true)))) return false;
+            const hidden = await shoot().finally(() => page.evaluate(() => window.__kikuProbe.hideEscapePanel(false)));
+            if (shown.equals(hidden)) return await isUnreachable();
+          }
+        } catch {
+          // The page left or did not answer in time.
+        }
+        return false;
+      };
       const newExitFinding = (finding: RawFinding | null, openFindings: readonly RawFinding[]) =>
         finding && ![...openFindings, ...sample.findings].some(f =>
           f.code === finding.code && f.target.selector === finding.target.selector) ? finding : null;
@@ -4999,7 +5018,7 @@ export class KikuOracleEngine {
             if (!(await onWidgetDocument())) return;
 
             const readEscapeState = () => page.evaluate(({ sel, adapter, kind }) => ({
-              stillOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind),
+              stillOpen: window.__kikuProbe.isOpenAfterEscape(sel, adapter, kind),
               focusRestored: window.__kikuProbe.isFocusOnTrigger(sel),
             }), escapeTarget);
             const cleanupEscape = async () => {
@@ -5011,7 +5030,8 @@ export class KikuOracleEngine {
                 return probe.isStillOpen(sel, adapter, kind) ? probe.getFallbackCloseSelector(ps, sel) : null;
               }, { ps: inspection.panelSelector, ...escapeTarget });
               if (closeBtnSel) await page.locator(closeBtnSel).first().click({ timeout: 300 }).catch(() => {});
-              if ((await onWidgetDocument()) && (await readEscapeState()).stillOpen) await page.mouse.click(2, 2).catch(() => {});
+              if ((await onWidgetDocument()) && (await page.evaluate(({ sel, adapter, kind }) =>
+                window.__kikuProbe.isStillOpen(sel, adapter, kind), escapeTarget))) await page.mouse.click(2, 2).catch(() => {});
             };
             if (!firstEscapeState || "reason" in firstEscapeState) {
               partialReasons.add(firstEscapeState?.reason ?? "escape-observation-timeout");
@@ -5032,6 +5052,19 @@ export class KikuOracleEngine {
                 }
                 stillOpen = typeof settled.stillOpen === "boolean" ? settled.stillOpen : (await readEscapeState()).stillOpen;
               }
+            }
+
+            const observationWindowMs = 500;
+            const observeFocus = () => page.evaluate(({ windowMs, availableMs }) =>
+              window.__kikuProbe.observeEscapeFocus(windowMs, availableMs), {
+              windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
+            });
+            let observedFocus: Awaited<ReturnType<typeof observeFocus>> | undefined;
+            if (!stillOpen && await page.evaluate(() => window.__kikuProbe.leftSight()).catch(() => false)) {
+              // The panel is still there, but its boxes are out of sight. That alone does not close it, and
+              // an Escape from where Tab left the focus cannot settle it.
+              if (!tabbedOut) observedFocus = await observeFocus().catch(() => undefined);
+              stillOpen = !observedFocus || !(await leavesNoTrace(escapeTarget));
             }
 
             if (secondLook) {
@@ -5102,11 +5135,7 @@ export class KikuOracleEngine {
                   return { parentClosed: true };
                 }
               }
-              const observationWindowMs = 500;
-              const focus = await page.evaluate(({ windowMs, availableMs }) =>
-                window.__kikuProbe.observeEscapeFocus(windowMs, availableMs), {
-                windowMs: observationWindowMs, availableMs: Math.max(0, Math.floor(remaining() - 10)),
-              });
+              const focus = observedFocus ?? await observeFocus();
               if (!(await onWidgetDocument())) return;
               const missedReturn = focus.status === "not-restored" && (w.adapter !== "declarative-modal" ||
                 await page.evaluate(sel => {
@@ -7188,6 +7217,10 @@ declare global {
       waitForFocusInside: (panelSelector: string, windowMs: number, availableMs: number, tracksTimers: boolean) => Promise<boolean>;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
+      isOpenAfterEscape: (triggerSelector: string, adapter: string, kind: string) => boolean;
+      leftSight: () => boolean;
+      isEscapePanelUnreachable: () => boolean;
+      hideEscapePanel: (hide: boolean) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
       escapeObservation: (deliveryWaitMs: number) => Promise<
         { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
