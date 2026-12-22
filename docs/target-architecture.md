@@ -1,6 +1,6 @@
 # Target architecture: record evidence first, judge it later
 
-Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193` (v0.1.16). It changes nothing in `src/`. Implementation starts only after the owner decides KIKU-U-20.
+Status: proposal for KIKU-R-79, measured on 2026-12-22 against `43ac193` (v0.1.16). The last independent review ended with "needs fixes", and no review has covered the corrections made after it. It changes nothing in `src/`. Implementation starts only after the owner decides KIKU-U-20.
 
 ## The decision
 
@@ -9,12 +9,15 @@ Split the oracle into a recorder and a judge.
 - The **recorder** opens a disposable copy of the page for each probe, on the browser's own clock. It saves what the browser did and painted, and how uncertain each time is.
 - The **judge** is a pure function that turns the saved trace into `violated`, `held` or `unknown`. It gives one of the first two only when [every piece of evidence for it](#what-each-answer-needs) is in the trace.
 
-**The prototype is not ready to replace the current engine.** It gave no wrong answer on our own pages, but it left 184 to 191 of 309 page and engine combinations open, and 37 of the 162 labelled pages. Stage 2 below must close those gaps, and the plan stops there if it cannot.
+**The prototype is not ready to replace the current engine, and it does not yet keep its own promise.** It gave no wrong answer on our own pages, but it left 181 to 191 of 309 page and engine combinations open, and 36 or 37 of the 162 labelled pages. A fourth independent review then found [eleven more pages](#what-the-fourth-review-broke) on which it answers wrongly or without its evidence. They are recorded here and not repaired.
 
-Three independent reviews each broke an earlier version, and each changed the design:
+**Recommendation: approve stage 1 alone, and hold every stage that builds on the prototype.** [Stage 1](#migration) corrects confirmed errors in v0.1.16 and needs nothing from the prototype. The split into recorder and judge pays off only once the answers can be trusted, and four reviews in a row say that they cannot be yet. Stage 2 now has a condition that must be met before it starts.
+
+Four independent reviews each broke the version they were given:
 
 - The first two broke a second copy of the page whose clock the recorder advanced itself. **The owned clock is gone.** [Options compared](#options-compared) gives the evidence.
 - The third found that the judge answered whenever none of its listed doubts applied. Every page nobody had thought of therefore got a confident answer. **The judge now works the other way round** and names the evidence that an answer needs. That costs answers. It is why more pages are open than in the previous version.
+- The fourth supported the split and repeated the replay figures. It also showed that naming the evidence is not enough, because a recorded fact can mean something other than what the table says.
 
 ## What limits kiku today
 
@@ -53,7 +56,7 @@ The first row comes from separating the judge from the recorder. It has three li
 
 These do not improve 100x, and this design does not claim they do:
 
-- **Checking a page for the first time.** Page load and layout set the floor. The prototype took six to ten times as long as the current engine on these pages, depending on the run, while checking only four rules.
+- **Checking a page for the first time.** Page load and layout set the floor. The prototype took five to ten times as long as the current engine on these pages, depending on the run, while checking only four rules.
 - **Stability.** The current engine is already steady. Three Chromium runs over the 162 pages, at machine loads from 19 to 45, gave the same findings on every page.
 - **Adoption.** No architecture change brings users. [Section 1.6 of the concept document](concept-and-design.md) defines that measure, and its baseline is still unmeasured.
 
@@ -70,7 +73,7 @@ request ─▶ plan ─▶ disposable copy ─▶ trace ─▶ judge ─▶ find
 | Trace | When the panel changed and how far off that time may be, where focus went, which pixels changed | Contain a threshold or a finding |
 | Judge | Every threshold and rule | Touch a browser |
 
-**Time.** Each event carries the interval in which it really happened. That is the longest gap between two looks, plus two of the longest frames seen on that page when an animation is involved. When a deadline falls inside the interval, the answer is `unknown`. The state that counts is the one 500 ms after the key, so a panel that comes back has not closed. The deadline for closing plays no part in any other rule.
+**Time.** Each event carries the interval in which it really happened. That is the longest gap between two looks, plus two of the longest frames seen on that page when an animation is involved. When a deadline falls inside the interval, the answer is `unknown`. The state that counts is the one 500 ms after the key, or at the deadline when that is later, so a panel that comes back has not closed. The deadline for closing plays no part in any other rule.
 
 **Pictures.** The recorder reads the frames that the browser itself streams. The page's own time is drawn into a corner of every frame by a style sheet, without a new element, so each picture says which frame it shows. The page also lists the frames it produced, so a missing picture is known to be missing. For each picture the recorder measures how much of the panel is there, how much is gone, and which pixels changed. It compares with the page as it looked before the trigger got the focus and again before the click, because a focus ring that comes and goes is not part of the panel.
 
@@ -80,7 +83,7 @@ request ─▶ plan ─▶ disposable copy ─▶ trace ─▶ judge ─▶ find
 
 ### What each answer needs
 
-An answer without all of its evidence is a defect, whatever the page. Anything else is `unknown`, with the reason.
+An answer without all of its evidence is a defect, whatever the page. Anything else is `unknown`, with the reason. The prototype still has such defects, listed under [the fourth review](#what-the-fourth-review-broke).
 
 | Answer | Evidence |
 | --- | --- |
@@ -106,20 +109,20 @@ Each law needs a check that fails when the law is broken.
 | --- | --- |
 | 1. The same trace and rules always give the same verdict | `known` judges every trace twice |
 | 2. The recorder reads no rule constant, and the trace states how long it watched | `known` asks for a deadline beyond that time and expects `unknown` |
-| 3. No answer is given without its evidence | `known` takes each item of the table above out of every trace that has an answer. That answer must disappear. The first row is checked by pages, because without it there is no trace to judge |
-| 4. A verdict holds for every time inside the interval, and a deadline changes only its own rule | `known` moves each close to four times inside its interval, and replays every trace against 100 deadlines |
+| 3. No answer is given without its evidence | `known` takes each item of the table above out of every trace that has an answer. That answer must disappear. The first row is checked by pages, because without it there is no trace to judge. **Still broken** on the pages of the fourth review. This check removes a fact and cannot notice one that is there and misleading |
+| 4. A verdict holds for every time inside the interval, and a deadline changes only its own rule | `known` moves each close to four times inside its interval, and replays every trace against 100 deadlines. It rejects only a change between `held` and `violated`. On 17 of 309 traces a narrower interval turned an answer into `unknown`, because the moved time no longer fitted the pictures |
 | 5. The order of probes changes no verdict | None yet. The current engine breaks this law, as shown below |
 | 6. A finding about visibility names the pixels that differ | The trace stores the changed area. Nothing checks it yet |
-| 7. Turning a correct finding into `unknown` is a regression, the same as losing it | Each page lists, rule by rule and engine by engine, the reasons that may leave a rule open. Any other `unknown` fails the run. So does an open deadline in Chromium that is further from the close than 100 ms plus the uncertainty |
+| 7. Turning a correct finding into `unknown` is a regression, the same as losing it | Each page lists, rule by rule and engine by engine, the reasons that may leave a rule open. Any other `unknown` fails the run. So does an open deadline in Chromium that is further from the close than 100 ms plus the uncertainty. **Too weak**: nothing asks for a deadline answer in Firefox or WebKit, and a rule that is not asked at all can pass |
 
 ## Options compared
 
-103 pages whose right answer is written in the page, in three engines, make 309 combinations. Each rule is checked by itself, and a page counts as right only when no rule is open. The ranges cover three runs of C and two of A.
+103 pages whose right answer is written in the page, in three engines, make 309 combinations. Each rule is checked by itself, and a page counts as right only when no rule is open. The ranges cover four runs of C and three of A, one of each by the fourth reviewer.
 
 | Option | Right | Wrong | Unknown | 162 labelled exit-motion pages |
 | --- | --- | --- | --- | --- |
-| A. Keep correcting the current engine | 174–175 | 112–114 | 21–22 | It supplied the labels |
-| **C. Record on the browser's own clock, judge later (recommended)** | 118–125 | 0 | 184–191 | Agrees on 116, differs on 9, leaves 37 open |
+| A. Keep correcting the current engine | 174–176 | 112–114 | 21–22 | It supplied the labels |
+| **C. Record on the browser's own clock, judge later (preferred, on hold)** | 118–128 | 0 | 181–191 | Agrees on 116–117, differs on 9, leaves 36–37 open |
 
 C and D were compared in the previous version, on the 77 pages it had. Its judge was the same for both, and the code is in [`5fbab71`](https://github.com/sakimyto/kiku/commit/5fbab71). The third review repeated the run.
 
@@ -132,7 +135,7 @@ Read these tables with care:
 
 - Most of these pages were written to break the prototype, not to sample real applications, so row A does not measure how good the current engine is. Fifteen to 17 of its wrong answers come from fades of 345 ms, which a browser may really finish after the 350 ms limit.
 - A and C do not use quite the same rules. On `value-late` the page answers Escape by changing a text, and the [current rule](concept-and-design.md) accepts only motion as feedback. The prototype accepts any visible change of the panel. The owner should settle that rule before stage 3.
-- No wrong answer on our own pages is not proof. The prototype had the same score before each review, and each review then found more.
+- No wrong answer on our own pages is not proof. The prototype had the same score before each of the four reviews, and each review then found more.
 
 **Why not D.** The owned clock settles more pages, but it is an imitation of the browser, and an imitation is wrong in ways nobody has listed. A clock model invites the same loop as the paint model. The first review broke it with a cancelled frame callback and blocked time, the second with a microtask between two frame callbacks.
 
@@ -158,7 +161,7 @@ Measured on macOS with 18 cores, Playwright Core 1.65.2, Chromium 159, Firefox 1
 | Firefox | 1,746–1,770 | 0 | 1,230–1,254 |
 | WebKit | 1,288–1,607 | 0 | 1,393–1,712 |
 
-**Pictures.** While the panel was open, Chromium delivered a picture of 1,269 out of 1,269 frames, Firefox of 524 out of 1,366 and WebKit of 434 out of 1,272. On the labelled pages Chromium delivered 2,281 of 2,289. Firefox and WebKit [stream at most 25 pictures a second](https://playwright.dev/docs/api/class-browser), so most frames are missing there. Asking for more changes nothing. In Firefox, a picture now and then carries a time stamp one frame ahead of the page behind it, 1 of 960 taken after a close. The judge leaves such a page open.
+**Pictures.** While the panel was open, Chromium delivered a picture of 1,269 out of 1,269 frames, Firefox of 524 out of 1,366 and WebKit of 434 out of 1,272. The fourth reviewer got 1,265 of 1,279, 515 of 1,341 and 454 of 1,306. On the labelled pages Chromium delivered 2,281 of 2,289. Firefox and WebKit [stream at most 25 pictures a second](https://playwright.dev/docs/api/class-browser), so most frames are missing there. Asking for more changes nothing. In Firefox, a picture now and then carries a time stamp one frame ahead of the page behind it, 1 of 960 taken after a close. The judge leaves such a page open.
 
 **Published Headless UI releases.** Three pairs of releases, one on each side of a fix, must give different answers. The prototype does so in three engines, 6 of 6 builds each. Three more pairs (#1424, #3766, #3768) need an action the prototype does not perform. They only show that it stays silent on six more builds.
 
@@ -168,7 +171,7 @@ Of the 37 open pages, 11 show their dialog before anyone clicks, so no click ope
 
 The nine pages that differ:
 
-- Seven exist to test the current engine's internals. Their exit runs only when that engine calls one of its own functions, or one that nobody else calls, so it never starts under the prototype.
+- Seven exist to test the current engine's internals. Part of their exit runs only when that engine calls one of its own functions, or one that nobody else calls. On six of them the panel therefore never closes under the prototype. On the seventh, `aef292708c44`, the panel is hidden at once and only the return of focus waits for the call, so the prototype reports `FOCUS_NOT_RESTORED`.
 - One moves the panel for about 9 ms, between two frames. No picture shows it, and the prototype calls the exit silent.
 - One changes up to 20 pixels of a faint shadow. The current engine does not count that as feedback, and the prototype does.
 
@@ -184,9 +187,9 @@ The labels lean one way. 156 of the 162 pages have a focus-trap finding and 84 h
 
 The Firefox labels come from a run in which two of the 49 tests lost the browser, so 15 pages are missing.
 
-**Broken judges.** The run also replays 33 judges with one deliberate mistake each against the 309 traces. Every one was caught. The run exits with an error when a judge is missed, an answer is wrong, an answer is given without its evidence, or a rule is left open for a reason the page does not list.
+**Broken judges.** The run also replays 33 judges with one deliberate mistake each against the 309 traces. Every one was caught, but [three more that the fourth reviewer wrote](#what-the-fourth-review-broke) were not. The run exits with an error when a judge is missed, an answer is wrong, an answer is given without its evidence, or a rule is left open for a reason the page does not list.
 
-### What the reviews broke
+### What the first three reviews broke
 
 Each case is now in [`pages.ts`](../scripts/evidence-experiment/pages.ts). Where the cause allowed it, a relative that the reviewer did not use was added.
 
@@ -245,6 +248,35 @@ One fault was in the recorder and gave no wrong answer. The time limit for a pag
 
 The second and third reviews also found judges that the test runner should have rejected: one that never decides anything, one that decides only at 350 ms, and one that leaves every lost focus open. That is why each page now lists which rules may stay open, and why.
 
+### What the fourth review broke
+
+None of this is repaired. `run.ts misread` records the eleven pages again. In the last run all three engines gave every answer listed here.
+
+| Page | What the prototype says | What is true | Why |
+| --- | --- | --- | --- |
+| `opens-on-focus` | `FOCUS_NOT_MOVED_IN` violated | The click opened nothing, so the rule has no evidence | The panel is looked up once, before the trigger gets the focus |
+| `role-on-click` | `FOCUS_NOT_MOVED_IN` violated | Same. The panel was visible all along and only gets its role from the click | Same |
+| `leaves-after-565` | Focus trap violated | Focus was still inside after 500 ms, so the rule has no evidence | The look comes later than the rule says |
+| `combobox-detour` | `FOCUS_NOT_RESTORED` violated | Focus was in the text field before and after | The page's own listener moved the focus before the recorder read where it had been |
+| `closes-in-capture` | Nothing | Focus is lost | Same |
+| `back-after-565` | Focus trap held | Focus is outside for 565 ms after each Tab | Only the last look of the walk comes 500 ms after a key. In one of three runs Firefox gave the right answer |
+| `late-steps` | Focus trap held | The second Tab leaves the dialog | Same. Tab moves the focus 90 ms late, so the walk seems to have come round |
+| `swap-transparent` | Escape held | A copy with the same button stays open | 97% of the pixels were background, and the copy has none |
+| `clock-over-panel` | Escape held | The panel gave no feedback | Something else changed on top of the panel. WebKit left it open in three of four runs |
+| `sees-the-stamp` | Escape held | The panel gave no feedback | The page reacts to the recorder's own style sheet, and only silence is compared with the copy that has none |
+| A clipped `::after` | 0 px lost | 60 px lost | The measure recolors the panel, and the pseudo-element keeps its own color |
+
+The first three are errors without evidence and the fourth is a false error, and kiku must never give either. The others are misses.
+
+The review also found the following. We confirmed both on saved traces.
+
+- Two flashes of one frame each, 180 ms apart, count as one long change, because the judge measures from the first to the last.
+- The run accepts three more broken judges. One leaves a late focus return open, one asks no focus question when the panel closed after 300 to 380 ms, and one leaves every deadline open in Firefox and WebKit. The first two each lose three correct findings.
+
+**These have one cause.** The evidence table says which fact an answer needs. It does not say how the recorder may be wrong about that fact. Focus before the key, focus after Tab, the panel that opened, and a change of the panel are each read at one moment or one place, and the page can behave differently at another. Taking a fact away, as law 3 does, never shows that. Turning the judge round moved the trust from the judge to the recorder. It did not remove it.
+
+The number of such pages per review is not falling either: six, eight, ten and eleven. So we stopped repairing. A fifth round would probably find more of the same, and the pages that find them have to come from somewhere other than a reviewer's imagination.
+
 ## What this found in v0.1.16
 
 1. **A clipping error with the wrong explanation.** A header with `overflow: clip`, `overflow-clip-margin: 30px`, `transform: translate(0, 0)` and a height of 204 px contains a menu that spans rows 48 to 228. kiku reports `ANCESTOR_CLIPPING` with 24 px lost. Chromium paints the whole menu. This was confirmed in the bundled Chromium 159.0.8154.6, in full Chromium with a GPU, and in Google Chrome 159.0.8154.113. The engine asks `elementFromPoint`, and Chromium does not hit-test the strip it paints there. Nothing is lost from view, but the strip does not receive clicks. [Two tests](../tests/ancestor-clipping.test.ts) currently require this finding in every engine but Firefox. WebKit really does clip the menu, so the finding is correct there.
@@ -257,9 +289,11 @@ Whether finding 1 should disappear is a product decision. The recommendation is 
 
 ## Migration
 
-Each stage merges alone. No stage starts before the previous one passes. Code is deleted only in a stage of its own, so every other stage can be undone with a switch.
+Each stage merges alone. No stage starts before the previous one passes, except stage 1, which needs none of the others. Code is deleted only in a stage of its own, so every other stage can be undone with a switch.
 
-Four things are fixed before stage 2 starts, and CI reads all of them from the repository:
+**Stage 2 does not start until the prototype survives pages that nobody chose.** A generator in the repository combines how a panel opens, closes, moves focus and paints, with random times, sizes and neighbors. It writes the right answer into each page, so no oracle is needed. The causes of all four reviews are among its parts. The condition is 0 wrong answers, and no answer without evidence, on 1,000 new pages in each engine, with a seed drawn after the last change to the prototype. Zero in 1,000 still allows a rate of about 0.3%, so it is a lower bar than 0% and only the ticket to stage 2. The generator does not exist yet, and its cost is unknown.
+
+Four more things are fixed before stage 2 starts, and CI reads all of them from the repository:
 
 - **The corpus.** The known-answer pages, the 162 and 107 labelled pages, and the 20 open-source apps behind KIKU-R-77 and KIKU-R-78. The list of those apps is not in the repository today. Stage 2 begins by committing it, with one commit hash per app.
 - **The unit.** One rule on one trigger, in one viewport and engine.
@@ -269,16 +303,16 @@ Four things are fixed before stage 2 starts, and CI reads all of them from the r
 | Stage | Change | Passes when | Undo |
 | --- | --- | --- | --- |
 | 0 | Run `known` in CI, and add checks for laws 5 and 6. The misses of finding 5 are pages there already | The run exits with 0 in three engines, five times in a row | Delete the job |
-| 1 | Correct findings 1 to 4 above, one commit each | Chromium no longer claims lost pixels and WebKit still does. The `leak`, `cancel-timer`, `slides-out`, `clipped-away` and `clip-path` pages give no `ESCAPE_NOT_CLOSED`, `late-entry` gives no `FOCUS_NOT_MOVED_IN`, `wrapper-entry` gives neither that nor `FOCUS_TRAP_ESCAPE`, and `combobox` gives no `FOCUS_NOT_RESTORED`. No other finding changes | Revert that commit |
-| 2 | Record Escape and focus traces beside the current engine, in CI only | The difference file is complete. Against the reference file, the traces give no false error that v0.1.16 does not give, and leave no more units `unknown` than v0.1.16 does | Turn recording off |
+| 1 | Correct findings 1 to 4 above, one commit each | Chromium no longer claims lost pixels and WebKit still does. The `leak`, `cancel-timer`, `slides-out`, `clipped-away` and `clip-path` pages give no `ESCAPE_NOT_CLOSED`, `late-entry` gives no `FOCUS_NOT_MOVED_IN`, `wrapper-entry` gives neither that nor `FOCUS_TRAP_ESCAPE`, and `combobox` gives no `FOCUS_NOT_RESTORED`. These pages become ordinary tests of the current engine. No other finding changes | Revert that commit |
+| 2 | Record Escape and focus traces beside the current engine, in CI only | The difference file is complete. Against the reference file, the traces give no false error at all, and every unit that v0.1.16 answers rightly is still answered rightly, unit by unit | Turn recording off |
 | 3 | Let the judge decide Escape and focus findings behind a switch. The old timing code stays | Findings equal those of stage 2, and the median of five runs, alternating with the old code on the same machine and corpus, is at most 1.5x its time | Turn the switch off |
 | 4 | Delete the old timing code, one release after stage 3 | No finding changes on the corpus | Revert the deletion commit, then turn the switch off |
-| 5 | Measure clipping by pixels behind a switch, only when layout says a panel crosses an ancestor's clip | The difference file is complete for the 107 labelled pages in three engines, and the time limit of stage 3 holds | Turn the switch off |
+| 5 | Measure clipping by pixels behind a switch, only when layout says a panel crosses an ancestor's clip | The difference file is complete for the 107 labelled pages in three engines. Against the reference file there is no false error, and no confirmed clipping is lost. The time limit of stage 3 holds | Turn the switch off |
 | 6 | Delete the matching paint model, one release after stage 5 | No finding changes on the corpus | Revert the deletion commit, then turn the switch off |
-| 7 | Explore unmarked buttons in disposable pages behind a switch, and raise the limit of four there | Five shuffled orders give the same findings. In the same 20 apps, more than 29 widgets are found, and the reference file, extended by a person for the new widgets, counts 0 false errors and at most 9 false warnings | Turn the switch off, which restores both the shared page and the limit |
+| 7 | Explore unmarked buttons in disposable pages behind a switch, and raise the limit there from 4 to 20 | Five shuffled orders give the same findings. In the same 20 apps, more than 29 widgets are found, and the reference file, extended by a person for the new widgets, counts 0 false errors and at most 9 false warnings | Turn the switch off, which restores both the shared page and the limit |
 | 8 | Compare fixes check by check behind a switch, so one unfinished check no longer hides the whole delta | The saved traces of the six Headless UI pairs are compared once for each check, with that check turned `unknown`. Its delta must be `unknown`, never `fixed`, and no other delta may change | Turn the switch off, which restores the whole-page rule |
 
-**Stage 2 is the decision point, and today's prototype would fail it.** These gaps are known:
+**Today's prototype would fail stage 2 as well.** Beyond the wrong answers above, these gaps are known:
 
 - **Silence in Firefox and WebKit.** Chromium streams practically every frame, so there the recorder can show that an exit gave no feedback. The other two miss most frames, so the same exit stays `unknown`. Either stage 2 finds a complete stream for them, or the owner accepts that only Chromium reports a silent exit.
 - **Closes near the deadline.** An animation can end up to two frames late, so a close seen between 350 and about 400 ms stays open.
@@ -287,7 +321,7 @@ Four things are fixed before stage 2 starts, and CI reads all of them from the r
 - **A busy machine.** The longer the page goes without a look, the wider the interval and the more answers stay open.
 - **It is slow.** Nothing measured here shows that 1.5x is reachable. Stage 2 adds recording time to CI, so it needs its own parallel job.
 
-If stage 2 cannot meet its bar, stop. Stages 0 and 1 are useful without the rest.
+If stage 2 cannot meet its bar, stop. Stage 1 is useful without the rest.
 
 This differs from the reverted rewrite in three ways. Success is measured in replay time and listed differences, not lines. The old engine stays the authority until each check has been compared. Old code is deleted per check, after its replacement has shipped.
 
@@ -298,7 +332,8 @@ There is no database impact. Traces live in memory, or in files when CI saves th
 - **Real applications.** The prototype ran on test pages and small Headless UI builds, not on the 20 apps. Every probe reloads the page, so slow pages cost more. Stage 2 measures this.
 - **A heavily loaded machine.** The intervals assume that a timer is late by no more than the longest gap, and an animation by no more than two of the longest frames. That is an assumption about browsers, not a guarantee. The Firefox error above came from the same assumption with a smaller number.
 - **A second panel elsewhere.** The pictures are asked only about the place where the panel was. A copy that has no role, or sits in a closed shadow root or a child frame, and appears somewhere else is not noticed.
-- **Pages nobody thought of.** Three reviews found 24 wrong answers in a prototype that passed its own pages each time, and we found eleven more after that. The judge now has to name its evidence, so the next one should show up as a missing row in the table above, or as evidence that is not what it seems.
+- **Pages nobody thought of.** Four reviews found 35 pages with a wrong or unsupported answer in a prototype that passed its own pages each time, and we found eleven more between the third and the fourth. Expect more.
+- **The corrections after the fourth review.** This document, the `misread` pages and the changed stages 2, 5 and 7 have had no independent review.
 - **Very large viewports.** Above 2560 by 1600 pixels the prototype refuses. One copy at 3840 by 2160 streams about 600 MB of pictures, which took the browser down.
 - **Slow motion elsewhere.** The idle copy is watched for 640 ms. Something inside the panel that changes by itself once a second can still change during the close and count as feedback.
 - **Server state.** A disposable page does not undo a request the server accepted. The current guards on writes and logout must stay.
@@ -315,6 +350,7 @@ bun scripts/evidence-experiment/run.ts baseline    # seconds
 bun scripts/evidence-experiment/run.ts known       # about 8 minutes, three engines
 bun scripts/evidence-experiment/run.ts published   # about 30 seconds, three engines
 bun scripts/evidence-experiment/run.ts labelled    # about 8 minutes, Chromium
+bun scripts/evidence-experiment/run.ts misread     # about 1 minute, three engines
 ```
 
-`known` and `published` exit with an error when the prototype gives a wrong or unexpected answer. Wrong answers from the current engine are printed only. `labelled` runs in Chromium only. The Firefox and WebKit clipping figures came from the same measure in a throwaway script. The prototype is in [`scripts/evidence-experiment`](../scripts/evidence-experiment/run.ts). The npm package does not include it.
+`known` and `published` exit with an error when the prototype gives a wrong or unexpected answer. `misread` exits with an error when a listed page is no longer misread. Wrong answers from the current engine are printed only. `labelled` runs in Chromium only. The Firefox and WebKit clipping figures came from the same measure in a throwaway script. The prototype is in [`scripts/evidence-experiment`](../scripts/evidence-experiment/run.ts). The npm package does not include it.

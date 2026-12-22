@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled
+// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled | misread [engine...]
 // Reruns the measurements in docs/target-architecture.md. Nothing here ships in the package.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { BROWSER_PROBE_SCRIPT } from "../../src/browser-probe.ts";
 import { KikuOracleEngine } from "../../src/oracle.ts";
 import { measureClipping } from "./clip.ts";
 import { judge, type Verdict } from "./judge.ts";
-import { CLIPS, FADES, KNOWN, knownPage, type Known } from "./pages.ts";
+import { CLIPS, FADES, KNOWN, knownPage, MISREAD, MISREAD_CLIP, type Known } from "./pages.ts";
 import {
   tracePanel,
   type Copy,
@@ -761,7 +761,43 @@ function baseline() {
   }
 }
 
-const modes: Record<string, () => unknown> = { baseline, known, published, labelled };
+/**
+ * Records the pages of the fourth review that the prototype gets wrong, so the document's list can be checked. Some of them
+ * depend on timing, so an entry fails only when no engine gives the listed answer any longer.
+ */
+async function misread() {
+  const server = serve(path => {
+    const p = path === "/" ? undefined : MISREAD[Number(path.slice(1))];
+    return p && page(knownPage(p.how, String(p.ms)).replace("</script>", `;${p.add}</script>`));
+  });
+  const wrong = new Set<string>();
+  const measure = async (name: Engine) => {
+    const browser = await launch(name);
+    const got = await pool(MISREAD, name === "firefox" ? 1 : 4, async (p, i) =>
+      judge(await tracePanel(browser, `${server.url}${i}`, `${name} ${p.name}`, [800, 600])).find(
+        v => v.code === p.code,
+      ),
+    );
+    const tab = await browser.newPage();
+    await tab.setContent(MISREAD_CLIP.html);
+    const clip = await measureClipping(tab, "#m");
+    await browser.close();
+    for (const [i, p] of MISREAD.entries()) {
+      const says = got[i]?.state ?? "";
+      console.log(name, p.name, p.code, `says ${got[i]?.reason ?? (says || "nothing")}, truth ${p.truth}`);
+      if (says === p.says) wrong.add(p.name);
+    }
+    console.log(name, "clipped pseudo-element", `says ${clip.lostPx} px lost, truth ${MISREAD_CLIP.lost}`);
+    if (clip.lostPx === MISREAD_CLIP.says) wrong.add("clipped pseudo-element");
+  };
+  await Promise.all(engines.filter(e => e !== "firefox").map(measure));
+  if (engines.includes("firefox")) await measure("firefox");
+  server.stop(true);
+  for (const name of [...MISREAD.map(p => p.name), "clipped pseudo-element"])
+    if (!wrong.has(name)) fail(name, "is no longer misread, so correct the list");
+}
+
+const modes: Record<string, () => unknown> = { baseline, known, published, labelled, misread };
 if (!mode || !modes[mode] || engines.some(e => !(e in ENGINES)))
   throw new Error(`Usage: run.ts ${Object.keys(modes).join(" | ")} [engine...]`);
 await modes[mode]();

@@ -299,6 +299,119 @@ o.onclick=()=>{m.hidden=false;${["stay", "leaves-trigger", "late-entry"].include
 ${["stay", "leaves-trigger"].includes(how) ? "o" : how === "entry-stolen" ? "document" : "m"}.${on}=e=>{if(e.key==='Escape'){${FADES[how] ?? OTHERS[how]}}};${extra[how] ?? ""}</script></html>`;
 };
 
+/**
+ * Pages of the fourth review on which the prototype still gives a wrong answer. None is repaired. `misread` records them again and
+ * fails when no engine gives the wrong answer listed here any longer. `says` is empty when the rule is not asked at all.
+ */
+export const MISREAD: readonly {
+  readonly name: string;
+  readonly how: string;
+  readonly ms: number;
+  readonly add: string;
+  readonly code: string;
+  readonly truth: "held" | "violated" | "not asked" | "unknown";
+  readonly says: "held" | "violated" | "";
+}[] = [
+  // The click opens nothing, so there is no evidence about a panel that it opened.
+  ["opens-on-focus", "stay", 0, "o.onfocus=()=>m.hidden=false;o.onclick=null", OUTSIDE, "unknown", "violated"],
+  // The panel is there from the start and only gets its role from the click.
+  [
+    "role-on-click",
+    "stay",
+    0,
+    "m.hidden=false;m.removeAttribute('role');o.removeAttribute('aria-controls');o.onclick=()=>m.setAttribute('role','dialog')",
+    OUTSIDE,
+    "unknown",
+    "violated",
+  ],
+  // Focus stays inside for 565 ms after Tab, which is longer than the rule looks, and only then leaves.
+  [
+    "leaves-after-565",
+    "trap",
+    0,
+    "m.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();setTimeout(()=>x.focus(),565)}})",
+    ESCAPED,
+    "unknown",
+    "violated",
+  ],
+  // Focus is outside for 565 ms after every Tab.
+  [
+    "back-after-565",
+    "trap",
+    0,
+    "m.addEventListener('keydown',e=>{if(e.key==='Tab'){x.focus();setTimeout(()=>m.firstChild.focus(),565)}})",
+    ESCAPED,
+    "violated",
+    "held",
+  ],
+  // Tab goes from the first button to the second and then out of the dialog, 90 ms late each time.
+  [
+    "late-steps",
+    "trap",
+    0,
+    "m.append(m.firstChild.cloneNode(true));m.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();const to=e.target===m.firstChild?m.lastChild:x;setTimeout(()=>to.focus(),90)}})",
+    ESCAPED,
+    "violated",
+    "held",
+  ],
+  // The page's own capture listener runs before the recorder's and moves focus first.
+  [
+    "combobox-detour",
+    "combobox",
+    0,
+    "window.addEventListener('keydown',e=>{if(e.key==='Escape'){const i=document.activeElement;o.focus();setTimeout(()=>i.focus(),30)}},true)",
+    LOST,
+    "not asked",
+    "violated",
+  ],
+  [
+    "closes-in-capture",
+    "never",
+    0,
+    "window.addEventListener('keydown',e=>{if(e.key==='Escape'){m.hidden=true;x.focus()}},true)",
+    LOST,
+    "violated",
+    "",
+  ],
+  // The copy keeps its button, but most of the panel was background.
+  [
+    "swap-transparent",
+    "swap-roleless",
+    0,
+    "m.style.cssText='width:400px;height:300px;background:blue';const r=m.replaceWith;m.replaceWith=c=>{c.style.background='transparent';c.style.border='0';r.call(m,c)}",
+    LATE,
+    "violated",
+    "held",
+  ],
+  // The clock that ticks lies over the panel and does not belong to it.
+  [
+    "clock-over-panel",
+    "clock-ticks",
+    200,
+    "x.style.cssText='position:absolute;top:72px;left:130px;z-index:4'",
+    LATE,
+    "violated",
+    "held",
+  ],
+  // Only the recorder's own style sheet makes this page respond.
+  [
+    "sees-the-stamp",
+    "silent",
+    200,
+    "m.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.adoptedStyleSheets.length)m.style.background='red'})",
+    LATE,
+    "violated",
+    "held",
+  ],
+].map(([name, how, ms, add, code, truth, says]) => ({ name, how, ms, add, code, truth, says }) as never);
+
+/** The lower 60 px are painted by a pseudo-element with its own color, which the measure does not follow. It reports 0. */
+export const MISREAD_CLIP = {
+  lost: 60,
+  says: 0,
+  html: "<!doctype html><title>t</title><style>#m{position:relative;width:100px;height:100px;background:black}#m::after{content:'';position:absolute;left:0;top:40px;width:100px;height:60px;background:red}</style><div style='overflow:clip;height:40px'><div id=m></div></div>",
+};
+
 /** Panels under a clip, with the thickness in CSS pixels that the page really loses. `null` means it cannot be measured. */
 export const CLIPS: readonly { name: string; lost: number | null; html: string }[] = [
   ["opaque", 60, "", ""],
