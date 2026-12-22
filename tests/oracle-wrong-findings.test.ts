@@ -153,4 +153,16 @@ for (const browser of browsers) {
       { modal: true, wrap: ['<main tabindex="-1"><button>Outside</button>', "</main>"], on: "document", escape: "shut()", enter: "panel.parentNode.focus()", setup: around },
       ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"]);
   });
+
+  describe(`${browser}: focus that never left a text field needs no return`, () => {
+    const field = { before: '<input id="field" aria-label="City">', on: "document" as const, enter: "field.focus()", setup: "const field = document.getElementById('field'); trigger.onmousedown = e => e.preventDefault();" };
+    check("the field keeps the focus while its list opens and closes",
+      { ...field, escape: "panel.hidden = true;" }, []);
+    check("Escape moves the focus out of the field",
+      { ...field, escape: "panel.hidden = true; after.focus();" }, ["FOCUS_NOT_RESTORED"]);
+    check("the focus stays on an unrelated button",
+      { on: "document", enter: "after.focus()", escape: "panel.hidden = true;" }, ["FOCUS_NOT_RESTORED"]);
+    check("the list held the focus and Escape gives it to the field",
+      { ...field, enter: "panel.firstElementChild.focus()", escape: "panel.hidden = true; field.focus();" }, ["FOCUS_NOT_RESTORED"]);
+  });
 }

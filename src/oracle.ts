@@ -7063,7 +7063,7 @@ declare global {
         { stillOpen: boolean; focusRestored: boolean } | { reason: "escape-observation-timeout" | "escape-key-not-delivered" }
       > | { reason: "escape-observation-timeout" | "escape-key-not-delivered" };
       observeEscapeFocus: (windowMs: number, availableMs: number) => Promise<
-        { status: "restored"; elapsedMs: number } | { status: "not-restored" | "timeout" }
+        { status: "restored"; elapsedMs: number } | { status: "not-restored" | "kept" | "timeout" }
       >;
       waitEscapePendingMotion: (availableMs: number) => Promise<void>;
       settleEscapeMotion: (budgetMs: number) => Promise<{
