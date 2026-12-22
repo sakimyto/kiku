@@ -44,19 +44,21 @@ async function mask(page: Page, box: { x: number; y: number; width: number; heig
   return { width: a.width, height: a.height, share };
 }
 type Mask = Awaited<ReturnType<typeof mask>>;
-/** Below this a pixel cannot be told from blending noise. */
+/** Below this strength a pixel cannot be told from blending noise. */
 const FAINT = 16;
 
-/** Side of the largest square that fits in the lost region: a strip k px thick scores k. */
-function thickness(full: Mask, seen: Mask) {
+/**
+ * Side of the largest square that fits in the lost region: a strip k px thick scores k.
+ * Lost means that the clip took away at least half of what this pixel shows without it. Pixels weaker than `floor` are ignored.
+ */
+function thickness(full: Mask, seen: Mask, floor: number) {
   const { width: w, height: h } = full,
     dp = new Uint16Array(w * h);
   let best = 0;
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      // Lost means that the clip took away at least half of what this pixel shows without it.
-      if (full.share[i]! < FAINT || seen.share[i]! * 2 >= full.share[i]!) continue;
+      if (full.share[i]! < floor || seen.share[i]! * 2 >= full.share[i]!) continue;
       dp[i] = x && y ? 1 + Math.min(dp[i - 1]!, dp[i - w]!, dp[i - w - 1]!) : 1;
       if (dp[i]! > best) best = dp[i]!;
     }
@@ -219,17 +221,22 @@ export async function measureClipping(page: Page, panelSel: string): Promise<Cli
   if (!(await lift(all))) return { status: "unknown", reason: "layout-moved", lostPx: 0, by: null, shots };
   const full = await mask(page, box);
   shots += 2;
-  if (!full.share.some(v => v >= FAINT))
-    return { status: "unknown", reason: "panel-too-faint", lostPx: 0, by: null, shots };
-  const lostPx = thickness(full, actual);
-  // A picture of the viewport shows no loss beyond it, so "nothing lost" needs the whole panel in view.
-  const whole =
-    setup.box.x > -1 &&
-    setup.box.y > -1 &&
-    setup.box.x + setup.box.w < setup.vw + 1 &&
-    setup.box.y + setup.box.h < setup.vh + 1;
-  if (lostPx <= 2 && !whole) return { status: "unknown", reason: "partly-outside-viewport", lostPx, by: null, shots };
-  if (lostPx <= 2) return { status: "measured", lostPx, by: null, shots };
+  const gone = (seen: Mask, floor: number) => thickness(full, seen, floor);
+  const strongest = full.share.reduce((a, b) => Math.max(a, b), 0),
+    unknown = (reason: string, lostPx = 0) => ({ status: "unknown" as const, reason, lostPx, by: null, shots });
+  if (strongest < FAINT) return unknown("panel-too-faint");
+  // Half as strong as the panel itself leaves out its blended edge pixels.
+  const solid = strongest / 2,
+    lostPx = gone(actual, solid);
+  if (lostPx <= 2) {
+    // A blended edge is one pixel wide on each side. A thicker loss of weak pixels is a loss this measure cannot size.
+    if (gone(actual, FAINT) > 4) return unknown("faint-part-lost", lostPx);
+    // A picture of the viewport shows no loss beyond it, so "nothing lost" needs the whole panel in view.
+    const { x, y, w, h } = setup.box;
+    if (x <= -1 || y <= -1 || x + w >= setup.vw + 1 || y + h >= setup.vh + 1)
+      return unknown("partly-outside-viewport", lostPx);
+    return { status: "measured", lostPx, by: null, shots };
+  }
   let by = { selector: setup.clippers[0]!, lostPx };
   if (all.length > 1) {
     let best = -1;
@@ -237,7 +244,7 @@ export async function measureClipping(page: Page, panelSel: string): Promise<Cli
       if (!(await lift(all.filter(j => j !== i)))) continue;
       const one = await mask(page, box);
       shots += 2;
-      const t = thickness(full, one);
+      const t = gone(one, solid);
       if (t > best) {
         best = t;
         by = { selector: setup.clippers[i]!, lostPx: t };

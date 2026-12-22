@@ -453,12 +453,12 @@ async function labelled() {
       );
     }
     console.log("the current engine on the same pages", { seconds: currentSeconds, checks: "all of its checks" });
-    const changed = owned.flatMap((t, i) => (JSON.stringify(t) === JSON.stringify(again[i]) ? [] : [t.page]));
-    console.log(
-      "owned clock recorded twice",
-      { pages: owned.length, identical: owned.length - changed.length },
-      changed,
-    );
+    const json = (x: unknown) => JSON.stringify(x);
+    console.log("owned clock recorded twice", {
+      pages: owned.length,
+      "same trace": owned.filter((t, i) => json(t) === json(again[i])).length,
+      "same verdicts": owned.filter((t, i) => json(judge(t)) === json(judge(again[i]!))).length,
+    });
     // A rule change reads the saved traces from disk and judges them again.
     const saved = join(dir, "traces.json");
     writeFileSync(saved, JSON.stringify(traces));

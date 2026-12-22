@@ -74,6 +74,8 @@
   };
   pulse();
   const call = (fn, args) => {
+    const since = now,
+      playing = [...adopted];
     try {
       typeof fn === "function" ? fn(...args) : (0, eval)(String(fn));
     } catch (e) {
@@ -81,6 +83,8 @@
         throw e;
       });
     }
+    // A busy-wait moves the clock, and animations that were already playing move with it. New ones start on the next frame.
+    if (now > since) advance(now - since, playing);
   };
   const turn = () => new Promise(r => real.setTimeout(r, 0));
   const flush = async () => {
@@ -108,8 +112,8 @@
     real.raf(watch);
   };
   real.raf(watch);
-  const advance = dt => {
-    for (const a of adopted) {
+  const advance = (dt, playing = adopted) => {
+    for (const a of playing) {
       if (a.playState === "idle" || a.playState === "finished") {
         adopted.delete(a);
         continue;

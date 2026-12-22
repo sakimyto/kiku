@@ -40,6 +40,9 @@ const OTHERS: Record<string, string> = {
   "burn-message": "const c=new MessageChannel();c.port1.onmessage=()=>{burn();shut()};c.port2.postMessage(0)",
   "burn-after": "shut();burn()",
   network: "m.style.opacity='0.5';fetch('/wait/'+D).then(shut)",
+  // The page is busy from D - 60 to D + 40 ms on its own clock while a fade of D ms plays, so the close comes at D + 40.
+  "busy-fade":
+    "const t=performance.now();setTimeout(()=>{while(performance.now()-t<D+40);},D-60);m.animate([{opacity:1},{opacity:0}],D).finished.then(shut)",
   // The second callback is cancelled by the first, which is due at the same instant.
   "cancel-frame": "requestAnimationFrame(()=>{cancelAnimationFrame(id);shut()});const id=requestAnimationFrame(reopen)",
   "cancel-timer": "setTimeout(()=>{clearTimeout(id);shut()},D);const id=setTimeout(()=>{shut();reopen()},D)",
@@ -71,6 +74,8 @@ export const KNOWN: readonly Known[] = [
   { how: "burn-message", ms: 600, want: LATE, reason: "page-blocked" },
   { how: "burn-after", ms: 600, want: LATE, reason: "page-blocked" },
   { how: "network", ms: 200, want: "", reason: "waited-on-network" },
+  { how: "busy-fade", ms: 260, want: "" },
+  { how: "busy-fade", ms: 385, want: LATE },
   { how: "cancel-frame", ms: 0, want: "" },
   { how: "cancel-timer", ms: 20, want: "" },
   { how: "swap-same-id", ms: 0, want: LATE },
@@ -107,6 +112,7 @@ export const CLIPS: readonly { name: string; lost: number | null; html: string }
   ["panel at 40% opacity", 60, "", "opacity:.4"],
   ["ancestor at 40% opacity", 60, "opacity:.4", ""],
   ["ancestor at 2% opacity", null, "opacity:.02", ""],
+  ["lost part at 20% opacity", null, "", "mask-image:linear-gradient(#000 35px,rgb(0 0 0/.2) 35px)"],
   ["not clipped", 0, "height:200px", ""],
   ["below the viewport", null, "margin-top:2000px", ""],
 ].map(([name, lost, outer, panel]) => ({
