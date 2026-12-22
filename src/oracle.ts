@@ -4925,11 +4925,11 @@ export class KikuOracleEngine {
           ) {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, entry, extraFrames, graceMs }) => {
+            const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, entry, graceMs }) => {
               // The Tab walk may have left focus outside the dialog. Escape is reported as the key after the click.
               if (entry && panel && !window.__kikuProbe.isFocusInside(panel)) (entry as HTMLElement).focus({ preventScroll: true });
-              return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs);
-            }, { ...escapeTarget, panel: inspection.panelSelector, entry: entryFocus ?? null, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
+              return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, 2, graceMs);
+            }, { ...escapeTarget, panel: inspection.panelSelector, entry: entryFocus ?? null, graceMs: escapeFrameGrace() });
             await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation();

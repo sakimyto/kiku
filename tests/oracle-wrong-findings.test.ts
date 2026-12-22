@@ -70,4 +70,11 @@ for (const browser of browsers) {
     check("a dialog that lets Tab out and ignores Escape has both errors",
       { modal: true, escape: "" }, ["ESCAPE_NOT_CLOSED", "FOCUS_TRAP_ESCAPE"]);
   });
+
+  describe(`${browser}: a close within three frames is not late`, () => {
+    check("the first of two timers due together cancels the second",
+      { escape: "setTimeout(() => { clearTimeout(id); shut(); }, 20); const id = setTimeout(() => { panel.hidden = false; }, 20);" }, []);
+    check("a close after 200 ms without feedback is reported",
+      { escape: "setTimeout(shut, 200);" }, ["ESCAPE_NOT_CLOSED"]);
+  });
 }
