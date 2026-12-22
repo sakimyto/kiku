@@ -5006,7 +5006,7 @@ export class KikuOracleEngine {
             if (secondLook && (tabbedOut || !secondLook.asks.has("escape") || !(await isStillOpen()))) return;
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
-              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: 2, graceMs: escapeFrameGrace() });
+              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "chromium" ? 0 : 2, graceMs: escapeFrameGrace() });
             await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation();
