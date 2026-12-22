@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Give a dialog up to 500 ms to take focus before reporting `FOCUS_NOT_MOVED_IN` while a timer or animation of the opening is under way. Accept focus on an element around the dialog when that element shows nothing else. A check that runs out of time is reported as partial with `focus-entry-timeout`.
 - Treat an overlay as closed once Escape has moved it off the screen or clipped it away, unless the page still marks it as open. Off-canvas menus that slide out no longer get `ESCAPE_NOT_CLOSED`.
 - Look at an overlay for three frames after Escape in every browser, as WebKit already did. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms.
 - Check Escape again on a fresh page, without Tab, when a dialog let Tab out and then ignored Escape. Such a dialog was also reported as `ESCAPE_NOT_CLOSED` when Escape only missed it because the focus was outside.

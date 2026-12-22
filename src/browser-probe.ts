@@ -12683,10 +12683,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return triggerSelector || null;
   }
 
+  // Some libraries focus the element around a dialog. That is as good as the dialog when the element shows nothing
+  // else. Empty boxes such as a backdrop may stand beside the dialog. Text, controls and embedded content may not.
+  function holdsOnlyDialog(el, panel) {
+    if (el === document.body || el === document.documentElement || !composedContains(el, panel)) return false;
+    const isEmptyBox = (node) => /^(?:DIV|SPAN)$/.test(node.tagName) &&
+      !node.matches('[tabindex], [contenteditable], [role]:not([role="presentation"]):not([role="none"])');
+    const showsText = (node) => textParts(node).some(({ rect }) => rect.width > 0 && rect.height > 0) ||
+      generatedNames.some((name) => {
+        const cs = getComputedStyle(node, name);
+        const { text, hasNonString } = parsePseudoContent(cs);
+        return hasGeneratedBox(cs) && (hasNonString || text.trim());
+      });
+    // An element with display: contents has no box, but its text shows.
+    const isAllowed = (node) => {
+      if (composedContains(panel, node)) return true;
+      if (getComputedStyle(node).display === "contents") return !showsText(node);
+      return !isVisible(node) || !isComposedVisible(node) || (!showsText(node) && (composedContains(node, panel) || isEmptyBox(node)));
+    };
+    return !showsText(el) && collectShadowRoots(el, true).every((root) =>
+      (root === el || textParts(root).every(({ rect }) => rect.width === 0)) && Array.from(root.querySelectorAll("*")).every(isAllowed));
+  }
+
   function focusTrapState(panelSelector) {
     const panel = queryComposedSelector(panelSelector);
     const active = resolveDeepActiveElement() || document.activeElement;
     if (panel && active && composedContains(panel, active)) return "inside";
+    if (panel && active && panel.matches('dialog, [role="dialog"], [role="alertdialog"]') && holdsOnlyDialog(active, panel)) return "inside";
     const isRoot = active === document.body || active === document.documentElement;
     const isNativeModal = Boolean(panel && typeof panel.matches === "function" && panel.matches(":modal"));
     const rootIsInert = Boolean(isRoot && (isNativeModal || (typeof active.closest === "function" && active.closest("[inert]"))));
@@ -12697,6 +12720,33 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isFocusInside(panelSelector) {
     return focusTrapState(panelSelector) === "inside";
+  }
+
+  // Focus often moves in when an opening transition or a timer ends, and may move out again. Where it is counts once
+  // nothing is under way for two frames, or at the end of the window. Timers and animations that end later are left
+  // out. Without tracked timers the whole window is watched. "gone" means that the panel closed by itself.
+  async function waitForFocusInside(panelSelector, windowMs, availableMs, tracksTimers) {
+    const start = performance.now();
+    const endsInTime = (animation) => {
+      const end = animation.effect?.getComputedTiming().endTime;
+      const left = (end - animation.currentTime) / Math.abs(animation.playbackRate);
+      return animation.playState === "running" && performance.now() + left <= start + windowMs;
+    };
+    for (let quietFrames = 0; ;) {
+      const place = isFocusInside(panelSelector) ? "inside" : "outside";
+      const elapsed = performance.now() - start;
+      if (!queryComposedSelector(panelSelector)?.getClientRects().length) return "gone";
+      if (quietFrames >= 2 || elapsed >= windowMs) return place;
+      const roots = new Set([document, queryComposedSelector(panelSelector)?.getRootNode() ?? document]);
+      const quiet = tracksTimers && window.__kikuKeyProbeControl?.("read", start + windowMs).pending === 0 &&
+        ![...roots].some((root) => root.getAnimations?.().some(endsInTime));
+      if (elapsed >= availableMs) return quiet || place === "inside" ? place : "timeout";
+      quietFrames = quiet ? quietFrames + 1 : 0;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, Math.min(50, Math.min(windowMs, availableMs) - elapsed));
+        requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+      });
+    }
   }
 
   function isFocusOnTrigger(triggerSelector) {
@@ -14670,6 +14720,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     getReadableSelector,
     focusTrapState,
     isFocusInside,
+    waitForFocusInside,
     resolveDeepActiveElement,
     isFocusOnTrigger,
     isStillOpen,

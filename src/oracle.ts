@@ -2525,9 +2525,9 @@ export class KikuOracleEngine {
         // schedule descendants during its callback and microtask checkpoint.
         const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
         let keyProbeScheduled = 0;
-        const keyProbeTimers = new Set<number>();
+        const keyProbeTimers = new Map<number, number>();
         const keyProbeInFlight = new Set<symbol>();
-        window.__kikuKeyProbeControl = (action) => {
+        window.__kikuKeyProbeControl = (action, dueBy = Infinity) => {
           if (action === "start" || action === "stop") keyTimerOrigin = undefined;
           if (action === "start") {
             keyProbeActive = true;
@@ -2543,7 +2543,7 @@ export class KikuOracleEngine {
           }
           return {
             scheduled: keyProbeScheduled,
-            pending: keyProbeTimers.size + keyProbeInFlight.size,
+            pending: Array.from(keyProbeTimers.values()).filter((due) => due <= dueBy).length + keyProbeInFlight.size,
           };
         };
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
@@ -2591,7 +2591,7 @@ export class KikuOracleEngine {
             if (trackStartup && timer) timers.set(id, timer);
             if (trackKeyProbe) {
               keyProbeScheduled++;
-              keyProbeTimers.add(id);
+              keyProbeTimers.set(id, performance.now() + numericDelay);
             }
             return id;
           },
@@ -3806,12 +3806,13 @@ export class KikuOracleEngine {
         return undefined;
       };
 
-      type PanelAction = "nested" | "escape" | "cleanup";
+      type PanelAction = "entry" | "nested" | "escape" | "cleanup";
       type TabCheck = { id: string; generation: number; node: JSHandle<Element | null>; document: number; load: PageLoadState };
       type WidgetFinding = [...Parameters<typeof addFinding>, TabCheck?];
       const lateTabs = new Map<TabCheck, Parameters<typeof addFinding>>();
       let generation = 0;
       let previousTabGroup = 0;
+      const focusStaysOut = new Set<string>();
       const needCleanConfirmation: Array<[string, Parameters<typeof addFinding>]> = [];
       type Observation = {
         id: string;
@@ -3822,6 +3823,7 @@ export class KikuOracleEngine {
         escapeOnly: boolean;
         escapeAnswered: () => void;
         requestEscapeOnly: () => void;
+        requestReplay: () => void;
       };
       type ParentOverlayContext = {
         triggerSelector: string;
@@ -4232,6 +4234,9 @@ export class KikuOracleEngine {
           }
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
+        // A combobox check in between uses the same timer tracking for itself.
+        const tracksOpening = overlay && w.kind !== "combobox" &&
+          await page.evaluate(() => Boolean(window.__kikuKeyProbeControl?.("start"))).catch(() => false);
         try {
           await click();
         } catch (error) {
@@ -4264,7 +4269,10 @@ export class KikuOracleEngine {
             return;
           }
         }
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => {
+          window.__kikuKeyProbeControl?.("seal");
+          r();
+        })));
         sample.totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
 
@@ -4765,18 +4773,27 @@ export class KikuOracleEngine {
 
           let entryFocus: JSHandle<Element | null> | undefined;
           if (panelRole === "dialog" && inspection.panelSelector) {
-            if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
-              await page.evaluate(
-                () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-              );
-              if (!(await onWidgetDocument())) return;
-              inspection.focusInsidePanel = await page.evaluate(
-                (ps) => window.__kikuProbe.isFocusInside(ps),
-                inspection.panelSelector
-              );
-            }
-            notePanelCheck("entry", !inspection.focusInsidePanel);
+            let entryObserved = true;
+            let dismissed = false;
             if (!inspection.focusInsidePanel) {
+              if (depth === 1 && !(await beforeAction("entry"))) return;
+              // A replay must not wait again for focus that never came, or the page may navigate again first.
+              const entry = focusStaysOut.has(observation.id) ? "outside" : await page.evaluate(
+                ({ panel, availableMs, tracksTimers }) => window.__kikuProbe?.waitForFocusInside(panel, 500, availableMs, tracksTimers),
+                { panel: inspection.panelSelector, availableMs: Math.max(0, Math.floor(remaining() - 50)), tracksTimers: tracksOpening }
+              ).catch(async (error) => {
+                if (await onWidgetDocument()) throw error;
+                return "navigated" as const;
+              }) ?? "navigated";
+              dismissed = entry === "navigated" || entry === "gone" || !(await onWidgetDocument());
+              inspection.focusInsidePanel = !dismissed && entry === "inside";
+              entryObserved = dismissed || entry !== "timeout";
+              if (!entryObserved) partialReasons.add("focus-entry-timeout");
+              else if (!inspection.focusInsidePanel && depth === 1) focusStaysOut.add(observation.id);
+              if (entry === "gone" && depth === 1) observation.requestReplay();
+            }
+            if (entryObserved) notePanelCheck("entry", !inspection.focusInsidePanel);
+            if (entryObserved && !inspection.focusInsidePanel) {
               record(
                 {
                   code: "FOCUS_NOT_MOVED_IN",
@@ -4796,7 +4813,10 @@ export class KikuOracleEngine {
               );
             }
 
-            if (!observation.escapeOnly && (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal)) {
+            if (dismissed) return;
+            if (!entryObserved) {
+              // Without knowing where focus settles, a Tab walk proves nothing.
+            } else if (!observation.escapeOnly && (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal)) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               if (inspection.focusInsidePanel) entryFocus = await page.evaluateHandle(() => window.__kikuProbe.resolveDeepActiveElement());
@@ -5301,6 +5321,7 @@ export class KikuOracleEngine {
           let candidateTrigger: string | undefined;
           let openedDialog = false;
           const direct = replay && escapeOnly.has(widget);
+          let again = false;
           let escapeAnswered = false;
           try {
             const match = await resolveWidget(widget, pass);
@@ -5328,6 +5349,7 @@ export class KikuOracleEngine {
               escapeOnly: direct,
               escapeAnswered: () => { escapeAnswered = true; },
               requestEscapeOnly: () => { escapeOnly.add(widget); },
+              requestReplay: () => { again = true; },
               beforeAction: async (next) => {
                 action = next;
                 if (replay && retry.get(widget) === next && pending.length) {
@@ -5356,11 +5378,15 @@ export class KikuOracleEngine {
                   : window.__kikuTargetsImpaired!(index);
               }, { sel: candidateTrigger, openedDialog, index: speculativeWidgets.indexOf(widget) });
             }
+            if (again) {
+              pending.length = 0;
+              panelChecks.clear();
+            }
             publish();
             earlierClick = true;
             // The dialog may not open a second time, and then the Escape answer stays unknown.
             if (direct && !escapeAnswered) partialReasons.add("widget-unavailable");
-            if (!direct && escapeOnly.has(widget)) {
+            if (again || (!direct && escapeOnly.has(widget))) {
               if (replay || speculative) await runPass("replay", [widget]);
               else queueReplay();
             }
@@ -6997,7 +7023,8 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
-    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
+    /** `dueBy` leaves out timers that fire after that time. */
+    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop", dueBy?: number) => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
     __kikuSpeculativePhase?: boolean;
     __kikuNoteScriptCookie?: (name: string, value: string | null) => Promise<void>;
@@ -7093,6 +7120,7 @@ declare global {
       getReadableSelector: (selector: string) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
+      waitForFocusInside: (panelSelector: string, windowMs: number, availableMs: number, tracksTimers: boolean) => Promise<"inside" | "outside" | "gone" | "timeout">;
       resolveDeepActiveElement: () => Element | null;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
