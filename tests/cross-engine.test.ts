@@ -410,12 +410,14 @@ test("Firefox recovers a timed-out overlay click only when delivery permits it",
     });
   </script></body>`);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(markup, { headers: { "content-type": "text/html" } }) });
-  const attempts = new Map<string, number>();
+  // Focus never enters this dialog, so a second look opens it again in a context of its own.
+  const visits: { path: string; attempts: number }[] = [];
   try {
     const browser = await engine.ensureBrowser<playwright.Browser>();
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async options => {
       const context = await newContext(options);
+      let visit: (typeof visits)[number] | undefined;
       context.on("page", page => {
         const locate = page.locator.bind(page);
         page.locator = (selector, options) => {
@@ -427,9 +429,8 @@ test("Firefox recovers a timed-out overlay click only when delivery permits it",
             target.click = async options => {
               if (await target.getAttribute("id") !== "picker") return click(options);
               const path = new URL(page.url()).pathname;
-              const n = (attempts.get(path) ?? 0) + 1;
-              attempts.set(path, n);
-              if (n > 1) return click(options);
+              if (!visit) visits.push(visit = { path, attempts: 0 });
+              if (++visit.attempts > 1) return click(options);
               if (path === "/click-delivered") await click(options);
               if (path === "/pointer-delivered") await target.dispatchEvent("mousedown", { button: 0 });
               throw Object.assign(new Error("Controlled driver timeout"), { name: "TimeoutError" });
@@ -441,14 +442,14 @@ test("Firefox recovers a timed-out overlay click only when delivery permits it",
       });
       return context;
     };
-    for (const [path, count, expectedReason] of [
-      ["/no-delivery", 2, null],
-      ["/click-delivered", 1, null],
-      ["/pointer-delivered", 1, "trigger-click-failed"],
+    for (const [path, attempts, expectedReason] of [
+      ["/no-delivery", [2, 2], null],
+      ["/click-delivered", [1, 1], null],
+      ["/pointer-delivered", [1], "trigger-click-failed"],
     ] as const) {
       const report = await engine.verify({ url: new URL(path, server.url).href, viewports: ["1280x800"], timeoutBudgetMs: 10_000 });
-      expect({ attempts: attempts.get(path), reason: report.partialReasons?.[0] ?? null }, path)
-        .toEqual({ attempts: count, reason: expectedReason });
+      expect({ attempts: visits.filter(v => v.path === path).map(v => v.attempts), reason: report.partialReasons?.[0] ?? null }, path)
+        .toEqual({ attempts: [...attempts], reason: expectedReason });
       if (!expectedReason) expect(report.summary.statesExplored, path).toBeGreaterThan(1);
     }
   } finally {

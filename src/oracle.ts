@@ -2536,9 +2536,9 @@ export class KikuOracleEngine {
         // schedule descendants during its callback and microtask checkpoint.
         const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
         let keyProbeScheduled = 0;
-        const keyProbeTimers = new Set<number>();
+        const keyProbeTimers = new Map<number, number>();
         const keyProbeInFlight = new Set<symbol>();
-        window.__kikuKeyProbeControl = (action) => {
+        window.__kikuKeyProbeControl = (action, dueBy = Infinity) => {
           if (action === "start" || action === "stop") keyTimerOrigin = undefined;
           if (action === "start") {
             keyProbeActive = true;
@@ -2554,7 +2554,7 @@ export class KikuOracleEngine {
           }
           return {
             scheduled: keyProbeScheduled,
-            pending: keyProbeTimers.size + keyProbeInFlight.size,
+            pending: Array.from(keyProbeTimers.values()).filter((due) => due <= dueBy).length + keyProbeInFlight.size,
           };
         };
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
@@ -2602,7 +2602,7 @@ export class KikuOracleEngine {
             if (trackStartup && timer) timers.set(id, timer);
             if (trackKeyProbe) {
               keyProbeScheduled++;
-              keyProbeTimers.add(id);
+              keyProbeTimers.set(id, performance.now() + numericDelay);
             }
             return id;
           },
@@ -4244,6 +4244,8 @@ export class KikuOracleEngine {
           }
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
+        const tracksOpening = secondLook !== undefined &&
+          await page.evaluate(() => Boolean(window.__kikuKeyProbeControl?.("start"))).catch(() => false);
         try {
           await click();
         } catch (error) {
@@ -4276,7 +4278,10 @@ export class KikuOracleEngine {
             return;
           }
         }
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+        await page.evaluate((opening) => new Promise((r) => requestAnimationFrame(() => {
+          if (opening) window.__kikuKeyProbeControl?.("seal");
+          r(null);
+        })), tracksOpening);
         sample.totalStatesExplored++;
         if (!(await onWidgetDocument())) return;
 
@@ -4781,7 +4786,13 @@ export class KikuOracleEngine {
 
           let tabbed = false;
           if (panelRole === "dialog" && inspection.panelSelector) {
-            if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
+            if (secondLook && !inspection.focusInsidePanel) {
+              inspection.focusInsidePanel = await page.evaluate(
+                ({ panel, availableMs, tracksTimers }) => window.__kikuProbe.waitForFocusInside(panel, 500, availableMs, tracksTimers),
+                { panel: inspection.panelSelector, availableMs: Math.max(0, Math.floor(remaining() - 50)), tracksTimers: tracksOpening }
+              );
+              if (!(await onWidgetDocument())) return;
+            } else if (!inspection.focusInsidePanel && activeBrowser === "webkit" && remaining() > 50) {
               await page.evaluate(
                 () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
               );
@@ -4791,31 +4802,33 @@ export class KikuOracleEngine {
                 inspection.panelSelector
               );
             }
-            notePanelCheck("entry", !inspection.focusInsidePanel);
-            if (!inspection.focusInsidePanel) {
-              record(
-                {
-                  code: "FOCUS_NOT_MOVED_IN",
-                  severity: "error",
-                  target: {
-                    selector: inspection.panelSelector,
-                    role: "dialog",
-                    textPreview: w.textPreview,
-                    sourceHint: w.sourceHint,
-                    classes: [],
-                  },
-                  measured: { focusInsidePanel: 0 },
-                  cause: "Focus did not move inside opened dialog panel",
+            const enteredInTime = inspection.focusInsidePanel;
+            const entryKey = notePanelCheck("entry", !enteredInTime);
+            if (!enteredInTime) {
+              const finding: RawFinding = {
+                code: "FOCUS_NOT_MOVED_IN",
+                severity: "error",
+                target: {
+                  selector: inspection.panelSelector,
+                  role: "dialog",
+                  textPreview: w.textPreview,
+                  sourceHint: w.sourceHint,
+                  classes: [],
                 },
-                vp.label,
-                statePath
-              );
+                measured: { focusInsidePanel: 0 },
+                cause: "Focus did not move inside opened dialog panel",
+              };
+              doubt("entry", finding, entryKey);
+              record(finding, vp.label, statePath);
+            } else {
+              secondLook?.passed.add("entry");
             }
 
             if (secondLook && !secondLook.asks.has("trap")) {
               // Tab may move the focus out of the dialog, and then Escape would start from there.
             } else if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
               tabbed = true;
+              let trapKey = "";
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -4849,7 +4862,7 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
-                notePanelCheck("backward", escaped);
+                trapKey = notePanelCheck("backward", escaped);
               }
               if (!escaped) {
                 for (let t = 0; t < tabs; t++) {
@@ -4861,29 +4874,30 @@ export class KikuOracleEngine {
                     break;
                   }
                 }
-                notePanelCheck("forward", escaped);
+                trapKey = notePanelCheck("forward", escaped);
               }
               if (escaped) {
-                record(
-                  {
-                    code: "FOCUS_TRAP_ESCAPE",
-                    severity: "error",
-                    target: {
-                      selector: inspection.panelSelector,
-                      role: "dialog",
-                      textPreview: w.textPreview,
-                      sourceHint: w.sourceHint,
-                      classes: [],
-                    },
-                    measured: { tabPresses: stepsTaken, direction: escapeDirection },
-                    cause:
-                      escapeDirection === "backward"
-                        ? "Shift+Tab navigation escaped modal dialog focus trap"
-                        : "Tab navigation escaped modal dialog focus trap",
+                const finding: RawFinding = {
+                  code: "FOCUS_TRAP_ESCAPE",
+                  severity: "error",
+                  target: {
+                    selector: inspection.panelSelector,
+                    role: "dialog",
+                    textPreview: w.textPreview,
+                    sourceHint: w.sourceHint,
+                    classes: [],
                   },
-                  vp.label,
-                  [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
-                );
+                  measured: { tabPresses: stepsTaken, direction: escapeDirection },
+                  cause:
+                    escapeDirection === "backward"
+                      ? "Shift+Tab navigation escaped modal dialog focus trap"
+                      : "Tab navigation escaped modal dialog focus trap",
+                };
+                // Tab started outside the dialog, so it did not show that the dialog lets it out.
+                if (!enteredInTime) doubt("trap", finding, trapKey);
+                record(finding, vp.label, [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]);
+              } else if (enteredInTime) {
+                secondLook?.passed.add("trap");
               }
             } else {
               notePanelCheck("backward", false);
@@ -7029,7 +7043,8 @@ declare global {
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
-    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
+    /** `dueBy` leaves out timers that fire after that time. */
+    __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop", dueBy?: number) => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
     __kikuSpeculativePhase?: boolean;
     __kikuNoteScriptCookie?: (name: string, value: string | null) => Promise<void>;
@@ -7125,6 +7140,7 @@ declare global {
       getReadableSelector: (selector: string) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
+      waitForFocusInside: (panelSelector: string, windowMs: number, availableMs: number, tracksTimers: boolean) => Promise<boolean>;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
       isStillOpen: (triggerSelector: string, adapter: string, kind: string) => boolean;
       rememberEscapePanel: (triggerSelector: string, adapter: string, kind: string, panelSelector: string | null, firstFrames: number, extraFrames: number, budgetMs: number) => { prewarmDpr: number | null };
