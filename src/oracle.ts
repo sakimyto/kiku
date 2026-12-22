@@ -4925,7 +4925,7 @@ export class KikuOracleEngine {
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
             const escapeMeta = await page.evaluate(({ sel, adapter, kind, panel, extraFrames, graceMs }) =>
               window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs),
-              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
+              { ...escapeTarget, panel: inspection.panelSelector, extraFrames: activeBrowser === "chromium" ? 0 : 2, graceMs: escapeFrameGrace() });
             await prepareEscape(escapeMeta?.prewarmDpr);
             await page.keyboard.press("Escape");
             const firstEscapeState = await readEscapeObservation();
