@@ -90,4 +90,11 @@ for (const browser of browsers) {
     check("a dialog that opens once lets Tab out and closes on Escape",
       { modal: true, escape: "shut()", enter: "if (localStorage.seen) { panel.hidden = true; return; } localStorage.seen = 1; panel.firstElementChild.focus();" }, ["FOCUS_TRAP_ESCAPE"], ["widget-unavailable"]);
   });
+
+  describe(`${browser}: a close within three frames is not late`, () => {
+    check("the first of two timers due together cancels the second",
+      { escape: "setTimeout(() => { clearTimeout(id); shut(); }, 20); const id = setTimeout(() => { panel.hidden = false; }, 20);" }, []);
+    check("a close after 200 ms without feedback is reported",
+      { escape: "setTimeout(shut, 200);" }, ["ESCAPE_NOT_CLOSED"]);
+  });
 }

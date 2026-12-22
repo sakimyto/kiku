@@ -4930,10 +4930,10 @@ export class KikuOracleEngine {
             if (depth === 1 && !(await beforeAction("escape"))) return;
             const escapeTarget = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
             const pressEscape = async (from?: JSHandle<Element | null>) => {
-              const meta = await page.evaluate(({ sel, adapter, kind, panel, from, extraFrames, graceMs }) => {
+              const meta = await page.evaluate(({ sel, adapter, kind, panel, from, graceMs }) => {
                 if (from instanceof HTMLElement) from.focus({ preventScroll: true });
-                return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, extraFrames, graceMs);
-              }, { ...escapeTarget, panel: inspection.panelSelector, from: from ?? null, extraFrames: activeBrowser === "webkit" ? 2 : 0, graceMs: escapeFrameGrace() });
+                return window.__kikuProbe.rememberEscapePanel(sel, adapter, kind, panel, 1, 2, graceMs);
+              }, { ...escapeTarget, panel: inspection.panelSelector, from: from ?? null, graceMs: escapeFrameGrace() });
               await prepareEscape(meta?.prewarmDpr);
               await page.keyboard.press("Escape");
               return readEscapeObservation();
