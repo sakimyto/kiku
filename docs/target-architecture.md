@@ -325,11 +325,11 @@ If stage 2 cannot meet its bar, stop. Stage 1 is useful without the rest.
 
 ### Stage 1 did not pass
 
-Stage 1 was tried twice on 2026-12-22 and 23. Seven independent reviews each found pages on which the change drops a real finding that v0.1.16 reports.
+Stage 1 was tried twice on 2026-12-22 and 23. Seven independent reviews each found pages on which the change drops a real finding that v0.1.16 reports. Of the six rules, only the Firefox rule is on `main`, because the owner accepted its costs.
 
 - **First attempt.** The engine looked at a doubtful dialog again in a new browser context and withdrew the finding when the dialog passed there. Five reviews broke it.
 - **Second attempt.** Every condition for a withdrawal that those reviews had named was closed. The sixth review still broke five of the six rules. [Seven tests](https://github.com/sakimyto/kiku/blob/wip/stage1-try2/tests/second-attempt-counterexamples.test.ts) keep its pages. They pass with the engine of v0.1.16 and fail with the change, in every engine they run in.
-- **The Firefox rule.** Firefox gets the same three frames after Escape as WebKit. The sixth review accepted this rule. The seventh looked at it alone and did not. It stops the wrong `ESCAPE_NOT_CLOSED` for an overlay that closes about 20 ms after the key. The limit is a number of frames, not a time: at 40 ms the seventh review still got the finding in 4 of 6 runs, and at 50 ms it lost the finding in 1 of 6. It corrects none of the pages that stage 1 names. The owner decides whether its two costs are acceptable (KIKU-U-22):
+- **The Firefox rule.** Firefox gets the same three frames after Escape as WebKit. The sixth review accepted this rule. The seventh looked at it alone and did not. It stops the wrong `ESCAPE_NOT_CLOSED` for an overlay that closes about 20 ms after the key. The limit is a number of frames, not a time: at 40 ms the seventh review still got the finding in 4 of 6 runs, and at 50 ms it lost the finding in 1 of 6. It corrects none of the pages that stage 1 names. The owner accepted two costs (KIKU-U-22), and it merged as [#159](https://github.com/sakimyto/kiku/pull/159):
   - A menu that closes after 20 ms and opens again 100 ms later is no longer reported in Firefox. Without the change, Chromium and WebKit do not report it either, and Firefox does not when the menu closes at once.
   - A menu that needs 80 ms to close on a busy page is no longer reported in Firefox. Without the change, Chromium reports it and WebKit does not.
 
