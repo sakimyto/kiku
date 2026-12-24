@@ -47,7 +47,7 @@ export async function replay(browser: Browser, url: string, { env, capsule }: Of
   let failed = false;
   page.on("pageerror", () => { failed = true; });
   try {
-    const response = await page.goto(url);
+    const response = await page.goto(url, { timeout: 10_000 });
     if (!response?.ok()) throw new Error("Could not load OFP fixture");
     let matched = true;
     for (const [index, step] of capsule.steps.entries()) {

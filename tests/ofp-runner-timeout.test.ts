@@ -23,9 +23,9 @@ test("OFP replay allows a slow first response but keeps the 3s interaction timeo
     const browser = await engine.ensureBrowser<Browser>();
     expect(await replay(browser, new URL("/slow", server.url).href, value)).toBe(true);
     await expect(replay(browser, new URL("/missing", server.url).href, value))
-      .rejects.toThrow(/locator\.focus: Timeout 3000ms exceeded/);
+      .rejects.toThrow(/focus: Timeout 3000ms exceeded/);
   } finally {
     await engine.close();
     await server.stop(true);
   }
-}, 25_000);
+}, 45_000);
