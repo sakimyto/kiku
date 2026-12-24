@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-- Look at an overlay for three frames after Escape in Firefox, as in WebKit. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms. In exchange, Firefox no longer reports a menu that closes after 20 ms and opens again 100 ms later, or one that needs 80 ms to close on a busy page.
+## [0.1.17] - 2026-12-24
+
+- Add `kiku feedback draft` to generate zero-telemetry, four-field issue drafts locally with two-phase public consent (`--confirm-consent`), full 42-code mapping, and zero secret echo ([#162](https://github.com/sakimyto/kiku/pull/162)).
+- Drain requesting-frame bindings before routing Worker scripts so WebSocket isolation guards cannot race behind module/classic worker requests, and separate cold `page.goto` timeouts in the OFP runner for Windows Firefox stability ([#161](https://github.com/sakimyto/kiku/pull/161)).
+- Look at an overlay for three frames after Escape in Firefox, as in WebKit. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms. In exchange, Firefox no longer reports a menu that closes after 20 ms and opens again 100 ms later, or one that needs 80 ms to close on a busy page ([#159](https://github.com/sakimyto/kiku/pull/159)).
 - Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
 - Block logout requests from embedded frames and loopback fetch redirects during dialog discovery. Restore non-ASCII locale cookies between WebKit viewports.
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.
