@@ -1141,6 +1141,24 @@ async function fetchWorkerEntry(route: Route, loopbackOnly = false) {
   return null;
 }
 
+// A worker request can overtake the binding call its constructor made just before.
+// A round trip to that frame delivers the call first. A frame still waiting for its
+// document answers only once that arrives, so ask no other frame. The cap keeps a
+// frame that never answers from holding the worker.
+async function drainBindings(route: Route) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      route.request().frame().evaluate(() => 0),
+      new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } catch {
+    // The frame is gone, so no further binding call can come from it.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type ClassicPrologue = "strict" | "sloppy" | "trivia" | "unknown";
 
 // Also serialized into the page's init script. Keep this scanner self-contained.
@@ -2439,8 +2457,10 @@ export class KikuOracleEngine {
             });
             return;
           }
-          const queue = entries.get(reqUrl);
-          if (probeBlockingActive && method === "GET" && workerEntry && queue?.length) {
+          const guardedWorker = probeBlockingActive && method === "GET" && workerEntry;
+          if (guardedWorker && !entries.get(reqUrl)?.length) await drainBindings(route);
+          const queue = guardedWorker ? entries.get(reqUrl) : undefined;
+          if (queue?.length) {
             const module = queue.shift();
             if (!queue.length) entries.delete(reqUrl);
             const response = await fetchWorkerEntry(route, loopbackOnly);
