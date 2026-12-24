@@ -2,13 +2,17 @@ import { beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { aggregate } from "../scripts/component-evidence.ts";
 import { COMPLIANCE_CLAUSE_MAP } from "../src/compliance.ts";
+import { createBetaDraft } from "../src/ofp.ts";
 import { VIOLATION_TO_INVARIANT } from "../src/types.ts";
 
 const cwd = join(import.meta.dir, "..");
+type Dropdown = { type: "dropdown"; id: keyof typeof ids; attributes: { label: string; options: string[] } };
+type Consent = { type: "checkboxes"; attributes: { label: string; options: { label: string; required: boolean }[] } };
 const form = Bun.YAML.parse(readFileSync(join(cwd, ".github/ISSUE_TEMPLATE/beta.yml"), "utf8")) as {
   title: string;
-  body: { type: string; id: keyof typeof ids; attributes: { label: string; options: string[] } }[];
+  body: [{ type: "markdown" }, Dropdown, Dropdown, Dropdown, Dropdown, Consent];
 };
 const ids = {
   outcome: ["missed", "false-alarm", "false-fixed", "incomplete", "confirmed"],
@@ -17,6 +21,9 @@ const ids = {
   timing: ["initial", "activation", "delayed", "unknown"],
 };
 const fields = form.body.filter(field => field.type === "dropdown");
+const consent = form.body[5].attributes;
+const consentSection = (mark: " " | "X") =>
+  `### ${consent.label}\n\n${consent.options.map(option => `- [${mark}] ${option.label}`).join("\n")}`;
 const formUrl = "https://github.com/sakimyto/kiku/issues/new?template=beta.yml";
 const draft = ["draft", "--outcome", "missed", "--code", "FOCUS_TRAP_ESCAPE"];
 
@@ -31,11 +38,55 @@ function feedback(...args: string[]) {
   return spawnSync("node", ["dist/cli.js", "feedback", ...args], { cwd, encoding: "utf8", timeout: 10000 });
 }
 
+test("intake accepts every combination only after both consent boxes are checked", () => {
+  expect(consent.options.map(option => option.required)).toEqual([true, true]);
+  const unchecked = consentSection(" ");
+  const checked = consentSection("X");
+  const pending = [];
+  const approved = [];
+  for (const outcome of ids.outcome) {
+    for (const control of ids.widget) {
+      for (const action of ids.action) {
+        for (const timing of ids.timing) {
+          const choices = { outcome, control, action, timing };
+          const preview = createBetaDraft(choices);
+          const confirmed = createBetaDraft({ ...choices, confirmConsent: true });
+          expect(preview.consented).toBe(false);
+          expect(preview.markdownBody.endsWith(unchecked)).toBe(true);
+          expect(confirmed.consented).toBe(true);
+          expect(confirmed.markdownBody).toBe(preview.markdownBody.replace(unchecked, checked));
+          pending.push({ title: preview.title, body: preview.markdownBody });
+          approved.push({ title: confirmed.title, body: confirmed.markdownBody });
+        }
+      }
+    }
+  }
+  expect(aggregate(pending, [])).toEqual({ accepted: 0, rejected: 3380, groups: [] });
+  const result = aggregate(approved, []);
+  expect(result).toMatchObject({ accepted: 3380, rejected: 0 });
+  expect(result.groups).toHaveLength(3380);
+});
+
+test("the built CLI checks both statements only with explicit confirmation", () => {
+  for (const confirmed of [false, true]) {
+    const result = feedback(...draft, ...(confirmed ? ["--confirm-consent"] : []));
+    expect(result.status, result.stderr).toBe(0);
+    const { title, markdownBody, consented } = JSON.parse(result.stdout);
+    expect(consented).toBe(confirmed);
+    expect(markdownBody.endsWith(consentSection(confirmed ? "X" : " "))).toBe(true);
+    expect(aggregate([{ title, body: markdownBody }], [])).toMatchObject(
+      confirmed ? { accepted: 1, rejected: 0 } : { accepted: 0, rejected: 1 },
+    );
+  }
+});
+
 test("the built CLI offers every beta form choice, with no report data in the link or side effects", () => {
   expect(Object.keys(ids)).toEqual(fields.map(field => field.id));
   const help = feedback("draft", "--help");
   expect(help.status, help.stderr).toBe(0);
   expect(help.stdout).toContain("kiku feedback draft --outcome");
+  expect(help.stdout).toContain("[--confirm-consent]");
+  expect(help.stdout).toContain("explicit user consent");
   for (const { id, attributes } of fields) {
     expect(attributes.options).toHaveLength(ids[id].length);
     expect(help.stdout.split("\n").map(line => line.trim())).toContain(`--${id === "widget" ? "control" : id} ${ids[id].join("|")}`);
@@ -104,7 +155,8 @@ test("the built CLI offers every beta form choice, with no report data in the li
     expect(report).toEqual({
       protocol: "ofp/1", kind: "beta-draft", title: form.title, formUrl, ...(code ? { code } : {}),
       selections: Object.fromEntries(selected),
-      markdownBody: fields.map(({ attributes, id }) => `### ${attributes.label}\n\n${report.selections[id].label}`).join("\n\n"),
+      consented: false,
+      markdownBody: [...fields.map(({ attributes, id }) => `### ${attributes.label}\n\n${report.selections[id].label}`), consentSection(" ")].join("\n\n"),
       consentNotice: expect.stringContaining("Nothing was sent"),
     });
     expect(report.consentNotice).toContain("explicit consent");
@@ -165,6 +217,8 @@ test("invalid feedback arguments never echo private values or unknown flag names
   const url = "https://corp.secret.local/admin";
   const token = "canary-token-9912";
   for (const args of [
+    [...draft, "--confirm-consent=" + token], ["pack", "f", "--confirm-consent"], ["gaps", "--confirm-consent"],
+    [...draft, "--confirm-consent=true"], [...draft, "--confirm-consent", "--confirm-consent"],
     ["gaps", "--format", token], ["pack", "unused", "--" + token], [url],
     [...draft, url], [...draft, "--" + token], ["draft", "--code", url, "--outcome=missed"],
     ["draft", "--outcome=" + token, "--code=FOCUS_TRAP_ESCAPE"],
@@ -173,6 +227,6 @@ test("invalid feedback arguments never echo private values or unknown flag names
     const result = feedback(...args);
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).not.toMatch(/secret|canary/);
+    expect(result.stderr).not.toMatch(/secret|canary|token/);
   }
 }, 30000);

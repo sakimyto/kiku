@@ -36,9 +36,9 @@ Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--
 
 ### Prepare optional beta feedback
 
-For a false alarm on a focus trap, run `npx kiku feedback draft --outcome false-alarm --code FOCUS_TRAP_ESCAPE --format pretty`. Check the four choices before sharing. To override suggestions or report a missed interaction without a code, supply `--control`, `--action` and `--timing`. Run `npx kiku feedback --help` for the choices.
+For a false alarm on a focus trap, run `npx kiku feedback draft --outcome false-alarm --code FOCUS_TRAP_ESCAPE`. Check the four choices in the JSON output. To override suggestions or report a missed interaction without a code, supply `--control`, `--action` and `--timing`. Run `npx kiku feedback --help` for the choices.
 
-The command sends nothing. The link opens a blank form. Submitting it makes your choices and GitHub username public.
+Review the `title` and full `markdownBody` before posting to `sakimyto/kiku`. Both boxes start unchecked. Posting makes your GitHub username and choices public. Only if you agree to both statements, including reuse in regression tests, rerun the same command with `--confirm-consent`. This checks both boxes. Neither command sends anything. If you post, use only the confirmed `title` and `markdownBody`. The form link opens a blank form.
 
 ## 3. Add a contract when you need policy
 

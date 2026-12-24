@@ -652,7 +652,7 @@ const liveFlags = {
 const staticFlags = { ...contractFlags, "include-tests": bool, "strict-policy": bool } as const;
 const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } as const;
 const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
-const draftFlags = { outcome: value, code: value, control: value, action: value, timing: value } as const;
+const draftFlags = { outcome: value, code: value, control: value, action: value, timing: value, "confirm-consent": bool } as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
   init: {
@@ -720,11 +720,12 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     }
     const spec = flags[name];
     let raw = equals < 0 ? undefined : arg.slice(equals + 1);
-    if (spec !== "boolean" || name === "replay") {
+    if (spec !== "boolean" || cmd === "feedback") {
       if (seen.has(flag)) throw new Error(`Repeated flag for ${cmd}: ${flag}`);
       seen.add(flag);
     }
     if (spec === "boolean") {
+      if (name === "confirm-consent" && raw !== undefined) throw new Error("--confirm-consent takes no value");
       if (raw !== undefined && raw !== "true" && raw !== "false") throw new Error(`${flag} expects true or false`);
       continue;
     }
@@ -872,8 +873,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
         "    kiku feedback gaps [--format json|pretty]  List the known failure shapes this version misses. No browser runs.",
-        "    kiku feedback draft --outcome <choice> [--code <CODE>] [--control <choice>] [--action <choice>] [--timing <choice>] [--format json|pretty]",
+        "    kiku feedback draft --outcome <choice> [--code <CODE>] [--control <choice>] [--action <choice>] [--timing <choice>] [--confirm-consent] [--format json|pretty]",
         "      Prepare a local beta report. Nothing is sent. Without --code, supply all four choices. Explicit choices override code suggestions.",
+        "      Use --confirm-consent only after explicit user consent to publish the exact post and GitHub username publicly and reuse the scenario in regression tests.",
         ...(await import("./ofp.ts")).betaDraftHelp,
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
@@ -915,6 +917,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const draft = createBetaDraft({
         outcome: getFlag(rest, "--outcome"), code: getFlag(rest, "--code"),
         control: getFlag(rest, "--control"), action: getFlag(rest, "--action"), timing: getFlag(rest, "--timing"),
+        confirmConsent: hasFlag(rest, "--confirm-consent"),
       });
       console.log(parseOutputFormat(rest) === "pretty" ? formatBetaDraft(draft) : JSON.stringify(draft));
       return 0;

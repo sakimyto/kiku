@@ -127,6 +127,14 @@ const betaFields = {
   },
 } as const;
 
+const betaConsent = {
+  heading: "Before posting / 公開前の確認",
+  labels: [
+    "I agree to publish these choices and my GitHub username. Maintainers may use the scenario in regression tests. / 投稿者名と選択内容の公開、検査改善のための事例利用に同意します。",
+    "I included no identifying details, URLs, source, logs, images or secrets. / 個人や案件を特定できる情報、URL、コード、ログ、画像、秘密情報を含めていません。",
+  ],
+} as const;
+
 type BetaField = keyof typeof betaFields;
 type BetaChoice<K extends BetaField> = keyof (typeof betaFields)[K]["options"];
 type BetaCode = keyof typeof COMPLIANCE_CLAUSE_MAP;
@@ -161,7 +169,9 @@ function selectBetaChoice(key: BetaField, id: string | undefined) {
   return { id, label: options[id]! };
 }
 
-export function createBetaDraft(input: { outcome?: string; code?: string; control?: string; action?: string; timing?: string }) {
+export function createBetaDraft(input: {
+  outcome?: string; code?: string; control?: string; action?: string; timing?: string; confirmConsent?: boolean;
+}) {
   const { code } = input;
   if (code !== undefined && !isBetaCode(code)) throw new Error("Invalid --code. Expected a known kiku violation code");
   const [control, action, timing] = code ? betaDefaults[code] ?? ["other", "other", "unknown"] : [];
@@ -171,12 +181,18 @@ export function createBetaDraft(input: { outcome?: string; code?: string; contro
     action: selectBetaChoice("action", input.action ?? action),
     timing: selectBetaChoice("timing", input.timing ?? timing),
   };
+  const consented = Boolean(input.confirmConsent);
+  const boxes = betaConsent.labels.map(label => `- [${consented ? "X" : " "}] ${label}`);
   return {
     protocol: "ofp/1", kind: "beta-draft", title: "[beta] UI interaction",
     formUrl: "https://github.com/sakimyto/kiku/issues/new?template=beta.yml",
     ...(code ? { code } : {}),
     selections,
-    markdownBody: betaKeys.map(key => `### ${betaFields[key].heading}\n\n${selections[key].label}`).join("\n\n"),
+    consented,
+    markdownBody: [
+      ...betaKeys.map(key => `### ${betaFields[key].heading}\n\n${selections[key].label}`),
+      `### ${betaConsent.heading}\n\n${boxes.join("\n")}`,
+    ].join("\n\n"),
     consentNotice: `Nothing was sent. ${consentNotice}`,
   } as const;
 }
