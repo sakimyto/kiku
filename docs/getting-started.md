@@ -34,6 +34,12 @@ Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--
 | `2` | Invalid arguments or command-level failure. |
 | `3` | Incomplete verification with no confirmed error or failed route. |
 
+### Prepare optional beta feedback
+
+For a false alarm on a focus trap, run `npx kiku feedback draft --outcome false-alarm --code FOCUS_TRAP_ESCAPE --format pretty`. Check the four choices before sharing. To override suggestions or report a missed interaction without a code, supply `--control`, `--action` and `--timing`. Run `npx kiku feedback --help` for the choices.
+
+The command sends nothing. The link opens a blank form. Submitting it makes your choices and GitHub username public.
+
 ## 3. Add a contract when you need policy
 
 ```sh

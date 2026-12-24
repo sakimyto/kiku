@@ -43,6 +43,10 @@ When connected over stdio (`npx -y -p @sakimyto/kiku -p playwright-core kiku mcp
 
 After `kiku feedback pack <file> --replay`, read `registry`. Report a replay only when it is `disagrees`. `agrees` means kiku already knows this result. `known.verdict` is `no_control` where the capsule's own control does not work. A replay there exits 2. Report it only when the message says it is worth reporting. A result with zero findings does not cover the failure shapes that `kiku feedback gaps` lists. A `kind: "package"` capsule is valid local input for a public npm package and pinned version, but it is `untracked`; `--replay` supports built-in presets only, exits 2, and installs nothing.
 
-Only when the user asks to share a case, draft one public issue for `sakimyto/kiku` with the default title and the four categorical answers from [the beta form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml). Ask about missing choices. Exclude free text, names, URLs, code, IDs, logs, screenshots and credentials. Stop if this is a security issue or identifying information would be exposed.
+Only when the user asks to share a case, prepare one local draft for [the beta form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml). Stop if this is a security issue or identifying information would be exposed.
+
+Use `kiku feedback draft --outcome false-alarm --code FOCUS_TRAP_ESCAPE` for a false alarm on a focus trap. Always use the user's actual outcome. Check the suggested choices against the observation. Supply `--control`, `--action` and `--timing` to override suggestions or draft without a code. Ask about missing choices. The command sends nothing.
+
+Use only `title` and `markdownBody` from the JSON draft for the public issue in `sakimyto/kiku`. Exclude free text, names, URLs, code, IDs, logs, screenshots and credentials.
 
 Check for duplicates using only the categories. Show the posting account, repository, exact title and body. Explain that GitHub makes the username public. Require explicit consent for that exact post and reuse of the scenario in regression tests. If the user needs anonymity or the posting identity is unknown, do not submit. After approval, create at most one issue. Check the result by reading it back and never retry an uncertain submission.

@@ -652,6 +652,7 @@ const liveFlags = {
 const staticFlags = { ...contractFlags, "include-tests": bool, "strict-policy": bool } as const;
 const cssFlags = { scope: value, "typed-properties": bool, "tree-shake": bool } as const;
 const aiTargets = ["agents", "claude", "cursor", "copilot"] as const;
+const draftFlags = { outcome: value, code: value, control: value, action: value, timing: value } as const;
 const commands: Readonly<Record<string, CommandFlags>> = {
   version: {}, "-v": {}, "--version": {}, "-h": {}, "--help": {},
   init: {
@@ -674,7 +675,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   import: { from: ["auto", "figma-variables", "dtcg", "css-vars", "tailwind-v4", "tailwind-config"], "out-dir": value, write: bool },
   bundle: { ...contractFlags, ...cssFlags, "out-dir": value },
   demo: { format: ["pretty", "json"] },
-  feedback: { replay: bool, browser: liveFlags.browser, format: ["json", "pretty"] },
+  feedback: { ...draftFlags, replay: bool, browser: liveFlags.browser, format: ["json", "pretty"] },
   doctor: { design: value, theme: value, contract: value, strict: bool, target: value },
   context: { ...contractFlags, format: ["compact", ...aiTargets] },
   diff: { format: ["json", "pretty"], "fail-on-breaking": bool },
@@ -713,7 +714,10 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     const equals = arg.indexOf("=");
     const flag = equals < 0 ? arg : arg.slice(0, equals);
     const name = flag.slice(2);
-    if (!flag.startsWith("--") || !Object.hasOwn(flags, name)) throw new Error(`Unknown flag for ${cmd}: ${flag}`);
+    if (!flag.startsWith("--") || !Object.hasOwn(flags, name)) {
+      if (cmd === "feedback") throw new Error("Unknown flag for feedback. See kiku feedback --help");
+      throw new Error(`Unknown flag for ${cmd}: ${flag}`);
+    }
     const spec = flags[name];
     let raw = equals < 0 ? undefined : arg.slice(equals + 1);
     if (spec !== "boolean" || name === "replay") {
@@ -740,6 +744,7 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     }
     if (Array.isArray(spec) && !spec.includes(raw)) {
       if (name === "browser") throw new Error("--browser requires one engine: chromium, firefox, or webkit");
+      if (cmd === "feedback") throw new Error(`Invalid ${flag}. Expected ${spec.join(", ")}`);
       throw new Error(`Invalid ${flag}: ${raw}. Expected ${spec.join(", ")}`);
     }
   }
@@ -747,14 +752,17 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     : ["version", "-v", "--version", "mcp", "lsp", "demo", "schema", "export", "playground"].includes(cmd)
       ? 0 : cmd === "diff" || cmd === "feedback" || cmd === "hook" ? 2 : 1;
   if (cmd === "feedback") {
-    const gaps = positionals[0] === "gaps";
-    if (gaps ? positionals.length !== 1 || seen.has("--replay") || seen.has("--browser")
-      : positionals[0] !== "pack" || !positionals[1] || positionals.length !== 2) {
-      throw new Error("Usage: kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty] | kiku feedback gaps [--format json|pretty]");
+    const subcommand = positionals[0];
+    const pack = subcommand === "pack";
+    const validArgs = pack ? positionals.length === 2 && !!positionals[1]
+      : (subcommand === "gaps" || subcommand === "draft") && positionals.length === 1;
+    if (!validArgs || (!pack && (seen.has("--replay") || seen.has("--browser")))
+      || (subcommand !== "draft" && Object.keys(draftFlags).some(name => seen.has(`--${name}`)))) {
+      throw new Error("Usage: kiku feedback pack <file> | gaps | draft --outcome <choice> [--format json|pretty]. See kiku feedback --help");
     }
-  }
-  if (cmd === "feedback" && seen.has("--browser") && !hasFlag(args, "--replay")) {
-    throw new Error("feedback --browser requires --replay");
+    if (seen.has("--browser") && !hasFlag(args, "--replay")) {
+      throw new Error("feedback --browser requires --replay");
+    }
   }
   if (cmd === "hook") {
     const client = positionals[0];
@@ -864,6 +872,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
         "    kiku feedback gaps [--format json|pretty]  List the known failure shapes this version misses. No browser runs.",
+        "    kiku feedback draft --outcome <choice> [--code <CODE>] [--control <choice>] [--action <choice>] [--timing <choice>] [--format json|pretty]",
+        "      Prepare a local beta report. Nothing is sent. Without --code, supply all four choices. Explicit choices override code suggestions.",
+        ...(await import("./ofp.ts")).betaDraftHelp,
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
         "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
@@ -898,6 +909,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   try {
     const cwd = process.cwd();
+
+    if (cmd === "feedback" && positionals[0] === "draft") {
+      const { createBetaDraft, formatBetaDraft } = await import("./ofp.ts");
+      const draft = createBetaDraft({
+        outcome: getFlag(rest, "--outcome"), code: getFlag(rest, "--code"),
+        control: getFlag(rest, "--control"), action: getFlag(rest, "--action"), timing: getFlag(rest, "--timing"),
+      });
+      console.log(parseOutputFormat(rest) === "pretty" ? formatBetaDraft(draft) : JSON.stringify(draft));
+      return 0;
+    }
 
     if (cmd === "feedback" && positionals[0] === "gaps") {
       const report = (await import("./ofp.ts")).listOfpGaps();

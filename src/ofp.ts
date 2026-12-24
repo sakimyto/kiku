@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { COMPLIANCE_CLAUSE_MAP } from "./compliance.ts";
 
 type Id = `${"b" | "p" | "i"}${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}` | "before" | "after" | "inside" | "child" | "item";
 type Key = "Tab" | "Shift+Tab" | "Escape" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "Enter" | "Space";
@@ -67,6 +68,130 @@ export type OfpCapsuleV1 = OfpPresetCapsuleV1 | OfpPackageCapsuleV1;
 export type OfpValidationIssue = "too_large" | "invalid_json" | "not_allowlisted";
 
 export const consentNotice = "Local only. No free text, URLs, logs, or credentials. Sharing requires explicit consent for the exact public post and regression test reuse. GitHub makes your username public.";
+
+const betaFields = {
+  outcome: {
+    heading: "What happened? / 判定",
+    options: {
+      missed: "Missed issue / 見逃し",
+      "false-alarm": "False alarm / 誤検出",
+      "false-fixed": "Marked fixed while still broken / 未修正なのに解消と判定",
+      incomplete: "Incomplete check / 検査未完了",
+      confirmed: "Confirmed repair / 修正を正しく確認",
+    },
+  },
+  widget: {
+    heading: "Control / 部品",
+    options: {
+      modal: "Modal or drawer / モーダル・ドロワー",
+      menu: "Menu / メニュー",
+      combobox: "Combobox / 入力候補",
+      tabs: "Tabs / タブ",
+      listbox: "Listbox or select / リストボックス・選択欄",
+      tooltip: "Tooltip or popover / ツールチップ・ポップオーバー",
+      disclosure: "Disclosure or accordion / 開閉・アコーディオン",
+      tree: "Tree / ツリー",
+      field: "Form field / フォーム入力欄",
+      switch: "Checkbox, radio or switch / チェックボックス・ラジオ・スイッチ",
+      button: "Button or link / ボタン・リンク",
+      table: "Table / テーブル",
+      other: "Other or unknown / その他・不明",
+    },
+  },
+  action: {
+    heading: "Interaction / 操作",
+    options: {
+      click: "Open or click / 開く・クリック",
+      tab: "Tab",
+      "shift-tab": "Shift+Tab",
+      escape: "Escape",
+      arrows: "Arrow keys / 矢印キー",
+      home: "Home",
+      end: "End",
+      enter: "Enter",
+      space: "Space",
+      type: "Type or edit / 文字入力・編集",
+      hover: "Hover / ホバー",
+      scroll: "Scroll / スクロール",
+      other: "Other or unknown / その他・不明",
+    },
+  },
+  timing: {
+    heading: "When did the panel appear? / 表示のタイミング",
+    options: {
+      initial: "Already present / 最初から存在",
+      activation: "On activation / 操作と同時",
+      delayed: "After a delay / 操作から少し後",
+      unknown: "Unknown or not applicable / 不明・該当なし",
+    },
+  },
+} as const;
+
+type BetaField = keyof typeof betaFields;
+type BetaChoice<K extends BetaField> = keyof (typeof betaFields)[K]["options"];
+type BetaCode = keyof typeof COMPLIANCE_CLAUSE_MAP | "MISSING_FOCUS_RING" | "TOOLTIP_DISMISS_BROKEN" | "FORM_VALIDATION_SILENT";
+type BetaDefaults = readonly [BetaChoice<"widget">, BetaChoice<"action">, BetaChoice<"timing">];
+const betaDefaults: Partial<Record<BetaCode, BetaDefaults>> = {
+  FOCUS_TRAP_ESCAPE: ["modal", "tab", "activation"],
+  FOCUS_NOT_MOVED_IN: ["modal", "click", "activation"],
+  ESCAPE_NOT_CLOSED: ["modal", "escape", "activation"],
+  NESTED_ESCAPE_CLOSED_PARENT: ["modal", "escape", "activation"],
+  FOCUS_NOT_RESTORED: ["modal", "escape", "activation"],
+  KEYBOARD_NAV_BROKEN: ["menu", "arrows", "activation"],
+  ANCESTOR_CLIPPING: ["menu", "click", "activation"],
+  VIEWPORT_CLIPPING: ["menu", "click", "activation"],
+  OVERLAY_OCCLUDED: ["modal", "click", "activation"],
+  FOCUS_OBSCURED: ["button", "tab", "initial"],
+  FOCUS_RING_INVISIBLE: ["button", "tab", "initial"],
+  MISSING_FOCUS_RING: ["button", "tab", "initial"],
+  TOOLTIP_DISMISS_BROKEN: ["tooltip", "hover", "activation"],
+  FORM_VALIDATION_SILENT: ["field", "enter", "initial"],
+  MISSING_ACCESSIBLE_NAME: ["field", "enter", "initial"],
+};
+
+function isBetaCode(code: string): code is BetaCode {
+  return Object.hasOwn(COMPLIANCE_CLAUSE_MAP, code) || Object.hasOwn(betaDefaults, code);
+}
+
+const betaKeys = Object.keys(betaFields) as BetaField[];
+const betaFlag = (key: BetaField) => key === "widget" ? "--control" : `--${key}`;
+export const betaDraftHelp = betaKeys.map(key =>
+  `      ${betaFlag(key)} ${Object.keys(betaFields[key].options).join("|")}`);
+
+function selectBetaChoice(key: BetaField, id: string | undefined) {
+  const options: Readonly<Record<string, string>> = betaFields[key].options;
+  if (id === undefined) throw new Error(`kiku feedback draft requires ${betaFlag(key)}`);
+  if (!Object.hasOwn(options, id)) throw new Error(`Invalid ${betaFlag(key)}. Expected ${Object.keys(options).join(", ")}`);
+  return { id, label: options[id]! };
+}
+
+export function createBetaDraft(input: { outcome?: string; code?: string; control?: string; action?: string; timing?: string }) {
+  const { code } = input;
+  if (code !== undefined && !isBetaCode(code)) throw new Error("Invalid --code. Expected a known kiku violation code");
+  const [control, action, timing] = code ? betaDefaults[code] ?? ["other", "other", "initial"] : [];
+  const selections = {
+    outcome: selectBetaChoice("outcome", input.outcome),
+    widget: selectBetaChoice("widget", input.control ?? control),
+    action: selectBetaChoice("action", input.action ?? action),
+    timing: selectBetaChoice("timing", input.timing ?? timing),
+  };
+  return {
+    protocol: "ofp/1", kind: "beta-draft", title: "[beta] UI interaction",
+    formUrl: "https://github.com/sakimyto/kiku/issues/new?template=beta.yml",
+    ...(code ? { code } : {}),
+    selections,
+    markdownBody: betaKeys.map(key => `### ${betaFields[key].heading}\n\n${selections[key].label}`).join("\n\n"),
+    consentNotice: `Nothing was sent. ${consentNotice}`,
+  } as const;
+}
+
+export function formatBetaDraft(draft: ReturnType<typeof createBetaDraft>): string {
+  return [
+    draft.title,
+    ...betaKeys.map(key => `${betaFields[key].heading}: ${draft.selections[key].label}`),
+    draft.formUrl, draft.consentNotice,
+  ].join("\n");
+}
 
 interface Observation {
   violations: number;
