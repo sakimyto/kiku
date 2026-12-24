@@ -120,7 +120,7 @@ npx @sakimyto/kiku init --harness claude --url http://localhost:3100
 [css-focus.mjs](examples/css-focus.mjs) を空の作業ディレクトリに保存し、そこで実行します。サンプルは手元の一時サーバーで同じ画面を 3 回開きます。
 
 ```sh
-npm install --ignore-scripts @sakimyto/kiku@0.1.17 playwright-core@1.65.2
+npm install --ignore-scripts @sakimyto/kiku@0.1.18 playwright-core@1.65.2
 npx playwright-core install chromium
 node css-focus.mjs
 ```
@@ -231,7 +231,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 チェックアウトの後に次のステップを追加します。結果は `kiku-results.sarif` と GitHub の Step Summary に出力されます。静的検査とブラウザ検査をまとめるには、先にアプリを起動し、`mode: audit` と `url` に起動先の URL を指定します。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.17
+- uses: sakimyto/kiku@v0.1.18
   with:
     mode: check
 ```
@@ -239,7 +239,7 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 起動済みのテスト用アプリを変更操作の遮断付きで巡回する例です。
 
 ```yaml
-- uses: sakimyto/kiku@v0.1.17
+- uses: sakimyto/kiku@v0.1.18
   with:
     mode: verify
     url: http://127.0.0.1:3000

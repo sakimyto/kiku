@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-24
+
+- Publish all changes prepared for `0.1.17` on npm, GitHub Releases, and the Official MCP Registry (`v0.1.17` was tagged at `e931918` and deployed to `kiku.sakimyto.com`, but its release workflow hit the 45-minute job timeout before npm publication).
+- Align `.github/workflows/release.yml` `verify.timeout-minutes` with `.github/workflows/ci.yml` (`60` minutes) and add a shared-job timeout parity test ([#164](https://github.com/sakimyto/kiku/pull/164)).
+
 ## [0.1.17] - 2026-12-24
 
 - Add `kiku feedback draft` to generate zero-telemetry, four-field issue drafts locally with two-phase public consent (`--confirm-consent`), accepting all 42 violation codes (with suggested inputs for 11) and zero secret echo ([#162](https://github.com/sakimyto/kiku/pull/162)).
