@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Frame, Page } from "playwright-core";
 import { KikuOracleEngine } from "../src/oracle.ts";
 
 const opts = { viewports: ["1000x720"], timeoutBudgetMs: 10_000 };
@@ -118,32 +118,42 @@ async function checkClassicWorkers(
   }
 }
 
-// Let the route handler run up to its first await before delivering each
-// registration. This reproduces the two IPC channels arriving out of order.
+// Reproduce a worker request overtaking its constructor's binding call: hold each
+// registration until a round trip that starts after the request, on the frame that
+// made it, has completed. Nothing else delivers it, so waiting alone cannot pass.
 async function delayWorkerRegistrations(engine: KikuOracleEngine) {
   const browser = await engine.ensureBrowser<Browser>();
   browser.on("context", context => context.on("page", page => {
     const pending = new Map<string, (() => void)[]>();
-    const requested = new Set<string>();
+    const requested = new Map<string, Frame>();
     const expose = page.exposeFunction.bind(page);
     page.exposeFunction = (name, register) => {
       if (name !== "__kikuWorkerEntry") return expose(name, register);
       return expose(name, (url: string, module: boolean) => {
-        if (requested.has(url)) return register(url, module);
-        const queue = pending.get(url) ?? [];
-        queue.push(() => register(url, module));
-        pending.set(url, queue);
+        pending.set(url, [...pending.get(url) ?? [], () => register(url, module)]);
       });
     };
     const route = page.route.bind(page);
     page.route = (pattern, handler, options) => route(pattern, (intercept, request) => {
-      const result = handler(intercept, request);
-      const url = request.url();
-      requested.add(url);
-      for (const deliver of pending.get(url) ?? []) deliver();
-      pending.delete(url);
-      return result;
+      if (!request.isNavigationRequest()) requested.set(request.url(), request.frame());
+      return handler(intercept, request);
     }, options);
+    const holdUntilRoundTrip = (frame: Frame) => {
+      const evaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>;
+      frame.evaluate = (async (...args: unknown[]) => {
+        const urls = [...requested].filter(([, owner]) => owner === frame).map(([url]) => url);
+        try {
+          return await evaluate(...args);
+        } finally {
+          for (const url of urls) {
+            for (const deliver of pending.get(url) ?? []) deliver();
+            if (pending.delete(url)) requested.delete(url);
+          }
+        }
+      }) as Frame["evaluate"];
+    };
+    holdUntilRoundTrip(page.mainFrame());
+    page.on("frameattached", holdUntilRoundTrip);
   }));
 }
 
@@ -300,6 +310,57 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
     ]);
   }, 30_000);
 
+  test(`${browser} loads workers past a slow frame and guards a frame that is navigating away`, async () => {
+    const engine = new KikuOracleEngine({ browser });
+    // WebKit cancels a worker that its document creates after starting a navigation.
+    const expected = browser === "webkit" ? ["nested"] : ["leaving", "nested"];
+    const results: string[] = [];
+    const sockets: string[] = [];
+    const workersDone = Promise.withResolvers<void>();
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
+      if (req.headers.get("upgrade") === "websocket") {
+        sockets.push(path);
+        return new Response(null, { status: 403 });
+      }
+      // The slow frame and the end of the page both wait for the workers.
+      if (path === "/slow" || path === "/gate.js") {
+        const late = Bun.sleep(6000).then(() => { results.push("workers-waited"); });
+        await Promise.race([workersDone.promise, late]);
+        return path === "/slow" ? html("<p>Slow</p>") : js("");
+      }
+      if (path.startsWith("/result/")) {
+        results.push(path.slice(8));
+        if (expected.every(name => results.includes(name))) workersDone.resolve();
+        return new Response("");
+      }
+      if (path === "/outer.js") return js('new Worker("/nested.js");');
+      if (path === "/nested.js") return js('fetch("/result/nested");');
+      if (path === "/leaving.js") return js('new WebSocket("ws://" + location.host + "/leaving"); fetch("/result/leaving");');
+      if (path === "/leave") return html(`<script>
+        onload = () => setTimeout(() => {
+          location.href = "/slow";
+          window.worker = new Worker("/leaving.js");
+        });
+      </script>`);
+      return html(`
+        <iframe title="Slow" src="/slow"></iframe>
+        <iframe title="Leaving" src="/leave"></iframe>
+        <script>window.worker = new Worker("/outer.js");</script>
+        <script src="/gate.js"></script>`);
+    } });
+    try {
+      await delayWorkerRegistrations(engine);
+      await engine.verify({ ...opts, url: server.url.href, blockMutations: "always" });
+      expect({ results: results.sort(), sockets }).toEqual({ results: expected, sockets: [] });
+    } finally {
+      workersDone.resolve();
+      await engine.close();
+      await server.stop(true);
+    }
+  }, 25_000);
+
   for (const blockMutations of ["always", "probe-only"] as const) {
     test(`${browser} ${blockMutations} preserves strict and sloppy classic Blob workers under CSP`, async () => {
       await checkClassicWorkers(browser, blockMutations, true, String.raw`
@@ -414,26 +475,13 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
       const observed = new Set<string>();
       const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
         const path = new URL(req.url).pathname;
-        const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
-        if (path === "/dep.js" || path === "/shared/dep.js") return js(`
-          const dep = new WebSocket("ws://" + location.host + "/shared-dep-socket");
-          self.guarded = dep.readyState === WebSocket.CLOSED;
-        `);
-        if (path === "/shared/module.js") return js(`
-          import "./dep.js";
-          self.onconnect = e => {
-            if (self.guarded) fetch("data").then(() => e.ports[0].postMessage(location.pathname));
-          };
-        `);
-        if (path === "/shared.js") return js(`
+        if (path === "/shared.js") return new Response(`
           if (typeof document === "undefined") {
-            importScripts("dep.js");
-            const socket = new WebSocket("ws://" + location.host + "/shared-socket");
-            const result = self.guarded && socket.readyState === WebSocket.CLOSED ? location.pathname : "/shared-socket";
+            new WebSocket("ws://" + location.host + "/shared-socket");
             let clients = 0;
-            self.onconnect = e => e.ports[0].postMessage(result + "/" + ++clients);
+            self.onconnect = e => e.ports[0].postMessage(location.pathname + "/" + ++clients);
           } else if (!Object.hasOwn(WebSocket, "__kikuBlocked")) fetch("/page-script");
-        `);
+        `, { headers: { "content-type": "text/javascript" } });
         if (path !== "/") {
           observed.add(path);
           return new Response("");
@@ -448,9 +496,6 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
               trigger.setAttribute("aria-expanded", "true");
               panel.firstElementChild.focus();
               if (clients.length) return;
-              const module = new SharedWorker("/shared/module.js", { type: "module" });
-              clients.push(module);
-              module.port.onmessage = e => fetch("/shared-result" + e.data);
               for (let i = 0; i < 2; ++i) {
                 const client = new SharedWorker("/shared.js", "same-worker");
                 clients.push(client);
@@ -470,8 +515,71 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
         await delayWorkerRegistrations(engine);
         const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
         expect(report.partial, JSON.stringify(report.summary.pageErrors)).toBe(false);
-        expect([...observed].filter(path => path === "/page-script" || path.startsWith("/shared")).sort())
-          .toEqual(["/page-script", "/shared-result/shared/module.js", "/shared.js/1", "/shared.js/2", "/shared/data"]);
+        expect([...observed].filter(path => path === "/page-script" || path.startsWith("/shared.js/")).sort())
+          .toEqual(["/page-script", "/shared.js/1", "/shared.js/2"]);
+        // Playwright does not route SharedWorker entries in Firefox, so they stay unguarded there.
+        if (browser !== "firefox") expect(observed).not.toContain("/shared-socket");
+      } finally {
+        await engine.close();
+        await server.stop(true);
+      }
+    }, 25_000);
+
+    test(`${browser} ${blockMutations} shares HTTP workers across frames under a self-only worker policy`, async () => {
+      const engine = new KikuOracleEngine({ browser });
+      const results: string[] = [];
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const path = new URL(req.url).pathname;
+        const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
+        if (path.startsWith("/result/")) {
+          results.push(path.slice(8));
+          return new Response("");
+        }
+        if (path === "/w/shared.js") return js(`
+          let clients = 0;
+          onconnect = e => {
+            const client = ++clients;
+            fetch(new Request("data")).then(r => r.text()).then(data => e.ports[0].postMessage(data + "-" + client));
+          };
+        `);
+        if (path === "/w/module.js") return js('onconnect = e => e.ports[0].postMessage("ran");');
+        if (path === "/w/data") return new Response("data");
+        if (path === "/client.js") return js(`
+          const clients = [];
+          const connect = (url, done, options) => {
+            const client = new SharedWorker(url, options);
+            clients.push(client);
+            client.onerror = () => done("error");
+            client.port.onmessage = e => done(e.data);
+          };
+          const record = result => fetch("/result/" + result);
+          window.connectShared = done => connect("/w/shared.js", result => { record(result); done?.(); });
+        `);
+        if (path === "/start.js") return js(`
+          connectShared();
+          trigger.onclick = () => {
+            trigger.onclick = null;
+            panel.hidden = false;
+            trigger.setAttribute("aria-expanded", "true");
+            panel.firstElementChild.focus();
+            connectShared(() => document.querySelector("iframe").contentWindow.connectShared());
+            // Some engines cannot start a guarded module SharedWorker. The page must
+            // still see an ordinary outcome instead of an error the oracle caused.
+            connect("/w/module.js", () => record("module-settled"), { type: "module" });
+          };
+        `);
+        const response = path === "/frame" ? html('<script src="/client.js"></script>') : html(`
+          <button id="trigger" aria-haspopup="dialog" aria-controls="panel" aria-expanded="false">Show</button>
+          <div id="panel" role="dialog" aria-label="Details" aria-modal="true" hidden><button>OK</button></div>
+          <iframe title="Client" src="/frame"></iframe>
+          <script src="/client.js"></script><script src="/start.js"></script>`);
+        response.headers.set("content-security-policy", "script-src 'self'; worker-src 'self'");
+        return response;
+      } });
+      try {
+        const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
+        expect({ results: results.sort(), partial: report.partial, errors: report.summary.pageErrors ?? [] })
+          .toEqual({ results: ["data-1", "data-2", "data-3", "module-settled"], partial: false, errors: [] });
       } finally {
         await engine.close();
         await server.stop(true);

@@ -1141,6 +1141,24 @@ async function fetchWorkerEntry(route: Route, loopbackOnly = false) {
   return null;
 }
 
+// A worker request can overtake the binding call its constructor made just before.
+// A round trip to that frame delivers the call first. A frame still waiting for its
+// document answers only once that arrives, so ask no other frame. The cap keeps a
+// frame that never answers from holding the worker.
+async function drainBindings(route: Route) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      route.request().frame().evaluate(() => 0),
+      new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } catch {
+    // The frame is gone, so no further binding call can come from it.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type ClassicPrologue = "strict" | "sloppy" | "trivia" | "unknown";
 
 // Also serialized into the page's init script. Keep this scanner self-contained.
@@ -2440,11 +2458,7 @@ export class KikuOracleEngine {
             return;
           }
           const guardedWorker = probeBlockingActive && method === "GET" && workerEntry;
-          if (guardedWorker && !entries.get(reqUrl)?.length) {
-            // The network request can overtake the constructor's binding.
-            // A round trip to each frame drains earlier binding calls.
-            await Promise.all(page.frames().map(frame => frame.evaluate(() => 0).catch(() => 0)));
-          }
+          if (guardedWorker && !entries.get(reqUrl)?.length) await drainBindings(route);
           const queue = guardedWorker ? entries.get(reqUrl) : undefined;
           if (queue?.length) {
             const module = queue.shift();
@@ -2501,10 +2515,10 @@ export class KikuOracleEngine {
       // A worker event is delivered after script execution can start. Install
       // the guard before the entry point, even for a synchronous blob worker.
       const initArgs = {
-        blockWs: probeBlockingActive, guard, guardPath, firefox: activeBrowser === "firefox",
+        blockWs: probeBlockingActive, guard, guardPath,
         startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
       };
-      const initPage = ({ blockWs, guard, guardPath, firefox, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
+      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -2789,10 +2803,7 @@ export class KikuOracleEngine {
               }
               const url = new URL(args[0], document.baseURI);
               const module = args[1]?.type === "module";
-              const http = url.protocol === "http:" || url.protocol === "https:";
-              // SharedWorker imports bypass page routes, as does the entry itself in Firefox.
-              const sharedHttp = http && shared && (firefox || module) && url.origin === self.origin;
-              if (http && !sharedHttp) {
+              if (url.protocol === "http:" || url.protocol === "https:") {
                 url.hash = "";
                 void window.__kikuWorkerEntry(url.href, module);
                 return Reflect.construct(target, args, newTarget);
@@ -2808,20 +2819,9 @@ export class KikuOracleEngine {
                 const body = blob.source ?? (module ? `import ${entry};` : `importScripts(${entry});`);
                 const strictPrefix = !module && blob.source && blobPrologue.get(blob.source) === "strict"
                   ? '"use strict";\n' : "";
-                let prefix = `${guard};\n`;
-                if (sharedHttp) {
-                  prefix += `((base, load, request) => {
-                    Object.defineProperty(self, "location", { value: new URL(base) });
-                    self.importScripts = (...urls) => load(...urls.map(url => new URL(url, base).href));
-                    self.fetch = (input, init) => request(input instanceof Request ? input : new URL(input, base), init);
-                  })(${entry}, self.importScripts.bind(self), self.fetch.bind(self));\n`;
-                }
-                if (module) {
-                  const guardUrl = sharedHttp
-                    ? create(new NativeBlob(["URL.revokeObjectURL(import.meta.url);\n", prefix], { type: "text/javascript" }))
-                    : self.origin + guardPath;
-                  prefix = `import ${JSON.stringify(guardUrl)};\n`;
-                }
+                const prefix = module
+                  ? `import ${JSON.stringify(self.origin + guardPath)};\n`
+                  : `${guard};\n`;
                 // Dedicated workers can discard their own URL once loaded.
                 // Revoking in the caller's task can race WebKit's first read.
                 const cleanup = shared ? "" : "URL.revokeObjectURL(location.href);\n";
