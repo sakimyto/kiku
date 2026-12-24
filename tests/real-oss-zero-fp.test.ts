@@ -10,6 +10,30 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     test.skipIf(browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1" && !existsSync(playwright[browser].executablePath()))(
       `${browser} ${name}`, run, 30000);
 
+  // The engine retains failed actions by URL even after a fixture stops.
+  const usedOrigins = new Set<string>();
+  function serveFixture({ fetch, port = 0 }: {
+    fetch: (req: Request) => Response | Promise<Response>;
+    port?: number;
+  }) {
+    const collisions = [];
+    try {
+      while (true) {
+        const server = Bun.serve({ hostname: "127.0.0.1", port, fetch });
+        const origin = server.url.origin;
+        if (!usedOrigins.has(origin)) {
+          usedOrigins.add(origin);
+          return server;
+        }
+        // Keep rejected ports bound until the OS assigns a fresh one.
+        collisions.push(server);
+        port = 0;
+      }
+    } finally {
+      for (const server of collisions) server.stop(true);
+    }
+  }
+
   async function verify(body: string, targetSelector?: string, beforeResponse?: (path: string) => Promise<void>, budget = 8000) {
     const result = await scan(body, { targetSelector, beforeResponse, timeoutBudgetMs: budget });
     expect(result.partialReasons).toBeUndefined();
@@ -19,20 +43,21 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   }
 
   async function scan(body: string, {
-    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false,
+    targetSelector, beforeResponse, timeoutBudgetMs = 8000, viewports = ["375x812"], loopbackOnly = false, port,
   }: {
     targetSelector?: string;
     beforeResponse?: (path: string) => Promise<void>;
     timeoutBudgetMs?: number;
     viewports?: string[];
     loopbackOnly?: boolean;
+    port?: number;
   }) {
     const html = `<!doctype html><html lang="en"><title>Widgets</title>
       <style>body{margin:0;color:#111;background:white;font:16px Arial}
         button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
         :focus{outline:3px solid blue} [hidden]{display:none!important}</style>
       <body><main>${body}</main></body></html>`;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const server = serveFixture({ port, async fetch(req) {
       await beforeResponse?.(new URL(req.url).pathname);
       return new Response(html, { headers: { "content-type": "text/html" } });
     } });
@@ -43,6 +68,257 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       server.stop(true);
     }
   }
+
+  check("Gate B3 exempts nested sentence links but keeps small CTA findings", async () => {
+    const { violations } = await verify(`<style>a{all:revert;display:inline-block;font:14px/16px Arial}
+      #cta{background:orange;padding:4px;border:1px solid}</style>
+      <p><span>Built by <a id="author" href="#a">@author</a> and <a href="#b">@other</a></span></p>
+      <p>Start here <a href="#go" id="cta">Start</a></p>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL").map(v => v.target.selector)).toEqual(["#cta"]);
+  });
+
+  check("Gate B3 exempts native controls with clearance and keeps sized and crowded controls", async () => {
+    const { violations } = await verify(`<style>button{all:revert} .tiny{width:20px;height:20px;padding:0}</style>
+      <p><button id="native">Open Popover</button></p><p><input type="button" value="Reset"></p>
+      <p><button id="painted" style="background:rebeccapurple;color:white">Show me, too</button></p>
+      <p><button id="sized" style="width:32px;height:32px">A</button></p>
+      <button class="tiny" id="left">L</button><button class="tiny" id="right">R</button>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL")
+      .map(v => v.target.selector + ":" + v.severity).sort()).toEqual([
+        "#left:error", "#painted:warn", "#right:error", "#sized:warn",
+      ]);
+  });
+
+  check("Gate B3 distinguishes paint transitions from spatial transitions at rest", async () => {
+    const { violations } = await verify(`<style>nav,aside,div{transition:all 1s;outline:0 solid}
+      @media (prefers-reduced-motion: reduce) {
+        nav{background-color:#eee;box-shadow:0 1px 3px black;outline:medium none;-webkit-text-fill-color:blue}
+        aside{transform:translateX(10px)} div{outline-width:4px}
+      }</style><nav id="paint">Paint</nav><aside id="move">Move</aside><div id="ring">Outline</div>`);
+    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED")
+      .map(v => v.target.selector).sort()).toEqual(["#move", "#ring"]);
+  });
+
+  check("Gate B3 measures prose in the content box with the paragraph font", async () => {
+    const text = "A paragraph with enough words to measure. ".repeat(4);
+    const { violations } = await scan(`<p id="fit" style="font:17.6px Arial;width:757px;padding:0 30px">${text}</p>
+      <p id="wide" style="font:15px Arial;width:1100px">${text}</p>`, { viewports: ["1280x800"] });
+    expect(violations.filter(v => v.code === "EXCESSIVE_PROSE_MEASURE").map(v => v.target.selector)).toEqual(["#wide"]);
+  });
+
+  check("Gate B3 separates section headings and type specimens from the main outline", async () => {
+    const { violations } = await verify(`<h1>A</h1><section><h1>Section</h1></section><article><h1>Article</h1></article>
+      <div><h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6></div>
+      <h1 id="duplicate">B</h1><h3 id="skip">C</h3>`);
+    expect(violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason).sort()).toEqual(["#duplicate:multiple-h1", "#skip:skipped-level"]);
+  });
+
+  for (const keyboard of [true, false]) {
+    check(`Gate B3 checks hash tabs with arrow navigation=${keyboard}`, async () => {
+      const { summary, violations } = await verify(`<div role="tablist">
+        <a role="tab" href="#first" aria-selected="true">One</a>
+        <a role="tab" href="#sec%6Fnd" aria-selected="false">Two</a></div>
+        <div id="first" role="tabpanel">One</div><div id="second" role="tabpanel" hidden>
+          <button aria-haspopup="true" aria-controls="menu" onclick="menu.hidden=false">More</button>
+          <div id="menu" hidden>Options</div></div>
+        <script>const tabs=[...document.querySelectorAll('[role=tab]')];
+          for(const tab of tabs){
+            tab.onclick=e=>{e.preventDefault();for(const t of tabs){
+              t.setAttribute('aria-selected',t===tab);
+              document.querySelector(decodeURIComponent(t.hash)).hidden=t!==tab;
+            }};
+            if(${keyboard}) tab.onkeydown=e=>{if(e.key.startsWith("Arrow")) {
+              const other=tabs[1-tabs.indexOf(tab)];other.focus();other.click();
+            }};
+          }</script>`);
+      expect(summary.widgetsDiscovered).toBe(2);
+      expect(violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#menu");
+      expect(violations.some(v => v.code === "KEYBOARD_NAV_BROKEN")).toBe(!keyboard);
+    });
+  }
+
+  check("Gate B3 probes only local ARIA disclosures and excludes route links", async () => {
+    const { summary } = await verify(`<a href="#p" aria-controls="p" aria-expanded="false"
+      onclick="event.preventDefault();p.hidden=false;this.ariaExpanded='true'">Open</a><div id="p" hidden>Options</div>
+      ${["#/spa-route", "#!route", "/page", "https://example.invalid"].map(href =>
+        `<a href="${href}" aria-controls="p" aria-expanded="false">Route</a>`).join("")}`);
+    expect(summary.widgetsDiscovered).toBe(1);
+  });
+
+  check("Gate B3 r2 avoids document.body mutations when measuring native buttons", async () => {
+    const { violations } = await verify(`<style>button{all:revert}</style>
+      <p><button id="native" type="button">Native Action</button></p>
+      <p id="mut-leak" hidden style="color:#eee">Body mutated during probe</p>
+      <script>
+        new MutationObserver(records => {
+          if (records.length > 0) document.getElementById("mut-leak").hidden = false;
+        }).observe(document.body, { childList: true, subtree: true });
+      </script>`);
+    const { violations: withDialog } = await verify(`<style>button{all:revert}</style>
+      <p><button id="native" type="button">Native Action</button></p>
+      <p><button id="open" aria-haspopup="dialog" aria-controls="dlg" onclick="dlg.hidden=false" style="min-width:80px;min-height:48px">Dialog</button></p>
+      <div id="dlg" role="dialog" hidden><p id="mut-leak" hidden style="color:#eee">Body mutated</p></div>
+      <script>
+        new MutationObserver(records => {
+          for (const rec of records) {
+            for (const n of [...rec.addedNodes, ...rec.removedNodes]) {
+              if (n.nodeName === "BUTTON") document.getElementById("mut-leak").hidden = false;
+            }
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      </script>`);
+    expect(violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL")).toEqual([]);
+    expect(withDialog.filter(v => v.target.selector === "#mut-leak")).toEqual([]);
+  });
+
+  check("Gate B3 r2 catches skipped heading level inside section under h1 while allowing section h1 and h2", async () => {
+    const { violations } = await verify(`<h1>Document Title</h1>
+      <section><h3 id="sec-skip">Skipped H2</h3></section>
+      <section><h2>Valid Section H2</h2><h3>Valid Section H3</h3></section>
+      <article><h1>Self-contained Card</h1><h2>Card Subheading</h2></article>`);
+    expect(violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#sec-skip:skipped-level"]);
+  });
+
+  check("Gate B3 r2 flags spatial box-shadow translation under reduced motion while exempting elevation", async () => {
+    const { violations } = await verify(`<style>
+      #elevation, #sliding { width: 40px; height: 40px; transition: box-shadow 1s linear; box-shadow: 0 0 0 0 rgba(0,0,0,0.2); }
+      @media (prefers-reduced-motion: reduce) {
+        #elevation { box-shadow: 0 1px 4px 0 rgba(0,0,0,0.25); }
+        #sliding { box-shadow: 72px 0 0 0 #dc2626; }
+      }
+    </style><div id="elevation">A</div><div id="sliding">B</div>`);
+    expect(violations.filter(v => v.code === "REDUCED_MOTION_IGNORED").map(v => v.target.selector)).toEqual(["#sliding"]);
+  });
+
+  check("Gate B3 r2 rejects missing-id hash links with aria-controls and cleans unprevented fragment tab URL", async () => {
+    const result = await verify(`<div style="height:900px">
+        <div role="tablist">
+          <a role="tab" href="#first" aria-selected="true">First</a>
+          <a role="tab" href="#second" aria-selected="false">Second</a>
+          <a role="tab" href="#spa-missing-route" aria-selected="false" aria-controls="first"
+            onclick="document.getElementById('bad-route').hidden=false">Route</a>
+        </div>
+        <div id="first" role="tabpanel">First panel <span id="bad-route" hidden style="color:#eee">Clicked SPA route</span></div>
+        <div id="second" role="tabpanel" hidden>
+          <button aria-haspopup="true" aria-controls="pop" onclick="pop.hidden=false">More</button>
+          <div id="pop" hidden>Popup</div>
+        </div>
+      </div>
+      <script>
+        const secondTab = document.querySelector('a[href="#second"]');
+        secondTab.addEventListener("click", () => {
+          document.getElementById("first").hidden = true;
+          document.getElementById("second").hidden = false;
+          secondTab.setAttribute("aria-selected", "true");
+        });
+      </script>`);
+    expect(result.violations.filter(v => v.target.selector === "#bad-route")).toEqual([]);
+    expect(result.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")?.target.selector).toBe("#pop");
+    expect(new URL(result.finalUrl!).hash).toBe("");
+  });
+
+  check("Gate B3 r4 skips fragment tabs when <base href> targets a different document", async () => {
+    const requestedPaths: string[] = [];
+    const server = serveFixture({
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        requestedPaths.push(path);
+        const doc = `<!doctype html><html lang="en"><head><base href="/"><title>Settings</title>
+          <style>body{margin:0;color:#111;background:white;font:16px Arial}
+            button,a{display:inline-block;min-width:80px;min-height:48px;color:#111;background:white}
+            :focus{outline:3px solid blue} [hidden]{display:none!important}</style></head>
+          <body><main><h1>Settings</h1>
+            <div role="tablist">
+              <a role="tab" href="#p1" aria-selected="true">One</a>
+              <a role="tab" href="#p2" aria-selected="false">Two</a>
+              <a role="tab" href="#" aria-selected="false">Root</a>
+            </div>
+            <div id="p1" role="tabpanel">Panel 1</div>
+            <div id="p2" role="tabpanel" hidden>Panel 2</div>
+          </main></body></html>`;
+        return new Response(doc, { headers: { "content-type": "text/html" } });
+      },
+    });
+    try {
+      const result = await engine.verify({
+        browser,
+        url: `${server.url.origin}/settings`,
+        viewports: ["375x812"],
+        timeoutBudgetMs: 8000,
+      });
+      expect(result.partial).toBe(false);
+      expect(result.summary.widgetsDiscovered).toBe(0);
+      expect(result.finalUrl).toBe(`${server.url.origin}/settings`);
+      expect(new Set(requestedPaths)).toEqual(new Set(["/settings"]));
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  check("Gate B3 r4 keeps heading checks on flat articles with 4+ levels while exempting 1..6 specimens", async () => {
+    const skipInArticle = await verify(`<article><h1>Post</h1><h2>A</h2><h3>B</h3><h4>C</h4><h6 id="skip6">D</h6></article>`);
+    expect(skipInArticle.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#skip6:skipped-level"]);
+
+    const dupInMain = await verify(`<h1>One</h1><h2>a</h2><h3>b</h3><h4>c</h4><h1 id="dup">Two</h1>`);
+    expect(dupInMain.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup:multiple-h1"]);
+  });
+
+  check("Gate B3 r4 advances flat heading levels across sibling sections without false h1-to-h3 warnings", async () => {
+    const siblingSections = await verify(`<h1>Landing</h1>
+      <section><h2>Features</h2></section>
+      <section><h3 id="card">Card</h3></section>
+      <h3 id="after">Sub</h3>`);
+    expect(siblingSections.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")).toEqual([]);
+  });
+
+  check("Gate B3 r4 flags box-shadow pill links and nav badge list items while keeping sentence links clean", async () => {
+    const { violations } = await verify(`<style>
+      a{all:revert;display:inline-block;font:11px/12px Arial;color:#111}
+      #pill{box-shadow:0 0 0 1px #666;border-radius:999px;padding:1px 6px}
+      ul{margin:0;padding:0;list-style:none} li{margin:2px 0}
+    </style>
+    <p>Plans start at $5. <a id="pill" href="#buy">Buy now</a> today.</p>
+    <ul>
+      <li><a id="nav1" href="#d1">Docs</a> <span>New</span></li>
+      <li><a id="nav2" href="#d2">API</a> <span>Beta</span></li>
+    </ul>
+    <p><span>Built by <a id="prose-link" href="#p">@author</a> in prose.</span></p>`);
+    const small = violations.filter(v => v.code === "TAP_TARGET_TOO_SMALL").map(v => v.target.selector);
+    expect(small).toContain("#pill");
+    expect(small).toContain("#nav1");
+    expect(small).not.toContain("#prose-link");
+  });
+
+  check("Gate B3 r4 strips trailing bare # from finalUrl after clicking href='#' tabs", async () => {
+    const result = await verify(`<div role="tablist">
+        <a role="tab" href="#first" aria-selected="true">First</a>
+        <a role="tab" href="#" aria-selected="false" id="bare">Second</a>
+      </div>
+      <div id="first" role="tabpanel">One</div>
+      <div id="second" role="tabpanel" hidden>Two</div>
+      <script>
+        document.getElementById("bare").addEventListener("click", () => {
+          document.getElementById("first").hidden = true;
+          document.getElementById("second").hidden = false;
+          document.getElementById("bare").setAttribute("aria-selected", "true");
+        });
+      </script>`);
+    expect(result.finalUrl?.endsWith("#")).toBe(false);
+  });
+
+  check("Gate B3 r5 flags duplicate h1 after 5-level or mixed wrapper div while exempting pure h1..h6 specimens", async () => {
+    const fiveLevels = await verify(`<div id="wrap"><h1>A</h1><h2>B</h2><h3>C</h3><h4>D</h4><h5>E</h5></div><h1 id="dup">Second</h1>`);
+    expect(fiveLevels.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup:multiple-h1"]);
+
+    const mixedSix = await verify(`<div id="mixed"><h1>1</h1><h2>2</h2><h3>3</h3><h4>4</h4><h5>5</h5><h6>6</h6><p>Note</p></div><h1 id="dup2">Second</h1>`);
+    expect(mixedSix.violations.filter(v => v.code === "HEADING_HIERARCHY_BROKEN")
+      .map(v => v.target.selector + ":" + v.measured.reason)).toEqual(["#dup2:multiple-h1"]);
+  });
 
   const dialogButtons = (attrs = "", count = 2) => "<dialog></dialog>" +
     Array.from({ length: count }, (_, i) => `<button ${attrs}>B${i}</button>`).join("");
@@ -396,7 +672,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   for (const acceptBaseline of [false, true]) {
     check(`disclosure completes old popover checks with acceptBaseline=${acceptBaseline}`, async () => {
       let position = "absolute";
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+      const server = serveFixture({ fetch: () => new Response(
         `<button aria-expanded="false" aria-controls="p" onclick="p.hidden=false;this.setAttribute('aria-expanded','true')">Show</button>
         <div hidden id="p" style="position:${position}">Details</div>`, { headers: { "content-type": "text/html" } }) });
       try {
@@ -483,10 +759,12 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     expect(loads).toBe(1);
   });
 
+  const closedCandidate = `<button id="launch">Open</button><dialog id="d"><button onclick="d.close()">Close</button></dialog>
+      <button>Other</button><script>launch.onclick=()=>d.showModal()</script>`;
+
   check("a closed candidate dialog needs no reload", async () => {
     let loads = 0;
-    const { violations } = await verify(`<button id="launch">Open</button><dialog id="d"><button onclick="d.close()">Close</button></dialog>
-      <button>Other</button><script>launch.onclick=()=>d.showModal()</script>`,
+    const { violations } = await verify(closedCandidate,
       undefined, async path => { if (path === "/") loads++; });
     expect(violations).toEqual([]);
     expect(loads).toBe(1);
@@ -567,7 +845,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         ["/src/components/SignOut.tsx", "export const open=d=>d.showModal()"],
         ["/icons/log-out.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
       ]);
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const path = new URL(req.url).pathname;
         const asset = assets.get(path);
         if (asset) return new Response(asset, { headers: {
@@ -615,7 +893,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     ["user.png", false],
   ] as const) {
     check(`image optimizer query url for ${assetName} lazy=${lazy} is not blocked as logout`, async () => {
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const u = new URL(req.url);
         if (u.pathname === "/_next/image") {
           return new Response(darkPng, { headers: { "content-type": "image/png" } });
@@ -645,7 +923,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("startup data fetch, iframe and worker under /unsubscribe/ survive dialog reload", async () => {
     let loads = 0;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path === "/api/unsubscribe/options") {
         return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
@@ -710,7 +988,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   ] as const) {
     check(name, async () => {
       let logouts = 0;
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      const server = serveFixture({ async fetch(req) {
         const path = new URL(req.url).pathname;
         if (path === "/" && delay) await Bun.sleep(delay);
         if (path === "/logout") logouts++;
@@ -793,7 +1071,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("loopback fetch stops before redirecting to logout", async () => {
     const hits: string[] = [];
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path === "/") return new Response(`<!doctype html><style>button{min-height:48px}</style>
         <button onclick="fetch('/go').then(r=>fetch('/status/'+r.status))">Account</button><dialog>Help</dialog>`,
@@ -813,7 +1091,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("non-ASCII script locale is cleared between default viewports", async () => {
     const hits: string[] = [];
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const path = new URL(req.url).pathname;
       if (path !== "/") {
         if (path !== "/favicon.ico") hits.push(path);
@@ -835,7 +1113,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   check("echoed locale does not hide a mobile contrast failure", async () => {
     let echoes = 0;
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const server = serveFixture({ fetch(req) {
       const locale = req.headers.get("cookie")?.match(/NEXT_LOCALE=([^;]+)/)?.[1];
       if (new URL(req.url).pathname === "/rsc") {
         if (locale === "de") echoes++;
@@ -858,7 +1136,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   for (const external of [false, true]) {
     check(`unmarked navigation preserves mobile budget for ${external ? "external SSO" : "another port"}`, async () => {
       let hits = 0;
-      const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      const other = serveFixture({ fetch() {
         hits++;
         return new Response("Sign in");
       } });
@@ -893,7 +1171,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       let generation = 0;
       let rejected = 0;
       let leakedTheme = false;
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const server = serveFixture({ fetch(req) {
         const path = new URL(req.url).pathname;
         if (path === "/leak") leakedTheme = true;
         if (path !== "/" && path !== "/refresh") return new Response(null, { status: 204 });
@@ -962,7 +1240,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
   ] as const) {
     for (const form of ["", "<form></form>"]) {
       check(`crawl preserves route after ${action} status=${status} form=${!!form}`, async () => {
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        const server = serveFixture({ fetch(req) {
           const home = new URL(req.url).pathname === "/";
           const body = home ? `${form}<a href="/settings">Account settings</a>
             <button onclick="${action}">Settings</button><dialog>Help</dialog>`
@@ -1075,15 +1353,35 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     });
   }
 
+  const recoverDialog = (before: string) => `${before}
+        <div id="cover" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
+        <button id="launch" type="button">Open</button><script>launch.onclick=()=>d2.showModal()</script>
+        <dialog id="d2"><p id="faint" style="color:#ccc">Faint modal text</p>
+        <button onclick="d2.close()">Close</button></dialog>`;
+
+  for (const [kind, broken, next] of [
+    ["overlay", `<button aria-haspopup="true" aria-controls="p" onclick="p.hidden=false">Open</button>
+      <div id="p" hidden>Options</div>`, closedCandidate],
+    ["modal", `<button id="open" onclick="d.showModal()">Open</button>
+      <dialog id="d" oncancel="event.preventDefault()"><button>Close</button></dialog>`, recoverDialog(blockingForm("em.showModal()"))],
+  ] as const) {
+    check(`a recycled port does not carry over a previous ${kind} failure`, async () => {
+      const first = await verify(broken);
+      expect(first.violations.map(v => v.code)).toContain("ESCAPE_NOT_CLOSED");
+      const previous = new URL(first.finalUrl!);
+      const result = await scan(next, { port: Number(previous.port) });
+      expect(result.partialReasons).toBeUndefined();
+      expect(result.partial).toBe(false);
+      expect(result.delta).toBeUndefined();
+      expect(new URL(result.finalUrl!).origin).not.toBe(previous.origin);
+    });
+  }
+
   for (const submit of ["em.showModal()", "cover.hidden=false", "launch.hidden=true", ""]) {
     check(`recover dialog opener after ${submit || "declared navigation"}`, async () => {
       const before = submit ? blockingForm(submit) :
         '<button aria-haspopup="menu" onclick="location.href=\'/other\'">Go</button>';
-      const result = await verify(`${before}
-        <div id="cover" hidden style="position:fixed;inset:0;z-index:10;background:white"></div>
-        <button id="launch" type="button">Open</button><script>launch.onclick=()=>d2.showModal()</script>
-        <dialog id="d2"><p id="faint" style="color:#ccc">Faint modal text</p>
-        <button onclick="d2.close()">Close</button></dialog>`);
+      const result = await verify(recoverDialog(before));
       expect(result.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")?.target.selector).toBe("#faint");
       if (!submit) expect(new URL(result.finalUrl!).pathname).toBe("/other");
     });
@@ -1160,7 +1458,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
     for (const acceptBaseline of [false, true]) {
       check(`recheck ${scenario} dialog after repair with acceptBaseline=${acceptBaseline}`, async () => {
         let fixed = false;
-        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
+        const server = serveFixture({ fetch: () => {
           const native = scenario === "native";
           const aria = scenario === "aria";
           const markup = `<style>a,button{display:inline-block;min-height:48px;min-width:80px}</style>

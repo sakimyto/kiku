@@ -40,14 +40,14 @@ async function matches(page: Page, check: OfpExpectation["checks"][number]) {
   }
 }
 
-async function replay(browser: Browser, url: string, { env, capsule }: OfpCapsuleV1) {
+export async function replay(browser: Browser, url: string, { env, capsule }: OfpCapsuleV1) {
   const [width, height] = env.viewport.split("x").map(Number);
   const page = await browser.newPage({ viewport: { width: width!, height: height! } });
   page.setDefaultTimeout(3000);
   let failed = false;
   page.on("pageerror", () => { failed = true; });
   try {
-    const response = await page.goto(url);
+    const response = await page.goto(url, { timeout: 10_000 });
     if (!response?.ok()) throw new Error("Could not load OFP fixture");
     let matched = true;
     for (const [index, step] of capsule.steps.entries()) {

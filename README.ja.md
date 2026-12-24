@@ -37,6 +37,12 @@ npx playwright-core install chromium
 npx kiku verify http://localhost:3000 --format pretty --block-mutations always
 ```
 
+開発サーバーの起動と同一オリジンの巡回をまとめて実行する場合は、サーバーを停止した状態で次のコマンドを使います。
+
+```sh
+npx kiku verify http://localhost:3000 --cmd "npm run dev" --crawl --block-mutations always
+```
+
 `verify` はボタンを押し、フォームも操作します。書き込みを抑えるオプションを使っても、データを変更する GET などは防げません。[検証用アカウントと使い捨てのデータ](SECURITY.md)を使ってください。終了コード 1 は指摘または検査失敗、2 は実行エラー、3 は検査未完了を表します。
 
 ## AI コーディングエージェントに接続する（MCP・Skill）
@@ -229,6 +235,20 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
   with:
     mode: check
 ```
+
+起動済みのテスト用アプリを巡回する例です。新しい入力は `v0.1.16` に含まれません。対応版の kiku を `.github/actions/kiku` にチェックアウトして使います。
+
+```yaml
+- uses: ./.github/actions/kiku
+  with:
+    mode: verify
+    url: http://127.0.0.1:3000
+    crawl: "true"
+    max-routes: "12"
+    block-mutations: always
+```
+
+`verify` と `audit` で `crawl: "true"` を指定すると、正の整数の `max-routes` で巡回数を制限できます。`block-mutations` は `verify` 専用で、`probe-only` または `always` を指定できます。
 
 ## ベータ版とフィードバック
 
