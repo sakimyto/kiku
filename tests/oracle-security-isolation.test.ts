@@ -118,6 +118,35 @@ async function checkClassicWorkers(
   }
 }
 
+// Let the route handler run up to its first await before delivering each
+// registration. This reproduces the two IPC channels arriving out of order.
+async function delayWorkerRegistrations(engine: KikuOracleEngine) {
+  const browser = await engine.ensureBrowser<Browser>();
+  browser.on("context", context => context.on("page", page => {
+    const pending = new Map<string, (() => void)[]>();
+    const requested = new Set<string>();
+    const expose = page.exposeFunction.bind(page);
+    page.exposeFunction = (name, register) => {
+      if (name !== "__kikuWorkerEntry") return expose(name, register);
+      return expose(name, (url: string, module: boolean) => {
+        if (requested.has(url)) return register(url, module);
+        const queue = pending.get(url) ?? [];
+        queue.push(() => register(url, module));
+        pending.set(url, queue);
+      });
+    };
+    const route = page.route.bind(page);
+    page.route = (pattern, handler, options) => route(pattern, (intercept, request) => {
+      const result = handler(intercept, request);
+      const url = request.url();
+      requested.add(url);
+      for (const deliver of pending.get(url) ?? []) deliver();
+      pending.delete(url);
+      return result;
+    }, options);
+  }));
+}
+
 for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox", "webkit"] as const : ["chromium"] as const) {
   test(`${browser} guards redirected, shared blob and strict CSP worker scripts`, async () => {
     const engine = new KikuOracleEngine({ browser });
@@ -370,6 +399,7 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
         },
       });
       try {
+        await delayWorkerRegistrations(engine);
         const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
         expect({ results: [...results].sort(), sockets, partial: report.partial, errors: report.summary.pageErrors ?? [] })
           .toEqual({ results: ["inline", "js/m.js/data", "js/w.js"], sockets: [], partial: false, errors: [] });
@@ -386,8 +416,10 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
         const path = new URL(req.url).pathname;
         if (path === "/shared.js") return new Response(`
           if (typeof document === "undefined") {
+            const socket = new WebSocket("ws://" + location.host + "/shared-socket");
+            const result = socket.readyState === WebSocket.CLOSED ? location.pathname : "/shared-socket";
             let clients = 0;
-            self.onconnect = e => e.ports[0].postMessage(location.pathname + "/" + ++clients);
+            self.onconnect = e => e.ports[0].postMessage(result + "/" + ++clients);
           } else if (!Object.hasOwn(WebSocket, "__kikuBlocked")) fetch("/page-script");
         `, { headers: { "content-type": "text/javascript" } });
         if (path !== "/") {
@@ -420,9 +452,10 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
           </script>`);
       } });
       try {
+        await delayWorkerRegistrations(engine);
         const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
         expect(report.partial, JSON.stringify(report.summary.pageErrors)).toBe(false);
-        expect([...observed].filter(path => path === "/page-script" || path.startsWith("/shared.js/")).sort())
+        expect([...observed].filter(path => path === "/page-script" || path.startsWith("/shared")).sort())
           .toEqual(["/page-script", "/shared.js/1", "/shared.js/2"]);
       } finally {
         await engine.close();
