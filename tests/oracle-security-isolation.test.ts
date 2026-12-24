@@ -414,14 +414,26 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
       const observed = new Set<string>();
       const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
         const path = new URL(req.url).pathname;
-        if (path === "/shared.js") return new Response(`
+        const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
+        if (path === "/dep.js" || path === "/shared/dep.js") return js(`
+          const dep = new WebSocket("ws://" + location.host + "/shared-dep-socket");
+          self.guarded = dep.readyState === WebSocket.CLOSED;
+        `);
+        if (path === "/shared/module.js") return js(`
+          import "./dep.js";
+          self.onconnect = e => {
+            if (self.guarded) fetch("data").then(() => e.ports[0].postMessage(location.pathname));
+          };
+        `);
+        if (path === "/shared.js") return js(`
           if (typeof document === "undefined") {
+            importScripts("dep.js");
             const socket = new WebSocket("ws://" + location.host + "/shared-socket");
-            const result = socket.readyState === WebSocket.CLOSED ? location.pathname : "/shared-socket";
+            const result = self.guarded && socket.readyState === WebSocket.CLOSED ? location.pathname : "/shared-socket";
             let clients = 0;
             self.onconnect = e => e.ports[0].postMessage(result + "/" + ++clients);
           } else if (!Object.hasOwn(WebSocket, "__kikuBlocked")) fetch("/page-script");
-        `, { headers: { "content-type": "text/javascript" } });
+        `);
         if (path !== "/") {
           observed.add(path);
           return new Response("");
@@ -436,6 +448,9 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
               trigger.setAttribute("aria-expanded", "true");
               panel.firstElementChild.focus();
               if (clients.length) return;
+              const module = new SharedWorker("/shared/module.js", { type: "module" });
+              clients.push(module);
+              module.port.onmessage = e => fetch("/shared-result" + e.data);
               for (let i = 0; i < 2; ++i) {
                 const client = new SharedWorker("/shared.js", "same-worker");
                 clients.push(client);
@@ -456,7 +471,7 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
         const report = await engine.verify({ ...opts, url: server.url.href, blockMutations });
         expect(report.partial, JSON.stringify(report.summary.pageErrors)).toBe(false);
         expect([...observed].filter(path => path === "/page-script" || path.startsWith("/shared")).sort())
-          .toEqual(["/page-script", "/shared.js/1", "/shared.js/2"]);
+          .toEqual(["/page-script", "/shared-result/shared/module.js", "/shared.js/1", "/shared.js/2", "/shared/data"]);
       } finally {
         await engine.close();
         await server.stop(true);
