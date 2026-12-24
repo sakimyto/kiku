@@ -129,7 +129,7 @@ const betaFields = {
 
 type BetaField = keyof typeof betaFields;
 type BetaChoice<K extends BetaField> = keyof (typeof betaFields)[K]["options"];
-type BetaCode = keyof typeof COMPLIANCE_CLAUSE_MAP | "MISSING_FOCUS_RING" | "TOOLTIP_DISMISS_BROKEN" | "FORM_VALIDATION_SILENT";
+type BetaCode = keyof typeof COMPLIANCE_CLAUSE_MAP;
 type BetaDefaults = readonly [BetaChoice<"widget">, BetaChoice<"action">, BetaChoice<"timing">];
 const betaDefaults: Partial<Record<BetaCode, BetaDefaults>> = {
   FOCUS_TRAP_ESCAPE: ["modal", "tab", "activation"],
@@ -143,14 +143,10 @@ const betaDefaults: Partial<Record<BetaCode, BetaDefaults>> = {
   OVERLAY_OCCLUDED: ["modal", "click", "activation"],
   FOCUS_OBSCURED: ["button", "tab", "initial"],
   FOCUS_RING_INVISIBLE: ["button", "tab", "initial"],
-  MISSING_FOCUS_RING: ["button", "tab", "initial"],
-  TOOLTIP_DISMISS_BROKEN: ["tooltip", "hover", "activation"],
-  FORM_VALIDATION_SILENT: ["field", "enter", "initial"],
-  MISSING_ACCESSIBLE_NAME: ["field", "enter", "initial"],
 };
 
 function isBetaCode(code: string): code is BetaCode {
-  return Object.hasOwn(COMPLIANCE_CLAUSE_MAP, code) || Object.hasOwn(betaDefaults, code);
+  return Object.hasOwn(COMPLIANCE_CLAUSE_MAP, code);
 }
 
 const betaKeys = Object.keys(betaFields) as BetaField[];
@@ -168,7 +164,7 @@ function selectBetaChoice(key: BetaField, id: string | undefined) {
 export function createBetaDraft(input: { outcome?: string; code?: string; control?: string; action?: string; timing?: string }) {
   const { code } = input;
   if (code !== undefined && !isBetaCode(code)) throw new Error("Invalid --code. Expected a known kiku violation code");
-  const [control, action, timing] = code ? betaDefaults[code] ?? ["other", "other", "initial"] : [];
+  const [control, action, timing] = code ? betaDefaults[code] ?? ["other", "other", "unknown"] : [];
   const selections = {
     outcome: selectBetaChoice("outcome", input.outcome),
     widget: selectBetaChoice("widget", input.control ?? control),

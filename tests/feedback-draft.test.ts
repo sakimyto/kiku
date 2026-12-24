@@ -52,14 +52,15 @@ test("the built CLI offers every beta form choice, with no report data in the li
     FOCUS_NOT_RESTORED: ["modal", "escape", "activation"],
     KEYBOARD_NAV_BROKEN: ["menu", "arrows", "activation"],
     ANCESTOR_CLIPPING: ["menu", "click", "activation"],
+    VIEWPORT_CLIPPING: ["menu", "click", "activation"],
+    OVERLAY_OCCLUDED: ["modal", "click", "activation"],
     FOCUS_OBSCURED: ["button", "tab", "initial"],
     FOCUS_RING_INVISIBLE: ["button", "tab", "initial"],
-    MISSING_FOCUS_RING: ["button", "tab", "initial"],
-    TOOLTIP_DISMISS_BROKEN: ["tooltip", "hover", "activation"],
-    FORM_VALIDATION_SILENT: ["field", "enter", "initial"],
-    MISSING_ACCESSIBLE_NAME: ["field", "enter", "initial"],
   };
   const codes = Object.keys({ ...VIOLATION_TO_INVARIANT, ...COMPLIANCE_CLAUSE_MAP, ...defaults });
+  const unmapped = codes.filter(code => !defaults[code]);
+  expect(unmapped).toContain("MISSING_ACCESSIBLE_NAME");
+  expect(unmapped).toContain("COLOR_ROLE_MISUSE");
   const cases = [...observations, ...codes.map(code => ["--outcome", "confirmed", "--code", code])];
 
   // Load the built CLI once, then fail even if a draft catches an attempted write or connection.
@@ -98,7 +99,7 @@ test("the built CLI offers every beta form choice, with no report data in the li
     if (!code) expect(actual).toEqual([args[1], args[3], args[5], args[7]]);
     else {
       expect(actual[0]).toBe("confirmed");
-      if (defaults[code]) expect(actual.slice(1)).toEqual(defaults[code]);
+      expect(actual.slice(1), code).toEqual(defaults[code] ?? ["other", "other", "unknown"]);
     }
     expect(report).toEqual({
       protocol: "ofp/1", kind: "beta-draft", title: form.title, formUrl, ...(code ? { code } : {}),
@@ -148,6 +149,17 @@ test("draft requires an explicit outcome and a complete observation without a co
   expect(feedback("gaps", "--outcome=missed").status).toBe(2);
   expect(feedback("pack", "unused", "--action=click").status).toBe(2);
 }, 30000);
+
+test("draft rejects codes that kiku never emits, even when every choice is supplied", () => {
+  const choices = ["--outcome=false-alarm", "--control=button", "--action=tab", "--timing=initial"];
+  expect(feedback("draft", ...choices, "--code=FOCUS_RING_INVISIBLE").status).toBe(0);
+  for (const code of ["MISSING_FOCUS_RING", "TOOLTIP_DISMISS_BROKEN", "FORM_VALIDATION_SILENT"]) {
+    const result = feedback("draft", ...choices, "--code", code);
+    expect(result.status, code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Invalid --code");
+  }
+}, 15000);
 
 test("invalid feedback arguments never echo private values or unknown flag names", () => {
   const url = "https://corp.secret.local/admin";
