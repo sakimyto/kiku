@@ -542,7 +542,9 @@ for (const browser of process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox
             fetch(new Request("data")).then(r => r.text()).then(data => e.ports[0].postMessage(data + "-" + client));
           };
         `);
-        if (path === "/w/module.js") return js('onconnect = e => e.ports[0].postMessage("ran");');
+        // Delay the module reply past Firefox's post-click teardown window.
+        // The oracle must wait for SharedWorker settlement instead of closing early.
+        if (path === "/w/module.js") return js('onconnect = e => setTimeout(() => e.ports[0].postMessage("ran"), 400);');
         if (path === "/w/data") return new Response("data");
         if (path === "/client.js") return js(`
           const clients = [];

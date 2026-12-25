@@ -2793,20 +2793,37 @@ export class KikuOracleEngine {
           forget(url);
           revoke(url);
         };
+        const trackSharedWorker = (worker: SharedWorker) => {
+          window.__kikuPendingShared = (window.__kikuPendingShared ?? 0) + 1;
+          let settled = false;
+          const settle = () => {
+            if (settled) return;
+            settled = true;
+            window.__kikuPendingShared = Math.max(0, (window.__kikuPendingShared ?? 1) - 1);
+          };
+          worker.addEventListener("error", settle, { once: true });
+          try {
+            worker.port.addEventListener("message", settle, { once: true });
+          } catch {
+            settle();
+          }
+          return worker;
+        };
         const guardWorker = <T extends typeof Worker | typeof SharedWorker>(constructor: T, shared: boolean) =>
           new Proxy(constructor, {
             construct(target, args, newTarget) {
               if (!window.__kikuBlockWs) {
                 const worker = Reflect.construct(target, args, newTarget);
                 if (!shared) window.__kikuStartupWorkers = (window.__kikuStartupWorkers ?? 0) + 1;
-                return worker;
+                return shared ? trackSharedWorker(worker as SharedWorker) : worker;
               }
               const url = new URL(args[0], document.baseURI);
               const module = args[1]?.type === "module";
               if (url.protocol === "http:" || url.protocol === "https:") {
                 url.hash = "";
                 void window.__kikuWorkerEntry(url.href, module);
-                return Reflect.construct(target, args, newTarget);
+                const worker = Reflect.construct(target, args, newTarget);
+                return shared ? trackSharedWorker(worker as SharedWorker) : worker;
               }
               const blob = blobs.get(url.href) ?? track(url.href);
               const kind = module ? "module" : "classic";
@@ -2829,7 +2846,7 @@ export class KikuOracleEngine {
                 if (!shared) return Reflect.construct(target, [bootstrap, args[1]], newTarget);
                 blob[kind] = bootstrap;
               }
-              return Reflect.construct(target, [blob[kind], args[1]], newTarget);
+              return trackSharedWorker(Reflect.construct(target, [blob[kind], args[1]], newTarget) as SharedWorker);
             },
           });
         if (typeof Worker !== "undefined") window.Worker = guardWorker(Worker, false);
@@ -2981,7 +2998,20 @@ export class KikuOracleEngine {
       };
       // Sibling viewports can still be probing when this page's timers fire.
       const beginSpeculation = () => { blockSpeculativeNavigations = true; };
-      return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies };
+      const waitForPendingFrameWork = async (budgetMs: number) => {
+        const settleBudget = Math.max(0, Math.min(1000, budgetMs));
+        if (settleBudget <= 0 || page.isClosed()) return;
+        await Promise.all(page.frames().map(frame => frame.evaluate(async (limit) => {
+          const start = performance.now();
+          while (performance.now() - start < limit) {
+            if (!(window.__kikuPendingGets?.size) && !(window.__kikuPendingShared)) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          const left = Math.max(0, limit - (performance.now() - start));
+          if (left > 0) await window.__kikuProbe?.waitUntilSettled(left);
+        }, settleBudget).catch(() => {})));
+      };
+      return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies, waitForPendingFrameWork };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -5613,6 +5643,10 @@ export class KikuOracleEngine {
                 await page.evaluate(
                   () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
                 );
+                const formWait = Math.max(0, Math.min(600, remaining()));
+                if (formWait > 0) {
+                  await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), formWait).catch(() => {});
+                }
                 sample.totalStatesExplored++;
                 const formScan = await page.evaluate(
                   ({ id, keys, mobile, co }) => window.__kikuProbe.inspectSubmittedForm(id, keys, mobile, co),
@@ -6207,6 +6241,7 @@ export class KikuOracleEngine {
 
         sample.finalUrl = page.url();
         sample.httpStatus = visit.response?.status();
+        if (await onWidgetDocument()) await created.waitForPendingFrameWork(remaining());
         if (!speculativeWidgets.length) return;
 
         // Phase 2e runs after every parallel viewport has finished its declared checks.
@@ -6253,6 +6288,7 @@ export class KikuOracleEngine {
             }
             await created.restoreScriptCookies(savedCookies);
           }
+          if (!page.isClosed() && (await onWidgetDocument())) await created.waitForPendingFrameWork(remaining());
         };
       } finally {
         await observation;
@@ -7017,6 +7053,7 @@ declare global {
     __kikuWorkerEntry: (url: string, module: boolean) => Promise<void>;
     __kikuDocumentId?: number;
     __kikuPendingGets?: Map<string, number>;
+    __kikuPendingShared?: number;
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
