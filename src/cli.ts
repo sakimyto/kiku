@@ -701,6 +701,19 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   hook: { ...staticFlags, target: value, url: value, budget: value, "max-loops": value, browser: liveFlags.browser },
 };
 
+export const CORE_CLI_COMMANDS = [
+  "init", "verify", "check", "audit", "mcp", "hook", "demo",
+  "context", "doctor", "feedback", "probe-size", "probe-menu", "version",
+] as const;
+export const FROZEN_CLI_COMMANDS = [
+  "add", "compile", "typegen", "palette", "fmt", "import", "bundle",
+  "diff", "analyze", "schema", "export", "playground", "lsp",
+] as const;
+export const DISABLED_CLI_COMMANDS = ["lift"] as const;
+export const REGISTERED_CLI_COMMANDS: readonly string[] = Object.freeze(
+  Object.keys(commands).filter((key) => !key.startsWith("-")),
+);
+
 function validateArguments(cmd: string, args: readonly string[]): string[] {
   const positionals: string[] = [];
   const seen = new Set<string>();
@@ -865,11 +878,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (!cmd || cmd === "--help" || cmd === "-h" || (Object.hasOwn(commands, cmd) && (rest.includes("--help") || rest.includes("-h")))) {
     console.log(
       [
-        "kiku - Zero-test live UI state oracle & design-contract checker",
+        "kiku - Zero-test UI State Oracle & Design Contract checker",
         "",
-        "Commands:",
+        "Core commands (UI State Oracle & Design Contract):",
+        `  ${CORE_CLI_COMMANDS.join(", ")}`,
+        "",
+        "Frozen / compatibility commands (maintained, not expanded):",
+        `  ${FROZEN_CLI_COMMANDS.join(", ")}`,
+        "",
+        "Disabled commands (v0.1.0):",
+        `  ${DISABLED_CLI_COMMANDS.join(", ")}`,
+        "",
+        "Command reference:",
         "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--contract] [--url <loopback-url> | --no-url]  Scaffold a contract or install hooks (--harness skips contract creation by default)",
-        "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  Copy verified Kiku Reference components into your project",
+        "  kiku add <id...> [--format html|react|vue (default: detected from package.json)] [--out dir] [--no-assets] [--list] [--dry-run] [--force]  [frozen/compat] Copy verified Kiku Reference components into your project",
         "  kiku check [target] [--contract path] [--strict-policy] [--include-tests] [--format json|pretty|sarif|compact]  Check source",
         "  kiku feedback pack <file> [--replay] [--browser chromium|firefox|webkit] [--format json|pretty]  Validate an OFP capsule locally and optionally replay it. Nothing is sent.",
         "    kiku feedback gaps [--format json|pretty]  List the known failure shapes this version misses. No browser runs.",
@@ -883,9 +905,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
         "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif|compact] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
-        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  Emit contract CSS or audit native candidates",
+        "  kiku compile [target] [--backend tailwind-v4|kiku-native] [--out path] [--scope selector] [--minify] [--tree-shake] [--typed-properties] [--audit] [--strict]  [frozen/compat] Emit contract CSS or audit native candidates",
         "    compile --backend kiku-native --compare-css baseline.css (--compare-url url | --compare-html file) [--viewports 375x812,1280x800] [--browser chromium|firefox|webkit] [--allow-redirects] [--compare-report-html path]",
-        "  kiku typegen [target] [--out path] [--no-jsx]  Generate TypeScript declarations",
+        "  kiku typegen [target] [--out path] [--no-jsx]  [frozen/compat] Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
         "  kiku hook <claude|cursor|codex> <post-edit|stop> [--url <loopback-url>] [--strict-policy]  Evaluate agent lifecycle hooks (JSON on stdout)",

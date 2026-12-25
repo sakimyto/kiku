@@ -5,15 +5,17 @@
   </picture>
 </p>
 
-# kiku — Zero-test UI State Oracle
+# kiku: Zero-test UI State Oracle × Design Contract
 
 [![npm version](https://img.shields.io/npm/v/@sakimyto/kiku)](https://www.npmjs.com/package/@sakimyto/kiku) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-green)](package.json) [![CI](https://github.com/sakimyto/kiku/actions/workflows/ci.yml/badge.svg)](https://github.com/sakimyto/kiku/actions/workflows/ci.yml)
 
-**Tab を押すと、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザでキーを押し、ボタンを覆う要素を示します。CSS を直して再実行すると、`delta` で修正結果が分かります。
+**Tab を押すと、購入ボタンが固定バーの裏に隠れる。** kiku は実際のブラウザでキーを押し、ボタンを覆う要素を示します。CSS を直して再実行すると、`delta` で修正結果を 1 ターンで確認できます。
 
-[2 ルートの実測ベンチマーク](#なぜ-ui-状態オラクルか実測ベンチマーク)では、MCP の呼び出し 1 回で仕込んだ不具合 10 件をすべて検出しました。正常対照の誤検出率は 0% で、1 回の修正後に `delta` で指摘が 11 件から 0 件に減ったことを確認しました。
+**導入初日から設定ゼロで使えます。** `kiku verify`・`kiku init --harness`・`kiku mcp` は、素の HTML・Tailwind CSS・shadcn・React・Vue・Next.js・Astro の動作中アプリをそのまま検査します。手書きのテストも Tailwind の変更も不要です。モーダル、メニュー、フォーム、ダークモードを実ブラウザで操作し、フォーカス抜け・隠れ・見切れ・文字コントラスト不足を検出し、対応情報がある場合はソース位置まで示します。
 
-`@sakimyto/kiku` は CLI と MCP サーバーから使えます。手書きのテストや Tailwind の設定は不要です。メニューの矢印キー、ダイアログを閉じた後のフォーカス、ダークモードの文字の読みやすさも検査します。ソース位置は対応する情報がある場合に表示します。
+**任意のデザイン契約（Design Contract）と連携できます。** 既存の Tailwind v4 `@theme`、CSS カスタムプロパティ、`DESIGN.md`、`kiku.contract.ts` を読み込むと、プロジェクト固有のレイヤー・トークン規則を検査し、`delta` で検証できる決定論的なトークン修正候補を返します。CSS 生成（`compile`）や部品コピー（`add`）は互換維持のため凍結した補助機能であり、Tailwind の置き換えは不要です。
+
+[2 ルートの実測ベンチマーク](#なぜ-ui-状態オラクルか実測ベンチマーク)では、MCP の呼び出し 1 回で仕込んだ不具合 10 件をすべて検出し、正常対照（Clean Twin）の誤検出率は 0% でした。1 回の修正後に `delta` で指摘が 11 件から 0 件に減ったことを確認しました。
 
 [English](README.md) · [無料 Web スタジオ](https://kiku.sakimyto.com/ja/studio/) · [20種のバグ体験 & 導入](https://kiku.sakimyto.com/ja/lab/) · [公式サイト・実測レポート](https://kiku.sakimyto.com/ja/) · [はじめ方](docs/getting-started.md) · [Tailwind との併用](docs/migration-from-tailwind.md)
 
@@ -174,7 +176,7 @@ Oracle は画面幅ごとにウィジェットを探索し、モバイルでの�
 
 `--allow-redirects` を指定すると、遷移が落ち着いてから転送先を検査します。指摘が多いときは `fixHint` を単語の境界で短縮し、レポートを推定2,000トークン以内に収めます。SARIF のファイル URI は RFC 8089 に準拠します。
 
-`bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャは誤検出率0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）すべてで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
+`bun run bench` では仕込んだ実行時不具合13種類をすべて検出し、正常フィクスチャでの誤検出率は0%（`skippedComplexBackgroundCount: 0`）でした。`bun run bench:repair` では1回の修復で実行時エラーが12件から0件へ収束し、`bun run bench:corpus` では6つの実フレームワーク構成（**React 19 + Radix + Vite `.map`**、**Next.js App Router + ガラスモーフィズム**、**Vue 3 SFC 3ステップ `Tabs -> Modal -> Popover`**、**Astro + グラデーション + 200%文字ズーム**、**Svelte 5 + フォーム検証 + `:hover`**、**Lit/Shoelace open Shadow DOM**）の正常フィクスチャで **誤検出 0.0%・仕込みバグ 100% 検出** を検証しています。
 
 ### 完走した検査の比較
 
@@ -303,26 +305,39 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 
 ## CLI と公開 API
 
+### コアコマンド（UI State Oracle × Design Contract）
+
 | コマンド | 用途 |
 | --- | --- |
-| `init` | デザイン契約のひな形を作る（`--ci`・`--mcp` での `.mcp.json` 生成・`--ai` 対応）。`--harness [claude\|cursor\|codex\|all]` でフックを導入し、`--contract` で契約も作成。`--url <loopback-url>`・`--no-url` でブラウザ検査を設定。 |
-| `add` | 100 種類のゼロ依存検証済みコンポーネントを出力する（`--format html\|react\|vue`・`--out`・`--list`・`--dry-run`・`--force`） |
-| `check` | ソースを検査し、実行時検査への引き継ぎファイルを出す |
+| `init` | `--harness [claude\|cursor\|codex\|all]` で検証フックを導入（`--url <loopback-url>`・`--no-url` 対応）。`--contract`・`--ci`・`--mcp`（`.mcp.json` 生成）・`--ai` でデザイン契約と設定も作成。 |
 | `verify` | 画面・`--routes`・または `--crawl`（`--max-routes N`）で動的 UI 状態を実ブラウザ検査する（`--cmd "npm run dev"` 自動起動・`--screenshots-dir` 失敗証跡 PNG 保存・`--report-html` 証跡埋め込み・`--browser chromium\|firefox\|webkit`・`--allow-redirects`、HTTP 4xx/5xx は失敗） |
+| `check` | 組み込みの静的バグ規則と任意のデザイン契約（`@theme`・CSS カスタムプロパティ・`DESIGN.md`・`kiku.contract.ts`）でソースを検査し、実行時検査への引き継ぎファイルを出す |
 | `audit` | 静的検査と実行時検査をまとめる（`--cmd`・`--crawl`・`--routes`・`--screenshots-dir`・`--report-html`・`--browser`・`--format`・`--allow-redirects`・`--include-tests` 対応） |
+| `mcp` | 6 つのコア MCP ツール（`kiku_verify`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_check`・`kiku_audit`・`kiku_propose_fix`）と 2 つの互換維持ツール（`kiku_find_component`・`kiku_generate_palette`、CLI 対等オプション `crawl`・`maxRoutes`・`routes`・`budgetMs`・`browser`・`allowRedirects`・単体プローブ `delta` 分離）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
+| `hook` | Claude Code・Cursor・Codex CLI の `post-edit` / `stop` フック入力（stdin JSON）を受け、読み取り専用静的検査・任意 `--url` 実ブラウザ検査・ループ抑止を適用して JSON で応答する |
+| `demo` | ローカルのダイアログで修正前後のフォーカス抜けを Chromium で検証する |
+| `context` | 人やコーディングエージェント向けに契約の要点を出す |
+| `doctor` | 実行環境と契約を診断する |
+| `feedback` | ローカルの OFP カプセル検証・再現（`pack`）、既知の見逃し一覧（`gaps`）、ベータ報告案作成（`draft`）を行う（外部送信なし） |
+| `probe-size` | クリック後の要素寸法の安定性や最小高さをプレビュー URL で検査する |
+| `probe-menu` | Escape と Tab の後にメニュー再表示時のチェック保持を比較する |
+| `version` | インストール済みのバージョンを表示する |
+
+### 凍結・互換維持コマンド（互換維持のみ・新規拡張なし）
+
+| コマンド | 用途 |
+| --- | --- |
+| `add` | 100 種類のゼロ依存検証済みコンポーネントを出力する（`--format html\|react\|vue`・`--out`・`--list`・`--dry-run`・`--force`） |
 | `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
-| `context` | 人やコーディングエージェント向けに契約の要点を出す |
-| `mcp` | 8 つの MCP ツール（`kiku_check`・`kiku_verify`・`kiku_audit`・`kiku_propose_fix`・`kiku_probe_widget`・`kiku_inspect_violation`・`kiku_find_component`・`kiku_generate_palette`、CLI 対等オプション `crawl`・`maxRoutes`・`routes`・`budgetMs`・`browser`・`allowRedirects`・単体プローブ `delta` 分離）、契約リソース、オフライン検証済み 100 コンポーネントカタログ（`kiku://components`）を JSON-RPC 標準入出力で提供する |
-| `hook` | Claude Code・Cursor・Codex CLI の `post-edit` / `stop` フック入力（stdin JSON）を受け、読み取り専用静的検査・任意 `--url` 実ブラウザ検査・ループ抑止を適用して JSON で応答する |
-| `doctor` | 実行環境と契約を診断する |
-| `version` | インストール済みのバージョンを表示する |
+
+このほか 10 個の周辺コマンド（`palette`・`fmt`・`import`・`bundle`・`diff`・`analyze`・`schema`・`export`・`playground`・`lsp`）は後方互換のため残しており、新規拡張は行いません。`lift` は登録済みですが v0.1.0 では無効化しています（終了コード `2`）。
 
 終了コードは、`0` が成功、`1` が指摘ありまたは複数ルート検査で到達失敗あり、`2` が引数・実行環境などのエラー、`3` がエラー未検出のまま検査未完了です。指摘ありかつ未完了なら `1` が優先されます。複数ルートの JSON では、最上位と `summary` の両方に `partial` が入ります。未完了の JSON には `budget-exhausted` や `disabled-trigger-timeout` などの理由が `partialReasons` に入ります。
 
 `check` と `audit` は既定で `*.test.*`、`*.spec.*`、`__tests__/` を除外します。含めるには `--include-tests` を指定します。`check`、`audit`、`compile`、`context`、`typegen`、`doctor`、MCP、Vite のテーマ探索は、明示したパス（CLI は `--theme <path>`、Vite は `themeCssPath`）、`./theme.css`、対象ディレクトリ（既定では `./src`）配下で `tailwindcss` をインポートする唯一の CSS の順です。候補が複数ある場合は `--theme` で指定してください。
 
-公開エクスポートは `@sakimyto/kiku`（`.`、契約・静的検査・コンパイル・レポート）、`@sakimyto/kiku/ui`（`./ui`、クラスヘルパー）、`@sakimyto/kiku/vite`（`./vite`、Vite 連携）、`@sakimyto/kiku/oracle`（`./oracle`、実行時検査）の 4 つです。
+公開エクスポートは 4 つです。コアは `@sakimyto/kiku`（`.`、デザイン契約読み込み・静的検査・レポート）と `@sakimyto/kiku/oracle`（`./oracle`、実ブラウザ実行時検査）で、`@sakimyto/kiku/ui`（`./ui`、クラスヘルパー）と `@sakimyto/kiku/vite`（`./vite`、Vite 連携）は互換維持のため凍結しています。
 
 ネイティブ CSS の `compile --backend kiku-native --audit --strict` は、クラスを特定できない箇所があれば理由を表示し、終了コード `1` を返します。診断行か直前の行に `// kiku-dynamic-ok` を書くと、その箇所を確認済みにできます。[診断の読み方](docs/getting-started.md#native-extraction-and-cli-diagnostics)
 
@@ -349,7 +364,7 @@ console.log(inspect().diagnostics);
 
 ## kiku がしないこと
 
-Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コンポーネントライブラリ、業務ロジックのテストを置き換えません。Tailwind を使わない新規静的サイト向けの `kiku-native` は実験的です。アクセシビリティや全状態の網羅も保証しません。v0.1.0 は `check --fix` と `lift` によるソース書き換えを無効にしています。
+Tailwind v4 や shadcn との併用が既定です。Tailwind、フレームワーク、コンポーネントライブラリ、業務ロジックのテストを置き換えません。CSS 生成（`compile`）と部品コピー（`add`）は互換維持の任意機能です。アクセシビリティや全状態の網羅も保証しません。v0.1.0 は `check --fix` と `lift` によるソース書き換えを無効にしています。
 
 [MIT ライセンス](LICENSE) · [変更履歴](CHANGELOG.md)
 
@@ -381,4 +396,4 @@ Tailwind v4 との併用が既定です。Tailwind、フレームワーク、コ
 
 ## 公式ドキュメントサイトのプライバシー
 
-公開サイトはクエリやフラグメントのない正規URLでGoogle Analyticsを利用します。CLI、MCPサーバー、配布用スターターにはタグを含みません。ローカルプレビューや、Global Privacy Control・Do Not Trackが有効な環境でも読み込みません。
+公開サイトはクエリやフラグメントのない正規URLでGoogle Analyticsを利用します。送信するのは正規ページの閲覧と、固定カテゴリに絞った許可済みイベント（`copy_install`・`try_lab`）だけで、URL・クリップボード本文・セレクター・エディタ入力は送信しません。CLI、MCPサーバー、配布用スターターにはタグを含みません。ローカルプレビューや、Global Privacy Control・Do Not Trackが有効な環境でも読み込みません。
