@@ -5,15 +5,17 @@
   </picture>
 </p>
 
-# kiku — Zero-test UI State Oracle
+# kiku: Zero-test UI State Oracle × Design Contract
 
 [![npm version](https://img.shields.io/npm/v/@sakimyto/kiku)](https://www.npmjs.com/package/@sakimyto/kiku) [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-green)](package.json) [![CI](https://github.com/sakimyto/kiku/actions/workflows/ci.yml/badge.svg)](https://github.com/sakimyto/kiku/actions/workflows/ci.yml)
 
-**Press Tab. The checkout button disappears behind a toolbar.** kiku presses the key in a real browser and shows what covered the button. Fix the CSS and run again. `delta` shows what changed.
+**Press Tab. The checkout button disappears behind a toolbar.** kiku presses the key in a real browser and shows what covered the button. Fix the CSS and run again. `delta` confirms what cleared in one turn.
 
-In the [two-route benchmark](#why-a-ui-state-oracle-measured-benchmark), one MCP call caught all 10 seeded defects. The clean control had 0% false positives. One repair turn took the `delta` from 11 findings to 0.
+**Day 0, zero config.** Run `kiku verify`, `kiku init --harness`, or `kiku mcp` against a running app built with plain HTML, Tailwind CSS, shadcn, React, Vue, Next.js, or Astro. You do not need to write test scripts or change your styling stack. kiku opens modals, menus, forms, and dark mode to catch focus escapes, obscured focus, clipping, and low contrast, with source locations when available.
 
-Use the `@sakimyto/kiku` CLI or MCP server with plain HTML, Tailwind CSS or a running app. No test scripts or design contract required. kiku also checks arrow keys in menus, focus after closing dialogs and text contrast in dark mode. Reports include source locations when available.
+**Optional Design Contract.** Pair the oracle with your existing Tailwind v4 `@theme`, CSS custom properties, `DESIGN.md`, or `kiku.contract.ts`. The oracle reads those layer and token expectations to check project rules and emit deterministic token repair hints verified by `delta`. CSS compilation (`compile`) and component copying (`add`) are frozen compatibility commands, not a Tailwind replacement requirement.
+
+In the [two-route benchmark](#why-a-ui-state-oracle-measured-benchmark), one MCP call caught all 10 seeded defects with 0% false positives on the Clean Twin control. One repair turn took `delta` from 11 findings to 0.
 
 [日本語](README.ja.md) · [Free Web Studio](https://kiku.sakimyto.com/studio/) · [20 AI Bugs & Setup](https://kiku.sakimyto.com/lab/) · [Site & Live Report](https://kiku.sakimyto.com) · [Getting started](docs/getting-started.md) · [Adopting kiku alongside Tailwind](docs/migration-from-tailwind.md)
 
@@ -178,7 +180,7 @@ The oracle discovers widgets across viewport sizes, including mobile-only drawer
 
 Escape uses a bounded initial observation even when browser paint frames stall. Only measured finite exit motion receives the up-to-350 ms settling allowance. With `--allow-redirects` it waits for navigation to settle before probing the destination. Dense reports shorten `fixHint` at word boundaries to fit the estimated 2,000-token budget. SARIF uses RFC 8089 file URIs.
 
-`bun run bench` detected 13/13 seeded runtime bug classes (0% false positives, `skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
+`bun run bench` detected 13/13 seeded runtime bug classes with 0% false positives on the clean fixture (`skippedComplexBackgroundCount: 0`). In `bun run bench:repair`, one repair iteration reduced runtime errors from 12 to 0 with no new findings. `bun run bench:corpus` verifies **0.0% false positives on the clean corpus fixtures** across 6 realistic multi-state framework archetypes (**React 19 + Radix + Vite `.map`**, **Next.js App Router + glassmorphism**, **Vue 3 SFC 3-step `Tabs -> Modal -> Popover`**, **Astro + gradient + 200% zoom reflow**, **Svelte 5 + form validation + `:hover`**, and **Lit/Shoelace open Shadow DOM**) while catching 100% of seeded dynamic bugs.
 
 ### Compare complete runs
 
@@ -303,20 +305,33 @@ Please use issues for feedback. Maintainers implement fixes and features. We do 
 
 ## CLI
 
+### Core commands (UI State Oracle & Design Contract)
+
 | Command | What it does |
 | --- | --- |
-| `init` | Scaffold a contract with optional `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. `--harness [claude\|cursor\|codex\|all]` installs hooks. Add `--contract` to scaffold a contract or use `--url <loopback-url>` or `--no-url` to control live checks. |
-| `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
-| `check` | Check source and write the handoff manifest. Use `--include-tests` to scan tests too. |
+| `init` | Install verification hooks with `--harness [claude\|cursor\|codex\|all]` (with `--url <loopback-url>` or `--no-url`), or scaffold a contract with `--contract`, `--ci`, `--mcp` (writes `.mcp.json`), and `--ai` rules. |
 | `verify` | Probe live UI states across one URL, `--routes`, or automatic same-origin `--crawl` (`--max-routes N`), with optional `--cmd "npm run dev"` server lifecycle management, `--screenshots-dir <dir>` visual failure PNG capture, `--report-html <path>` embedded visual evidence, `--browser chromium\|firefox\|webkit`, and `--allow-redirects`. Fails on HTTP 4xx/5xx main documents. |
+| `check` | Check source against built-in bug rules and your optional Design Contract (`@theme`, CSS custom properties, `DESIGN.md`, `kiku.contract.ts`), writing the handoff manifest. Use `--include-tests` to scan tests too. |
 | `audit` | Combine static findings with a live verification report (`--cmd`, `--crawl`, `--routes`, `--screenshots-dir`, `--report-html`, `--browser`, `--format`, `--allow-redirects`, `--include-tests`). |
+| `mcp` | Serve 6 core oracle and contract MCP tools (`kiku_verify`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_check`, `kiku_audit`, `kiku_propose_fix`) plus 2 frozen compatibility tools (`kiku_find_component`, `kiku_generate_palette`) with full CLI parity (`crawl`, `maxRoutes`, `routes`, `budgetMs`, `browser`, `allowRedirects`, isolated widget `delta`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
+| `hook` | Evaluate Claude Code, Cursor, or Codex CLI `post-edit` / `stop` lifecycle hooks from stdin JSON with read-only static checks, optional loopback `--url` browser checks, and loop guards. |
+| `demo` | Verify a local dialog before and after a repair in Chromium. |
+| `context` | Print contract context for people and coding agents. |
+| `doctor` | Check the environment and contract. |
+| `feedback` | Validate and replay local OFP capsules (`pack`), list known gaps (`gaps`), or draft a local beta report (`draft`). Nothing is sent. |
+| `probe-size` | Check size stability or minimum height after a click on a preview URL. |
+| `probe-menu` | Compare checked menu items on reopen after Escape and Tab. |
+| `version` | Print the installed version. |
+
+### Frozen / compatibility commands (maintained, not expanded)
+
+| Command | What it does |
+| --- | --- |
+| `add` | Scaffold any of the 100 zero-dependency verified components into your project (`--format html\|react\|vue`, `--out`, `--list`, `--dry-run`, `--force`). |
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
-| `context` | Print contract context for people and coding agents. |
-| `mcp` | Serve 8 MCP tools (`kiku_check`, `kiku_verify`, `kiku_audit`, `kiku_propose_fix`, `kiku_probe_widget`, `kiku_inspect_violation`, `kiku_find_component`, `kiku_generate_palette`) with full CLI parity (`crawl`, `maxRoutes`, `routes`, `budgetMs`, `browser`, `allowRedirects`, isolated widget `delta`), contract resources, and the offline 100-component catalog (`kiku://components`) over JSON-RPC stdio. |
-| `hook` | Evaluate Claude Code, Cursor, or Codex CLI `post-edit` / `stop` lifecycle hooks from stdin JSON with read-only static checks, optional loopback `--url` browser checks, and loop guards. |
-| `doctor` | Check the environment and contract. |
-| `version` | Print the installed version. |
+
+Ten unlisted peripheral commands (`palette`, `fmt`, `import`, `bundle`, `diff`, `analyze`, `schema`, `export`, `playground`, `lsp`) remain frozen for backward compatibility and are not expanded.
 
 Exit codes are `0` for success, `1` for findings or a failed route in a multi-route run, `2` for invalid usage or a command-level failure, and `3` for incomplete verification without a confirmed error or failed route. A report can contain both errors and `partial: true` and exit `1`. Multi-route JSON exposes `partial` at the top level and under `summary`. Partial JSON reports include `partialReasons` such as `budget-exhausted` or `disabled-trigger-timeout`.
 
@@ -326,14 +341,14 @@ Native `compile --backend kiku-native --audit --strict` exits `1` for unresolved
 
 ## Four public imports
 
-| Import | Use |
-| --- | --- |
-| `@sakimyto/kiku` (`.`) | Contract loading, static checks, CSS compilation and audit reports. |
-| `@sakimyto/kiku/ui` (`./ui`) | `kiku()` and contract-bound class helpers. |
-| `@sakimyto/kiku/vite` (`./vite`) | Vite integration. |
-| `@sakimyto/kiku/oracle` (`./oracle`) | The live oracle engine and verification options. |
+| Import | Status | Use |
+| --- | --- | --- |
+| `@sakimyto/kiku` (`.`) | Core | Design Contract loading, static checks, and audit reports. |
+| `@sakimyto/kiku/oracle` (`./oracle`) | Core | The live UI state oracle engine and verification options. |
+| `@sakimyto/kiku/ui` (`./ui`) | Frozen / compatibility | `kiku()` and contract-bound class helpers. |
+| `@sakimyto/kiku/vite` (`./vite`) | Frozen / compatibility | Vite integration. |
 
-Tailwind v4 coexistence is the default. The `kiku-native` compiler backend is experimental and intended for greenfield static sites.
+Tailwind v4 coexistence is the default. CSS compilation (`compile`) and component copying (`add`) are optional frozen compatibility tools, not a requirement for using the oracle.
 
 ### Incremental static checks in an editor
 
@@ -358,7 +373,7 @@ After `bun run build`, run `node scripts/benchmark-static-session.mjs fixtures/b
 
 ## What kiku does not do
 
-- It does not replace Tailwind, React, your component library, or business-logic tests.
+- It does not replace Tailwind, shadcn, React, your component library, or business-logic tests. CSS compilation (`compile`) and component scaffolding (`add`) are optional frozen compatibility tools.
 - It does not guarantee complete route, state or accessibility coverage. It probes supported states and reports incomplete runs.
 - It does not automatically repair your source. `check --fix` and the `lift` codemod are disabled in v0.1.0. Review JSON diagnostics and apply fixes explicitly.
 
@@ -392,4 +407,4 @@ Corporate sponsors keep `kiku` 100% MIT open-source and fund real-browser dynami
 
 ## Privacy on the documentation site
 
-The public documentation site uses Google Analytics on canonical pages without query strings or fragments. The tag is absent from the CLI, MCP server and downloadable starter. Local previews, Global Privacy Control and Do Not Track skip it.
+The public documentation site uses Google Analytics on canonical pages without query strings or fragments. It records only canonical page views and allowlisted interaction counts (`copy_install` and `try_lab`) with fixed categories, never URLs, clipboard text, selectors, or editor input. The tag is absent from the CLI, MCP server, and downloadable starter. Local previews, Global Privacy Control, and Do Not Track skip it.
