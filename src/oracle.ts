@@ -2804,6 +2804,12 @@ export class KikuOracleEngine {
           worker.addEventListener("error", settle, { once: true });
           try {
             worker.port.addEventListener("message", settle, { once: true });
+            worker.port.addEventListener("messageerror", settle, { once: true });
+            const close = worker.port.close.bind(worker.port);
+            worker.port.close = () => {
+              settle();
+              close();
+            };
           } catch {
             settle();
           }
@@ -3001,15 +3007,22 @@ export class KikuOracleEngine {
       const waitForPendingFrameWork = async (budgetMs: number) => {
         const settleBudget = Math.max(0, Math.min(1000, budgetMs));
         if (settleBudget <= 0 || page.isClosed()) return;
-        await Promise.all(page.frames().map(frame => frame.evaluate(async (limit) => {
-          const start = performance.now();
-          while (performance.now() - start < limit) {
-            if (!(window.__kikuPendingGets?.size) && !(window.__kikuPendingShared)) break;
-            await new Promise(resolve => setTimeout(resolve, 20));
-          }
-          const left = Math.max(0, limit - (performance.now() - start));
-          if (left > 0) await window.__kikuProbe?.waitUntilSettled(left);
-        }, settleBudget).catch(() => {})));
+        const pending = async () => {
+          const states = await Promise.all(page.frames().map(frame => frame.evaluate(() =>
+            (window.__kikuPendingGets?.size ?? 0) + (window.__kikuPendingShared ?? 0)
+          ).catch(() => 0)));
+          return states.some(count => count > 0);
+        };
+        if (!await pending()) return;
+        const deadline = performance.now() + settleBudget;
+        while (performance.now() < deadline && await pending()) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        if (await pending()) {
+          await Promise.all(page.frames().map(frame => frame.evaluate(() => {
+            window.__kikuPendingShared = 0;
+          }).catch(() => {})));
+        }
       };
       return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies, waitForPendingFrameWork };
     };
@@ -5630,23 +5643,31 @@ export class KikuOracleEngine {
           if (testableForms.length > 0) {
             await page.evaluate(() => window.__kikuProbe.armFormSubmitNavigationBlock(true));
             try {
+              const formClickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
               for (const form of testableForms) {
                 if (remaining() <= 250 || !(await onWidgetDocument())) break;
+                const clickSubmit = () => page.locator(form.submitSelector).first().click({
+                  timeout: Math.max(1, Math.min(formClickTimeoutMs, remaining())),
+                });
                 try {
-                  await page.locator(form.submitSelector).first().click({
-                    timeout: Math.min(300, Math.max(50, Math.floor(remaining()))),
-                  });
-                } catch {
-                  continue;
+                  await clickSubmit();
+                } catch (error) {
+                  const timedOut = error instanceof Error && error.name === "TimeoutError";
+                  if (!timedOut || !(await onWidgetDocument()) || remaining() <= 0) {
+                    partialReasons.add("form-submit-failed");
+                    continue;
+                  }
+                  try {
+                    await clickSubmit();
+                  } catch {
+                    partialReasons.add("form-submit-failed");
+                    continue;
+                  }
                 }
                 if (!(await onWidgetDocument())) break;
                 await page.evaluate(
                   () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
                 );
-                const formWait = Math.max(0, Math.min(600, remaining()));
-                if (formWait > 0) {
-                  await page.evaluate(ms => window.__kikuProbe.waitUntilSettled(ms), formWait).catch(() => {});
-                }
                 sample.totalStatesExplored++;
                 const formScan = await page.evaluate(
                   ({ id, keys, mobile, co }) => window.__kikuProbe.inspectSubmittedForm(id, keys, mobile, co),
@@ -6241,7 +6262,13 @@ export class KikuOracleEngine {
 
         sample.finalUrl = page.url();
         sample.httpStatus = visit.response?.status();
-        if (await onWidgetDocument()) await created.waitForPendingFrameWork(remaining());
+        if (await onWidgetDocument()) {
+          const laterReserve = sequentialViewports
+            ? (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250)
+            : 0;
+          const phase2eReserve = speculativeWidgets.length ? 150 : 0;
+          await created.waitForPendingFrameWork(remaining() - laterReserve - phase2eReserve);
+        }
         if (!speculativeWidgets.length) return;
 
         // Phase 2e runs after every parallel viewport has finished its declared checks.
@@ -6288,7 +6315,7 @@ export class KikuOracleEngine {
             }
             await created.restoreScriptCookies(savedCookies);
           }
-          if (!page.isClosed() && (await onWidgetDocument())) await created.waitForPendingFrameWork(remaining());
+          if (!page.isClosed() && (await onWidgetDocument())) await created.waitForPendingFrameWork(speculativeRemaining());
         };
       } finally {
         await observation;
