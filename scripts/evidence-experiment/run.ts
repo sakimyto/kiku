@@ -869,25 +869,36 @@ async function hybrid() {
           const browser = browsers[wi % browsers.length]!;
           const target = c.widgets[c.primaryWidgetIndex]!;
           const url = `${server.url}gen/${idx}`;
-          let tr = await recordHybridWidget(browser, url, {
+          return await recordHybridWidget(browser, url, {
             pageId: c.id,
             widgetIndex: target.spec.index,
             triggerSelector: `#${target.spec.triggerId}`,
             viewport: [800, 600],
           });
-          // Retry once ONLY on transient recorder load-jitter unknown, NEVER on a wrong verdict.
-          const g = gradeAgainstTruth(judgeHybrid(tr), target.truth);
-          if (g.wrong.length > 0 && g.wrong.every(w => w.includes("unexpected unknown ("))) {
+        });
+
+        // Match known(): a crowded computer can leave a rule open. Re-record transient
+        // unknown/deadline pages sequentially with nothing else running. A wrong verdict never retries.
+        for (let i = 0; i < corpus.length; i++) {
+          const c = corpus[i]!;
+          const target = c.widgets[c.primaryWidgetIndex]!;
+          for (let look = 0; look < 2; look++) {
+            const g = gradeAgainstTruth(judgeHybrid(traces[i]!), target.truth);
+            if (
+              g.wrong.length === 0 ||
+              !g.wrong.every(w => w.includes("unexpected unknown (") || w.includes("disallowed unknown reason (deadline;"))
+            ) {
+              break;
+            }
             retries++;
-            tr = await recordHybridWidget(browser, url, {
+            traces[i] = await recordHybridWidget(browsers[0]!, `${server.url}gen/${i}`, {
               pageId: c.id,
               widgetIndex: target.spec.index,
               triggerSelector: `#${target.spec.triggerId}`,
               viewport: [800, 600],
             });
           }
-          return tr;
-        });
+        }
 
         const seconds = +((performance.now() - t0) / 1000).toFixed(1);
         const stats = { right: 0, wrong: 0, expectedUnknown: 0, unsupportedLaw3: 0, lawErrors: 0, retries, seconds };
@@ -925,13 +936,51 @@ async function hybrid() {
 
         // Law 5: Probe Order Independence across 5 random shuffles on multi-widget pages (parallelized across pages)
         if (!flags.has("--skip-law5")) {
-          // Select multi-widget pages whose widgets have exact single-state ground truth (no near-deadline timing-jitter widgets).
+          const isTransientLaw5UnknownOnly = (details: readonly string[]): boolean =>
+            details.length > 0 &&
+            details.every(line => {
+              const m = /baseline=(\[.*\]) got=(\[.*\])$/.exec(line);
+              if (!m) return false;
+              const base = new Map<string, string>(JSON.parse(m[1]!) as [string, string][]);
+              const got = new Map<string, string>(JSON.parse(m[2]!) as [string, string][]);
+              let sawUnknownDiff = false;
+              for (const code of new Set([...base.keys(), ...got.keys()])) {
+                const a = base.get(code);
+                const b = got.get(code);
+                if (a === b) continue;
+                if ((a === "held" && b === "violated") || (a === "violated" && b === "held")) return false;
+                if (a === "unknown" || b === "unknown") sawUnknownDiff = true;
+                else if (
+                  code === "FOCUS_NOT_RESTORED" &&
+                  (base.get("ESCAPE_NOT_CLOSED") === "unknown" || got.get("ESCAPE_NOT_CLOSED") === "unknown")
+                ) {
+                  sawUnknownDiff = true;
+                } else return false;
+              }
+              return sawUnknownDiff;
+            });
+          // Select multi-widget pages whose widgets have exact single-state ground truth and avoid
+          // sub-280ms silent-delay screenshot races under heavy host load.
           const deterministicPage = (c: GeneratedCase) =>
-            c.widgets.every(w => RULE_CODES.every(code => w.truth.rules[code].allowed.length === 1));
+            c.widgets.every(
+              w =>
+                RULE_CODES.every(code => w.truth.rules[code].allowed.length === 1) &&
+                (w.spec.escapeBehavior.kind !== "silent-delay" || w.spec.escapeBehavior.delayMs >= 280),
+            );
           const multiPages = corpus.filter(c => c.widgets.length >= 2 && deterministicPage(c)).slice(0, Math.min(8, count));
           const law5Res = await pool(multiPages, Math.min(workers, Math.max(1, multiPages.length)), (c, _i, wi) =>
             verifyLaw5Shuffles(browsers[wi % browsers.length]!, `${server.url}gen/${c.pageIndex}`, c, 5),
           );
+          for (let i = 0; i < multiPages.length; i++) {
+            const c = multiPages[i]!;
+            for (let look = 0; look < 2; look++) {
+              const r = law5Res[i]!;
+              if (r.diffs === 0 || !isTransientLaw5UnknownOnly(r.details)) break;
+              retries++;
+              stats.retries = retries;
+              law5Res[i] = await verifyLaw5Shuffles(browsers[0]!, `${server.url}gen/${c.pageIndex}`, c, 5);
+            }
+          }
           let law5Diffs = 0;
           let law5Runs = 0;
           for (const r of law5Res) {

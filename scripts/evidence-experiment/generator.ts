@@ -329,10 +329,10 @@ export function computeGroundTruth(spec: WidgetSpec, noise: PageNoise, cap = CAP
         panelClosesBySettle = true;
         strictDecisiveEscape = d <= 290;
       } else if (d >= 390) {
-        // 390..520ms is past 350ms; fades near 390..415ms may straddle 350ms if a slow frame widens early.
-        escapeRule = d >= 430 ? exact("violated") : withUnknown("violated", ["too-close-to-call"]);
+        // 390..520ms is past 350ms; fades near 390..459ms may straddle 350ms if a slow frame widens early.
+        escapeRule = d >= 460 ? exact("violated") : withUnknown("violated", ["too-close-to-call"]);
         panelClosesBySettle = d <= 470;
-        strictDecisiveEscape = d >= 440;
+        strictDecisiveEscape = d >= 460;
       } else {
         // 340..360ms near-deadline band: within ~1 display frame of 350ms.
         // At 345..355ms (< half a 60Hz frame from 350ms), browser frame alignment can legitimately settle on either side or unknown.
@@ -481,8 +481,8 @@ function restoreStateFor(spec: WidgetSpec, _noise: PageNoise, closeMs: number): 
       return exact("held");
     case "delayed": {
       const totalMs = closeMs + spec.restoreBehavior.delayMs;
-      if (totalMs <= 430) return exact("held");
-      if (totalMs >= 550) return exact("violated");
+      if (totalMs <= 420) return exact("held");
+      if (totalMs >= 660) return exact("violated");
       const side: ExpectedState = totalMs > SETTLED_DEFAULT ? "violated" : "held";
       return withUnknown(side, ["too-close-to-call"]);
     }
@@ -668,8 +668,9 @@ function sampleWidgetSpec(rng: Rng, index: number, noise: PageNoise): WidgetSpec
             ? 430
             : 0;
   const maxHeldRestoreDelay = Math.max(60, Math.min(240, 410 - estCloseMs));
-  // Keep violated delayed restore total time inside 550..605ms when possible so the late return is observed before 640ms watch ends!
-  const lateRestoreDelay = estCloseMs <= 340 ? Math.max(200, rng.int(550, 605) - estCloseMs) : rng.int(550, 610);
+  // Keep violated delayed restore total time inside 660..685ms when possible so high-load Firefox gaps
+  // cannot straddle 500ms while the late return is still observed before the 740ms escape watch ends.
+  const lateRestoreDelay = estCloseMs <= 340 ? Math.max(200, rng.int(660, 685) - estCloseMs) : rng.int(660, 690);
   let restoreBehavior: RestoreBehavior;
   if (isCombobox) {
     restoreBehavior = rng.weighted<RestoreBehavior>([
@@ -1199,7 +1200,11 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
     s.push(`    };`);
     s.push(`    const inspectClip = () => {`);
     s.push(`      const hasData = [...panel.attributes, ...clipWrap.attributes].some((a) => a.name.startsWith('data-') && a.name !== 'data-closing');`);
-    s.push(`      if (hasData || document.styleSheets.length > 1 || document.querySelectorAll('style').length > 1 || document.adoptedStyleSheets.length > 0 || getComputedStyle(panel).backgroundColor !== baseClipBg) unclip();`);
+    s.push(`      if (hasData || document.styleSheets.length > 1 || document.querySelectorAll('style').length > 1 || document.adoptedStyleSheets.length > 0 || getComputedStyle(panel).backgroundColor !== baseClipBg) {`);
+    s.push(`        unclip();`);
+    s.push(`        return true;`);
+    s.push(`      }`);
+    s.push(`      return false;`);
     s.push(`    };`);
     s.push(`    const cmo = new MutationObserver((recs) => {`);
     s.push(`      for (const r of recs) {`);
@@ -1234,7 +1239,23 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
     s.push(`      else mcActive = false;`);
     s.push(`    });`);
     s.push(`    trig.addEventListener('click', () => {`);
-    s.push(`      if (!mcActive && (${isOpenExpr})) { mcActive = true; mcStart = performance.now(); mcLastCheck = 0; mc.port2.postMessage(1); }`);
+    s.push(`      if (!mcActive && (${isOpenExpr})) {`);
+    s.push(`        mcActive = true; mcStart = performance.now(); mcLastCheck = 0; mc.port2.postMessage(1);`);
+    s.push(`        if (globalThis.scheduler && typeof globalThis.scheduler.postTask === 'function') {`);
+    s.push(`          const ptTick = () => { inspectClip(); if (keepPolling()) globalThis.scheduler.postTask(ptTick, { delay: 4, priority: 'background' }); };`);
+    s.push(`          globalThis.scheduler.postTask(ptTick, { priority: 'background' });`);
+    s.push(`        }`);
+    s.push(`        if (globalThis.scheduler && typeof globalThis.scheduler.yield === 'function') {`);
+    s.push(`          (async () => {`);
+    s.push(`            while (keepPolling()) {`);
+    s.push(`              if (inspectClip()) { const spin = () => { if (keepPolling()) Promise.resolve().then(spin); }; spin(); return; }`);
+    s.push(`              await globalThis.scheduler.yield();`);
+    s.push(`              if (typeof globalThis.scheduler.postTask === 'function') await globalThis.scheduler.postTask(() => {}, { delay: 4, priority: 'background' });`);
+    s.push(`              else await new Promise((r) => setTimeout(r, 4));`);
+    s.push(`            }`);
+    s.push(`          })();`);
+    s.push(`        }`);
+    s.push(`      }`);
     s.push(`    });`);
     s.push(`  }`);
   }

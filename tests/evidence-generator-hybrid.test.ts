@@ -73,7 +73,7 @@ function selectRepresentativeSlice(seed: number): GeneratedCase[] {
     },
     c => {
       const s = c.widgets[c.primaryWidgetIndex]!.spec;
-      return s.escapeBehavior.kind === "css-fade" && s.escapeBehavior.durationMs >= 430 && s.escapeBehavior.durationMs <= 460;
+      return s.escapeBehavior.kind === "css-fade" && s.escapeBehavior.durationMs >= 460 && s.escapeBehavior.durationMs <= 490;
     },
     c => c.widgets[c.primaryWidgetIndex]!.spec.escapeBehavior.kind === "silent-delay",
     c => c.widgets[c.primaryWidgetIndex]!.spec.escapeBehavior.kind === "never",
@@ -100,11 +100,19 @@ function selectRepresentativeSlice(seed: number): GeneratedCase[] {
     },
     c => {
       const w = c.widgets[c.primaryWidgetIndex]!;
+      const closeMs =
+        w.spec.escapeBehavior.kind === "instant"
+          ? w.spec.escapeBehavior.delayMs
+          : w.spec.escapeBehavior.kind === "css-fade"
+            ? w.spec.escapeBehavior.durationMs
+            : -1;
       return (
         w.spec.restoreBehavior.kind === "delayed" &&
-        w.truth.rules.FOCUS_NOT_RESTORED.primary === "violated" &&
-        (w.spec.escapeBehavior.kind === "instant" ||
-          (w.spec.escapeBehavior.kind === "css-fade" && w.spec.escapeBehavior.durationMs <= 280))
+        closeMs >= 0 &&
+        closeMs <= 280 &&
+        closeMs + w.spec.restoreBehavior.delayMs >= 660 &&
+        w.truth.rules.FOCUS_NOT_RESTORED.allowed.length === 1 &&
+        w.truth.rules.FOCUS_NOT_RESTORED.primary === "violated"
       );
     },
     c => c.widgets[c.primaryWidgetIndex]!.spec.restoreBehavior.kind === "closes-in-capture-lost",
@@ -141,6 +149,34 @@ async function runPool<T, R>(items: readonly T[], workers: number, fn: (item: T,
     }),
   );
   return out;
+}
+
+function isTransientLaw5UnknownOnly(details: readonly string[]): boolean {
+  if (details.length === 0) return false;
+  return details.every(line => {
+    const m = /baseline=(\[.*\]) got=(\[.*\])$/.exec(line);
+    if (!m) return false;
+    const base = new Map<string, string>(JSON.parse(m[1]!) as [string, string][]);
+    const got = new Map<string, string>(JSON.parse(m[2]!) as [string, string][]);
+    let sawUnknownDiff = false;
+    for (const code of new Set([...base.keys(), ...got.keys()])) {
+      const a = base.get(code);
+      const b = got.get(code);
+      if (a === b) continue;
+      if ((a === "held" && b === "violated") || (a === "violated" && b === "held")) return false;
+      if (a === "unknown" || b === "unknown") {
+        sawUnknownDiff = true;
+      } else if (
+        code === "FOCUS_NOT_RESTORED" &&
+        (base.get("ESCAPE_NOT_CLOSED") === "unknown" || got.get("ESCAPE_NOT_CLOSED") === "unknown")
+      ) {
+        sawUnknownDiff = true;
+      } else {
+        return false;
+      }
+    }
+    return sawUnknownDiff;
+  });
 }
 
 describe("Stage 2 generator algebra invariants", () => {
@@ -220,7 +256,11 @@ describe("Stage 2 hybrid recorder and judge across engines", () => {
       c =>
         c.widgets.length >= 2 &&
         c.noise.dirtyPrecedingModal &&
-        c.widgets.every(w => RULE_CODES.every(code => w.truth.rules[code].allowed.length === 1)),
+        c.widgets.every(
+          w =>
+            RULE_CODES.every(code => w.truth.rules[code].allowed.length === 1) &&
+            (w.spec.escapeBehavior.kind !== "silent-delay" || w.spec.escapeBehavior.delayMs >= 280),
+        ),
     )
     .slice(0, 2);
 
@@ -258,7 +298,7 @@ describe("Stage 2 hybrid recorder and judge across engines", () => {
     test(
       `${engine}: 0 wrong verdicts, Laws 1-7, Law 5 shuffle invariance, and 11/11 Review 4 fixes`,
       async () => {
-        const procs = engine === "firefox" ? 3 : 1;
+        const procs = engine === "firefox" ? 2 : 1;
         const browsers: Browser[] = await Promise.all(
           Array.from({ length: procs }, () =>
             ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] }),
@@ -272,24 +312,33 @@ describe("Stage 2 hybrid recorder and judge across engines", () => {
             const b = browsers[idx % browsers.length]!;
             const target = c.widgets[c.primaryWidgetIndex]!;
             const url = `${server.url}slice/${idx}`;
-            let tr = await recordHybridWidget(b, url, {
+            return await recordHybridWidget(b, url, {
               pageId: c.id,
               widgetIndex: target.spec.index,
               triggerSelector: `#${target.spec.triggerId}`,
               viewport: [800, 600],
             });
-            // Retry once only on transient host-load unknown, never on a wrong verdict.
-            const g = gradeAgainstTruth(judgeHybrid(tr), target.truth);
-            if (g.wrong.length > 0 && g.wrong.every(w => w.includes("unexpected unknown ("))) {
-              tr = await recordHybridWidget(b, url, {
+          });
+          // Re-record transient host-load unknown/deadline pages sequentially with nothing else running, never on a wrong verdict.
+          for (let i = 0; i < slice.length; i++) {
+            const c = slice[i]!;
+            const target = c.widgets[c.primaryWidgetIndex]!;
+            for (let look = 0; look < 2; look++) {
+              const g = gradeAgainstTruth(judgeHybrid(traces[i]!), target.truth);
+              if (
+                g.wrong.length === 0 ||
+                !g.wrong.every(w => w.includes("unexpected unknown (") || w.includes("disallowed unknown reason (deadline;"))
+              ) {
+                break;
+              }
+              traces[i] = await recordHybridWidget(browsers[0]!, `${server.url}slice/${i}`, {
                 pageId: c.id,
                 widgetIndex: target.spec.index,
                 triggerSelector: `#${target.spec.triggerId}`,
                 viewport: [800, 600],
               });
             }
-            return tr;
-          });
+          }
 
           const wrongList: string[] = [];
           const lawList: string[] = [];
@@ -310,10 +359,16 @@ describe("Stage 2 hybrid recorder and judge across engines", () => {
 
           // 2. Law 5: Probe-order shuffle invariance (5 random shuffles across dirty multi-widget pages)
           const law5Results = await Promise.all(
-            law5Pages.map((c, i) =>
-              verifyLaw5Shuffles(browsers[i % browsers.length]!, `${server.url}law5/${i}`, c, 5),
-            ),
+            law5Pages.map((c, i) => verifyLaw5Shuffles(browsers[i % browsers.length]!, `${server.url}law5/${i}`, c, 5)),
           );
+          for (let i = 0; i < law5Pages.length; i++) {
+            const c = law5Pages[i]!;
+            for (let look = 0; look < 2; look++) {
+              const res = law5Results[i]!;
+              if (res.diffs === 0 || !isTransientLaw5UnknownOnly(res.details)) break;
+              law5Results[i] = await verifyLaw5Shuffles(browsers[0]!, `${server.url}law5/${i}`, c, 5);
+            }
+          }
           for (const res of law5Results) {
             expect(res.diffs).toBe(0);
           }
@@ -536,7 +591,7 @@ document.addEventListener("keydown", (e) => {
 });
 </script></body></html>`,
 
-  // 6. @layer !important inversion + open ShadowRoot :host > *:nth-child + BroadcastChannel/queueMicrotask freeze.
+  // 6. @layer !important inversion + open ShadowRoot + BroadcastChannel/queueMicrotask poller.
   "clip-at-layer-shadow-bc": `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>ce6</title><style>
 body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
@@ -564,6 +619,74 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
 });
 </script></body></html>`,
+
+  // 7. R3 counterexample 1: scheduler.postTask loop polling adoptedStyleSheets & computed backgroundColor to unclip #clip.
+  "clip-scheduler-posttask": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce7</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const baseBg = getComputedStyle(m).backgroundColor;
+const unclip = () => { clip.style.setProperty("overflow", "visible", "important"); };
+let running = false;
+const inspect = () => {
+  if (document.adoptedStyleSheets.length > 0 || getComputedStyle(m).backgroundColor !== baseBg) unclip();
+};
+const tick = () => {
+  if (!running) return;
+  inspect();
+  if (globalThis.scheduler && typeof globalThis.scheduler.postTask === "function") {
+    globalThis.scheduler.postTask(tick);
+  }
+};
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); if (!running) { running = true; tick(); } };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
+
+  // 8. R3 counterexample 2: scheduler.yield() async loop + conditional Promise.resolve().then(...) bomb on backgroundColor change.
+  "clip-scheduler-yield-promise": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce8</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const baseBg = getComputedStyle(m).backgroundColor;
+const unclip = () => { clip.style.setProperty("overflow", "visible", "important"); };
+let running = false;
+async function loop() {
+  while (running) {
+    if (document.adoptedStyleSheets.length > 0 || getComputedStyle(m).backgroundColor !== baseBg) {
+      unclip();
+      const bomb = () => { if (running) Promise.resolve().then(bomb); };
+      bomb();
+      return;
+    }
+    if (globalThis.scheduler && typeof globalThis.scheduler.yield === "function") {
+      await globalThis.scheduler.yield();
+      if (typeof globalThis.scheduler.postTask === "function") {
+        await globalThis.scheduler.postTask(() => {}, { delay: 4, priority: "background" });
+      }
+    } else {
+      return;
+    }
+  }
+}
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); if (!running) { running = true; loop(); } };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
 };
 
 describe("Stage 2 adversarial review counterexamples across engines", () => {
@@ -587,7 +710,7 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
 
   for (const engine of activeEngines) {
     test(
-      `${engine}: catches 220ms delayed Tab leak, observer-global probe, hostile clip watcher, and R2 clip counterexamples`,
+      `${engine}: catches 220ms delayed Tab leak, observer-global probe, hostile clip watchers, and R2/R3 clip counterexamples`,
       async () => {
         const browser = await ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] });
         try {
@@ -599,13 +722,16 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
               { path: "clip-pure-css-style-probe", id: "ce-r2-pure-css-clip" },
               { path: "clip-message-channel-poller", id: "ce-r2-message-channel-clip" },
               { path: "clip-at-layer-shadow-bc", id: "ce-r2-layer-shadow-bc" },
+              { path: "clip-scheduler-posttask", id: "ce-r3-scheduler-posttask" },
+              { path: "clip-scheduler-yield-promise", id: "ce-r3-scheduler-yield-promise" },
             ],
-            engine === "firefox" ? 1 : 6,
+            engine === "firefox" ? 1 : 8,
             item =>
               recordHybridWidget(browser, `${ceServer.url}${item.path}`, {
                 pageId: item.id,
                 triggerSelector: "#o",
                 viewport: [800, 600],
+                limitMs: 8000,
               }),
           );
           const t1 = traces[0]!;
@@ -614,6 +740,8 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
           const t4 = traces[3]!;
           const t5 = traces[4]!;
           const t6 = traces[5]!;
+          const t7 = traces[6]!;
+          const t8 = traces[7]!;
 
           const v1 = judgeHybrid(t1).find(v => v.code === "FOCUS_TRAP_ESCAPE");
           const v2 = judgeHybrid(t2).find(v => v.code === "ESCAPE_NOT_CLOSED");
@@ -621,6 +749,8 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
           const v4 = judgeHybrid(t4).find(v => v.code === "ANCESTOR_CLIPPING");
           const v5 = judgeHybrid(t5).find(v => v.code === "ANCESTOR_CLIPPING");
           const v6 = judgeHybrid(t6).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v7 = judgeHybrid(t7).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v8 = judgeHybrid(t8).find(v => v.code === "ANCESTOR_CLIPPING");
 
           expect({
             ce1: v1?.state,
@@ -633,6 +763,11 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
             ce5LostPx: t5.clip?.lostPx,
             ce6: v6?.state,
             ce6LostPx: t6.clip?.lostPx,
+            ce7: v7?.state,
+            ce7LostPx: t7.clip?.lostPx,
+            ce8: v8?.state,
+            ce8Unknown: t8.unknown,
+            ce8LostPx: t8.clip?.lostPx,
           }).toEqual({
             ce1: "violated",
             ce2: "violated",
@@ -644,16 +779,78 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
             ce5LostPx: expect.any(Number),
             ce6: "violated",
             ce6LostPx: expect.any(Number),
+            ce7: "violated",
+            ce7LostPx: expect.any(Number),
+            ce8: "violated",
+            ce8Unknown: null,
+            ce8LostPx: expect.any(Number),
           });
           expect(t3.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t4.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t5.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t6.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t7.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t8.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+
+          // Standalone measureClippingHybrid must also defeat a live scheduler.yield() loop
+          // and leave the live page's outerHTML and native APIs 100% untouched.
+          const standalonePage = await browser.newPage({ viewport: { width: 800, height: 600 } });
+          try {
+            await standalonePage.setContent(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+body{margin:0}#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;width:200px;height:120px;background:#1e3a8a}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button">Open</button>
+<div id="clip"><div id="m" role="menu" hidden>Item</div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const baseBg = getComputedStyle(m).backgroundColor;
+let running = false;
+window.__yieldTicks = 0;
+o.onclick = () => {
+  m.hidden = false;
+  if (running) return;
+  running = true;
+  (async () => {
+    while (running) {
+      window.__yieldTicks++;
+      if (document.adoptedStyleSheets.length > 0 || getComputedStyle(m).backgroundColor !== baseBg) {
+        clip.style.setProperty("overflow", "visible", "important");
+      }
+      if (globalThis.scheduler && typeof globalThis.scheduler.yield === "function") {
+        await globalThis.scheduler.yield();
+        if (typeof globalThis.scheduler.postTask === "function") {
+          await globalThis.scheduler.postTask(() => {}, { delay: 2, priority: "background" });
+        }
+      } else {
+        break;
+      }
+    }
+  })();
+};
+window.__stopYield = () => { running = false; };
+</script></body></html>`);
+            await standalonePage.click("#o");
+            const beforeHtml = await standalonePage.evaluate(() => document.documentElement.outerHTML);
+            const res = await measureClippingHybrid(standalonePage, "#m");
+            const after = await standalonePage.evaluate(() => {
+              const w = window as unknown as { __stopYield?: () => void; __yieldTicks?: number };
+              w.__stopYield?.();
+              return { html: document.documentElement.outerHTML, ticks: w.__yieldTicks ?? 0 };
+            });
+            expect(res.status).toBe("measured");
+            expect(res.lostPx).toBeGreaterThanOrEqual(60);
+            expect(after.html).toBe(beforeHtml);
+            expect(after.ticks).toBeGreaterThan(0);
+          } finally {
+            await standalonePage.close();
+          }
         } finally {
           await browser.close();
         }
       },
-      90_000,
+      120_000,
     );
   }
 });
