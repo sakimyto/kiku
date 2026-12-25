@@ -13859,7 +13859,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const active = resolveDeepActiveElement();
     if (active && typeof active.blur === "function") active.blur();
     for (const [node, pos] of focusScrolls) {
-      if (node.isConnected && (node.scrollTop !== pos.top || node.scrollLeft !== pos.left)) {
+      if (!node.isConnected) continue;
+      if (node.scrollTop !== pos.top || node.scrollLeft !== pos.left || getComputedStyle(node).scrollBehavior === "smooth") {
         node.scrollTo({ top: pos.top, left: pos.left, behavior: "instant" });
       }
     }
