@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Stage 2 State-Isolated + 2-Shot Static Pixel-Diff Hybrid Recorder & Judge.
-// Eliminates continuous 25fps/60fps screencast streaming and adoptedStyleSheets stamps.
+// Eliminates continuous 25fps/60fps screencast streaming and DOM mutations during clipping measurement.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,16 +155,486 @@ interface HybridProbe {
   };
   setScreenshot(active: boolean): void;
   armClipFreeze(): void;
-  clipSetup(sel: string, mark: string): ClipSetupInfo | null;
+  clipSetup(sel: string): ClipSetupInfo | null;
   clipRecolor(color: string): void;
   clipLift(ids: readonly number[]): boolean;
+  clipDone(): void;
+}
+
+interface ClipController {
+  setup(sel: string): ClipSetupInfo | null;
+  recolor(color: string): void;
+  lift(ids: readonly number[]): boolean;
+  done(): void;
 }
 
 const PAGE_HANDLES = new WeakMap<Page, JSHandle<HybridProbe>>();
 
-// Runs BEFORE any page HTML or <script>: captures native primitives, cloaks observer/timer wrappers
-// for disposable clip freeze, keeps all state in a lexical closure, and hands the probe object to Node
-// via a one-shot CSPRNG console.debug handle with zero properties/symbols added to window or document.
+// Shared zero-DOM-mutation clipping controller factory injected into both buildHybridInitScript
+// and standalone measureClippingHybrid calls. Uses private JS element references, structural
+// :nth-child selectors with specificity boost, @layer !important mirroring, and private CSSStyleSheets.
+const CLIP_ENGINE_FACTORY_JS = `const createClipEngine = (deps) => {
+  const {
+    getRawAdopted,
+    setRawAdopted,
+    internalSheets,
+    rootInternalSheets,
+    OrigCSSStyleSheet,
+    origReplaceSync,
+    upEl,
+    onSetup,
+    getDefaultPanel,
+  } = deps;
+
+  const SPEC_BOOST = ':not(#_k0#_k1#_k2#_k3#_k4#_k5)';
+  let clipPanel = null;
+  let clipElements = [];
+  let clipHomeRect = null;
+  const clipRootSheets = new Map();
+  const clipInlineBackups = new Map();
+
+  const structuralSelector = (el) => {
+    if (!el || !el.isConnected) return null;
+    const root = el.getRootNode();
+    const parts = [];
+    let cur = el;
+    if (root === document) {
+      if (cur === document.documentElement) return ':root' + SPEC_BOOST;
+      while (cur && cur !== document.documentElement) {
+        const parent = cur.parentElement;
+        if (!parent) return null;
+        const idx = Array.prototype.indexOf.call(parent.children, cur) + 1;
+        if (idx <= 0) return null;
+        parts.push('*:nth-child(' + idx + ')');
+        cur = parent;
+      }
+      parts.reverse();
+      return ':root > ' + parts.join(' > ') + SPEC_BOOST;
+    }
+    if (typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
+      while (cur && cur.parentElement) {
+        const parent = cur.parentElement;
+        const idx = Array.prototype.indexOf.call(parent.children, cur) + 1;
+        if (idx <= 0) return null;
+        parts.push('*:nth-child(' + idx + ')');
+        cur = parent;
+      }
+      const topEls = Array.prototype.filter.call(root.childNodes, (n) => n.nodeType === 1);
+      const topIdx = topEls.indexOf(cur) + 1;
+      if (topIdx <= 0) return null;
+      parts.push('*:nth-child(' + topIdx + ')');
+      parts.reverse();
+      return ':host > ' + parts.join(' > ') + SPEC_BOOST;
+    }
+    return null;
+  };
+
+  const findFirstLayers = (root) => {
+    const sheets = [];
+    if (root.styleSheets) {
+      for (let i = 0; i < root.styleSheets.length; i++) sheets.push(root.styleSheets[i]);
+    }
+    const adopted = getRawAdopted(root);
+    for (let i = 0; i < adopted.length; i++) {
+      if (!internalSheets.has(adopted[i])) sheets.push(adopted[i]);
+    }
+    const order = [];
+    const seen = new Set();
+    const record = (name) => {
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      order.push(name);
+    };
+    const walk = (rules, prefix) => {
+      for (let i = 0; i < rules.length; i++) {
+        const r = rules[i];
+        if (!r) continue;
+        if (r.nameList && r.nameList.length > 0) {
+          for (let j = 0; j < r.nameList.length; j++) {
+            const n = r.nameList[j];
+            if (n) record(prefix ? prefix + '.' + n : n);
+          }
+          continue;
+        }
+        if (typeof CSSLayerBlockRule !== 'undefined' && r instanceof CSSLayerBlockRule) {
+          const full = r.name ? (prefix ? prefix + '.' + r.name : r.name) : '';
+          if (full) {
+            record(full);
+            if (r.cssRules) walk(r.cssRules, full);
+          }
+          continue;
+        }
+        if (r.styleSheet) {
+          const impPrefix = typeof r.layerName === 'string' && r.layerName
+            ? (prefix ? prefix + '.' + r.layerName : r.layerName)
+            : prefix;
+          if (typeof r.layerName === 'string' && r.layerName) record(impPrefix);
+          try {
+            if (r.styleSheet.cssRules) walk(r.styleSheet.cssRules, impPrefix);
+          } catch {}
+        }
+        if (r.cssRules) walk(r.cssRules, prefix);
+      }
+    };
+    for (const sheet of sheets) {
+      try {
+        if (sheet.cssRules) walk(sheet.cssRules, '');
+      } catch {}
+    }
+    if (order.length === 0) return [];
+    const out = [order[0]];
+    let cur = order[0];
+    while (true) {
+      const next = order.find((n) => n.startsWith(cur + '.'));
+      if (!next) break;
+      out.push(next);
+      cur = next;
+    }
+    return out;
+  };
+
+  const wrapWithLayers = (root, css) => {
+    if (!css) return '';
+    const layers = findFirstLayers(root);
+    if (layers.length === 0) return css;
+    return css + '\\n' + layers.map((name) => '@layer ' + name + ' {\\n' + css + '\\n}').join('\\n');
+  };
+
+  const attachSheet = (root, sheet) => {
+    internalSheets.add(sheet);
+    let ours = rootInternalSheets.get(root);
+    if (!ours) {
+      ours = [];
+      rootInternalSheets.set(root, ours);
+    }
+    if (!ours.includes(sheet)) ours.push(sheet);
+    const raw = Array.from(getRawAdopted(root)).filter((s) => s !== sheet);
+    raw.push(sheet);
+    setRawAdopted(root, raw);
+  };
+
+  const detachSheet = (root, sheet) => {
+    const ours = rootInternalSheets.get(root);
+    if (ours) {
+      const next = ours.filter((s) => s !== sheet);
+      if (next.length === 0) rootInternalSheets.delete(root);
+      else rootInternalSheets.set(root, next);
+    }
+    try {
+      const raw = Array.from(getRawAdopted(root)).filter((s) => s !== sheet);
+      setRawAdopted(root, raw);
+    } catch {}
+    internalSheets.delete(sheet);
+  };
+
+  const ensureRootEntry = (root) => {
+    let entry = clipRootSheets.get(root);
+    if (!entry) {
+      const sheet = new OrigCSSStyleSheet();
+      entry = { sheet, baseCss: '', recolorCss: '', liftCss: '' };
+      clipRootSheets.set(root, entry);
+      attachSheet(root, sheet);
+    }
+    return entry;
+  };
+
+  const syncRoot = (root) => {
+    const entry = clipRootSheets.get(root);
+    if (!entry) return;
+    const combined = [entry.baseCss, entry.recolorCss, entry.liftCss].filter(Boolean).join('\\n');
+    origReplaceSync.call(entry.sheet, wrapWithLayers(root, combined));
+  };
+
+  const syncAllRoots = () => {
+    for (const root of clipRootSheets.keys()) syncRoot(root);
+  };
+
+  const restoreInlineBackups = () => {
+    for (const [el, saved] of clipInlineBackups) {
+      try {
+        if (saved === null) el.removeAttribute('style');
+        else el.setAttribute('style', saved);
+      } catch {}
+    }
+    clipInlineBackups.clear();
+  };
+
+  const done = () => {
+    restoreInlineBackups();
+    for (const [root, entry] of clipRootSheets) detachSheet(root, entry.sheet);
+    clipRootSheets.clear();
+    clipPanel = null;
+    clipElements = [];
+    clipHomeRect = null;
+  };
+
+  const deepQuery = (sel) => {
+    const direct = document.querySelector(sel);
+    if (direct) return direct;
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) {
+          const hit = el.shadowRoot.querySelector(sel) || walk(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return walk(document);
+  };
+
+  const setup = (sel) => {
+    if (typeof onSetup === 'function') onSetup();
+    done();
+    const panel = sel ? deepQuery(sel) : (typeof getDefaultPanel === 'function' ? getDefaultPanel() : null);
+    if (!panel || !panel.isConnected) return null;
+    const topLayer = panel.matches(':modal') || panel.matches(':popover-open');
+    if (topLayer) {
+      return { topLayer: true, clippers: [], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
+    }
+    for (const a of document.getAnimations()) {
+      try {
+        a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
+      } catch {
+        a.pause();
+      }
+    }
+    const foundEls = [];
+    const clippers = [];
+    for (let a = upEl(panel); a; a = upEl(a)) {
+      const cs = getComputedStyle(a);
+      const root = a === document.documentElement || a === document.body;
+      const maskImg = cs.getPropertyValue('mask-image') || cs.getPropertyValue('-webkit-mask-image');
+      const clips =
+        cs.clipPath !== 'none' ||
+        cs.clip !== 'auto' ||
+        (maskImg && maskImg !== 'none') ||
+        /paint|strict|content/.test(cs.contain) ||
+        cs.contentVisibility !== 'visible' ||
+        (!root && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible'));
+      if (!clips) continue;
+      foundEls.push(a);
+      clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
+    }
+    const r = panel.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    for (const pseudo of ['::before', '::after']) {
+      const pcs = getComputedStyle(panel, pseudo);
+      if (pcs.content && pcs.content !== 'none' && pcs.content !== 'normal') {
+        const pw = parseFloat(pcs.width) || 0;
+        const ph = parseFloat(pcs.height) || 0;
+        const pt = parseFloat(pcs.top) || 0;
+        const pl = parseFloat(pcs.left) || 0;
+        if (pw > 0 && ph > 0) {
+          left = Math.min(left, r.left + pl);
+          top = Math.min(top, r.top + pt);
+          right = Math.max(right, r.left + pl + pw);
+          bottom = Math.max(bottom, r.top + pt + ph);
+        }
+      }
+    }
+    if (foundEls.length === 0) {
+      return {
+        topLayer: false,
+        clippers,
+        box: { x: left, y: top, w: right - left, h: bottom - top },
+        vw: innerWidth,
+        vh: innerHeight,
+      };
+    }
+    clipPanel = panel;
+    clipElements = foundEls;
+    clipHomeRect = [r.x, r.y, r.width, r.height];
+
+    const perRootBase = new Map();
+    for (const target of [panel, ...foundEls]) {
+      const root = target.getRootNode();
+      const targetSel = structuralSelector(target);
+      if (!targetSel) continue;
+      let lines = perRootBase.get(root);
+      if (!lines) { lines = []; perRootBase.set(root, lines); }
+      lines.push(targetSel + '{transition:none !important;animation:none !important;}');
+    }
+    for (const [root, lines] of perRootBase) {
+      const entry = ensureRootEntry(root);
+      entry.baseCss = lines.join('\\n');
+      syncRoot(root);
+    }
+
+    return {
+      topLayer: false,
+      clippers,
+      box: { x: left, y: top, w: right - left, h: bottom - top },
+      vw: innerWidth,
+      vh: innerHeight,
+    };
+  };
+
+  const recolor = (color) => {
+    if (!clipPanel || !clipPanel.isConnected) return;
+    const root = clipPanel.getRootNode();
+    const sel = structuralSelector(clipPanel);
+    if (!sel) return;
+    const entry = ensureRootEntry(root);
+    entry.recolorCss =
+      sel + ',' + sel + ' *,' + sel + '::before,' + sel + '::after,' + sel + ' *::before,' + sel + ' *::after{' +
+      'background:' + color + '!important;background-image:none!important;color:' + color + '!important;border-color:' + color + '!important;' +
+      'fill:' + color + '!important;stroke:' + color + '!important;box-shadow:none!important;outline:none!important;caret-color:transparent!important;' +
+      'transition:none!important;animation:none!important;}';
+    syncRoot(root);
+  };
+
+  const lift = (ids) => {
+    if (!clipPanel || !clipPanel.isConnected) return false;
+    restoreInlineBackups();
+    for (const entry of clipRootSheets.values()) entry.liftCss = '';
+    syncAllRoots();
+
+    const rect = () => {
+      const r = clipPanel.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height];
+    };
+    if (!clipHomeRect) clipHomeRect = rect();
+    const same = () => rect().every((v, i) => Math.abs(v - clipHomeRect[i]) < 0.05);
+
+    const declMap = new Map();
+    let panelTranslate = null;
+    const setDecl = (el, prop, val) => {
+      let m = declMap.get(el);
+      if (!m) { m = new Map(); declMap.set(el, m); }
+      m.set(prop, val);
+    };
+
+    const applyLiftSheets = () => {
+      const perRoot = new Map();
+      const pushRule = (el, decls) => {
+        const root = el.getRootNode();
+        const sel = structuralSelector(el);
+        if (!sel) return;
+        let lines = perRoot.get(root);
+        if (!lines) { lines = []; perRoot.set(root, lines); }
+        const body = Array.from(decls.entries()).map(([k, v]) => k + ':' + v + ' !important').join(';');
+        if (body) lines.push(sel + '{' + body + '}');
+      };
+      for (const [el, decls] of declMap) pushRule(el, decls);
+      if (panelTranslate !== null) pushRule(clipPanel, new Map([['translate', panelTranslate]]));
+      for (const [root, entry] of clipRootSheets) {
+        entry.liftCss = (perRoot.get(root) || []).join('\\n');
+      }
+      syncAllRoots();
+    };
+
+    const backupInline = (el) => {
+      if (!clipInlineBackups.has(el)) clipInlineBackups.set(el, el.getAttribute('style'));
+    };
+    const restoreElInline = (el, saved) => {
+      if (saved === null) el.removeAttribute('style');
+      else el.setAttribute('style', saved);
+    };
+    const hasInlineImportant = (el, k) => {
+      if (!el.style) return false;
+      if (el.style.getPropertyPriority(k) === 'important') return true;
+      if (k === 'overflow') {
+        return el.style.getPropertyPriority('overflow-x') === 'important' || el.style.getPropertyPriority('overflow-y') === 'important';
+      }
+      return false;
+    };
+    const forceInlineIfNeeded = (el, pairs) => {
+      const csAfter = getComputedStyle(el);
+      const maskAfter = csAfter.getPropertyValue('mask-image') || csAfter.getPropertyValue('-webkit-mask-image');
+      const stubborn = [];
+      for (const [k, v] of pairs) {
+        const failed =
+          hasInlineImportant(el, k) ||
+          (k === 'clip-path' && csAfter.clipPath !== 'none') ||
+          (k === 'clip' && csAfter.clip !== 'auto') ||
+          ((k === 'mask' || k === 'mask-image' || k === '-webkit-mask-image') && maskAfter && maskAfter !== 'none') ||
+          (k === 'content-visibility' && csAfter.contentVisibility !== 'visible') ||
+          (k === 'contain' && /paint|strict|content/.test(csAfter.contain)) ||
+          (k === 'overflow' && (csAfter.overflowX !== v || csAfter.overflowY !== v)) ||
+          (k === 'display' && csAfter.display !== v);
+        if (failed) stubborn.push([k, v]);
+      }
+      if (stubborn.length > 0 && el.style) {
+        backupInline(el);
+        for (const [k, v] of stubborn) el.style.setProperty(k, v, 'important');
+      }
+    };
+
+    for (const i of ids) {
+      const el = clipElements[i];
+      if (!el || !el.isConnected) return false;
+      const cs = getComputedStyle(el);
+      const scrolled = [el.scrollLeft, el.scrollTop];
+      const contain = cs.contain;
+      const baseProps = [
+        ['clip-path', 'none'],
+        ['clip', 'auto'],
+        ['mask', 'none'],
+        ['mask-image', 'none'],
+        ['-webkit-mask-image', 'none'],
+        ['content-visibility', 'visible'],
+      ];
+      if (/paint|strict|content/.test(contain)) {
+        baseProps.push(['contain', /strict/.test(contain) ? 'size layout style' : 'layout style']);
+      }
+      for (const [k, v] of baseProps) setDecl(el, k, v);
+      applyLiftSheets();
+      forceInlineIfNeeded(el, baseProps);
+
+      if ((cs.overflowX === 'visible' && cs.overflowY === 'visible') || el === document.body || el === document.documentElement) {
+        if (!same()) return false;
+        continue;
+      }
+
+      const tries = [
+        [['overflow', 'visible']],
+        cs.display === 'block' ? [['overflow', 'visible'], ['display', 'flow-root']] : [['overflow', 'visible']],
+        [['overflow', 'visible'], ['contain', 'layout']],
+        [['overflow', 'clip'], ['overflow-clip-margin', '9999px']],
+      ];
+      const baseSnapshot = new Map(declMap.get(el) || []);
+      const hadBackup = clipInlineBackups.has(el);
+      const inlineBefore = el.getAttribute('style');
+      let ok = false;
+
+      const runTry = (pairs) => {
+        declMap.set(el, new Map(baseSnapshot));
+        if (clipInlineBackups.has(el)) {
+          restoreElInline(el, inlineBefore);
+          if (!hadBackup) clipInlineBackups.delete(el);
+        }
+        for (const [k, v] of pairs) setDecl(el, k, v);
+        applyLiftSheets();
+        forceInlineIfNeeded(el, pairs);
+      };
+
+      for (const pairs of tries) {
+        runTry(pairs);
+        if (same()) { ok = true; break; }
+      }
+      if (!ok && (scrolled[0] || scrolled[1])) {
+        runTry(tries[0]);
+        const [hx, hy] = clipHomeRect;
+        const k = clipPanel.offsetWidth ? rect()[2] / clipPanel.offsetWidth : 1;
+        const [cx, cy] = rect();
+        panelTranslate = ((hx - cx) / k) + 'px ' + ((hy - cy) / k) + 'px';
+        applyLiftSheets();
+        forceInlineIfNeeded(clipPanel, [['translate', panelTranslate]]);
+        ok = same();
+      }
+      if (!ok) return false;
+    }
+    return true;
+  };
+
+  return { setup, recolor, lift, done };
+};`;
+
+// Runs BEFORE any page HTML or <script>: captures native primitives, cloaks observer/timer/messaging
+// wrappers and adoptedStyleSheets concealment for disposable clip freeze, keeps all state in a lexical
+// closure, and hands the probe object to Node via a one-shot CSPRNG console.debug handle with zero
+// properties or symbols added to window or document.
 function buildHybridInitScript(token: string): string {
   return `(() => {
   if (window !== window.top) return;
@@ -178,12 +648,24 @@ function buildHybridInitScript(token: string): string {
   const origCancelRaf = window.cancelAnimationFrame.bind(window);
   const origRic = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback.bind(window) : null;
   const origCancelRic = typeof window.cancelIdleCallback === 'function' ? window.cancelIdleCallback.bind(window) : null;
+  const rawQueueMicrotask = typeof window.queueMicrotask === 'function' ? window.queueMicrotask : null;
+  const internalQueueMicrotask = rawQueueMicrotask ? rawQueueMicrotask.bind(window) : (fn) => Promise.resolve().then(fn);
   const OrigMO = window.MutationObserver;
   const origMOObserve = OrigMO.prototype.observe;
   const origMODisconnect = OrigMO.prototype.disconnect;
-  const origAddEvent = window.addEventListener.bind(window);
+  const origEventAdd = EventTarget.prototype.addEventListener;
+  const origEventRemove = EventTarget.prototype.removeEventListener;
+  const origAddEvent = (type, listener, opts) => origEventAdd.call(window, type, listener, opts);
   const origFnToString = Function.prototype.toString;
   const origConsoleDebug = console.debug.bind(console);
+  const OrigCSSStyleSheet = window.CSSStyleSheet;
+  const origReplaceSync = OrigCSSStyleSheet.prototype.replaceSync;
+  const docAdoptedDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
+  const srAdoptedDesc = typeof ShadowRoot !== 'undefined'
+    ? Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets')
+    : undefined;
+  const origPortClose = typeof MessagePort !== 'undefined' ? MessagePort.prototype.close : null;
+  const origBCClose = typeof BroadcastChannel !== 'undefined' ? BroadcastChannel.prototype.close : null;
 
   const nativeStrings = new WeakMap();
   const cloak = (wrapped, orig) => {
@@ -214,6 +696,46 @@ function buildHybridInitScript(token: string): string {
   const trackedIntervals = new Set();
   const trackedRafs = new Set();
   const trackedRics = new Set();
+  const trackedPorts = new Set();
+  const trackedBroadcasts = new Set();
+  const internalSheets = new WeakSet();
+  const rootInternalSheets = new WeakMap();
+
+  const getRawAdopted = (root) => {
+    const desc = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? srAdoptedDesc : docAdoptedDesc;
+    return desc && desc.get ? desc.get.call(root) : [];
+  };
+  const setRawAdopted = (root, sheets) => {
+    const desc = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? srAdoptedDesc : docAdoptedDesc;
+    if (desc && desc.set) desc.set.call(root, sheets);
+  };
+
+  const wrapAdopted = (proto, desc) => {
+    if (!proto || !desc || !desc.get || !desc.set || !desc.configurable) return;
+    const origGet = desc.get;
+    const origSet = desc.set;
+    const wrappedGet = cloak(function() {
+      const raw = origGet.call(this);
+      const ours = rootInternalSheets.get(this);
+      if (!ours || ours.length === 0) return raw;
+      return Array.prototype.filter.call(raw, (s) => !internalSheets.has(s));
+    }, origGet);
+    const wrappedSet = cloak(function(val) {
+      const ours = rootInternalSheets.get(this);
+      if (!ours || ours.length === 0) return origSet.call(this, val);
+      const incoming = Array.isArray(val) ? val : Array.from(val);
+      const filtered = incoming.filter((s) => !internalSheets.has(s));
+      return origSet.call(this, [...filtered, ...ours]);
+    }, origSet);
+    Object.defineProperty(proto, 'adoptedStyleSheets', {
+      enumerable: desc.enumerable,
+      configurable: desc.configurable,
+      get: wrappedGet,
+      set: wrappedSet,
+    });
+  };
+  wrapAdopted(Document.prototype, docAdoptedDesc);
+  if (typeof ShadowRoot !== 'undefined') wrapAdopted(ShadowRoot.prototype, srAdoptedDesc);
 
   const isPlaywrightFlushRecord = (r) => {
     if (r.type !== 'childList' || r.target !== document.head) return false;
@@ -259,6 +781,147 @@ function buildHybridInitScript(token: string): string {
   wrapObserver('MutationObserver');
   wrapObserver('ResizeObserver');
   wrapObserver('IntersectionObserver');
+  wrapObserver('PerformanceObserver');
+
+  const wrapEventHandlerProp = (target, prop) => {
+    if (!target) return;
+    const desc = Object.getOwnPropertyDescriptor(target, prop);
+    if (!desc || !desc.get || !desc.set || !desc.configurable) return;
+    const origGet = desc.get;
+    const origSet = desc.set;
+    const rawMap = new WeakMap();
+    const wrappedGet = cloak(function() {
+      return rawMap.has(this) ? rawMap.get(this) : origGet.call(this);
+    }, origGet);
+    const wrappedSet = cloak(function(fn) {
+      if (clipFrozen) return;
+      if (typeof fn === 'function') {
+        rawMap.set(this, fn);
+        return origSet.call(this, function(...args) {
+          if (clipFrozen) return;
+          return fn.apply(this, args);
+        });
+      }
+      rawMap.set(this, null);
+      return origSet.call(this, fn);
+    }, origSet);
+    Object.defineProperty(target, prop, {
+      enumerable: desc.enumerable,
+      configurable: desc.configurable,
+      get: wrappedGet,
+      set: wrappedSet,
+    });
+  };
+
+  const wrappedListeners = new WeakMap();
+  const wrapListener = (listener) => {
+    if (typeof listener !== 'function' && (!listener || typeof listener !== 'object')) return listener;
+    let w = wrappedListeners.get(listener);
+    if (!w) {
+      w = typeof listener === 'function'
+        ? function(...args) {
+            if (clipFrozen) return;
+            return listener.apply(this, args);
+          }
+        : {
+            handleEvent(ev) {
+              if (clipFrozen) return;
+              return listener.handleEvent(ev);
+            },
+          };
+      wrappedListeners.set(listener, w);
+    }
+    return w;
+  };
+
+  const wrappedAddEvent = cloak(function(type, listener, options) {
+    if (clipFrozen) return;
+    return origEventAdd.call(this, type, wrapListener(listener), options);
+  }, origEventAdd);
+  const wrappedRemoveEvent = cloak(function(type, listener, options) {
+    const mapped = (typeof listener === 'function' || (listener && typeof listener === 'object'))
+      ? (wrappedListeners.get(listener) || listener)
+      : listener;
+    return origEventRemove.call(this, type, mapped, options);
+  }, origEventRemove);
+  defineLike(EventTarget.prototype, 'addEventListener', wrappedAddEvent);
+  defineLike(EventTarget.prototype, 'removeEventListener', wrappedRemoveEvent);
+
+  if (typeof window.MessageChannel === 'function') {
+    const OrigMC = window.MessageChannel;
+    const ProxyMC = new Proxy(OrigMC, {
+      construct(target, argArray, newTarget) {
+        const inst = Reflect.construct(target, argArray, newTarget === ProxyMC ? target : newTarget);
+        try {
+          if (inst.port1) trackedPorts.add(inst.port1);
+          if (inst.port2) trackedPorts.add(inst.port2);
+        } catch {}
+        return inst;
+      },
+    });
+    nativeStrings.set(ProxyMC, origFnToString.call(OrigMC));
+    defineLike(OrigMC.prototype, 'constructor', ProxyMC);
+    defineLike(window, 'MessageChannel', ProxyMC);
+  }
+  if (typeof MessagePort !== 'undefined') {
+    const origPortPost = MessagePort.prototype.postMessage;
+    defineLike(MessagePort.prototype, 'postMessage', cloak(function(...args) {
+      if (clipFrozen) return;
+      return origPortPost.apply(this, args);
+    }, origPortPost));
+    if (Object.prototype.hasOwnProperty.call(MessagePort.prototype, 'addEventListener')) {
+      const origPortAdd = MessagePort.prototype.addEventListener;
+      defineLike(MessagePort.prototype, 'addEventListener', cloak(function(type, listener, options) {
+        if (clipFrozen) return;
+        return origPortAdd.call(this, type, wrapListener(listener), options);
+      }, origPortAdd));
+    }
+    wrapEventHandlerProp(MessagePort.prototype, 'onmessage');
+  }
+
+  if (typeof window.BroadcastChannel === 'function') {
+    const OrigBC = window.BroadcastChannel;
+    const ProxyBC = new Proxy(OrigBC, {
+      construct(target, argArray, newTarget) {
+        const inst = Reflect.construct(target, argArray, newTarget === ProxyBC ? target : newTarget);
+        trackedBroadcasts.add(inst);
+        return inst;
+      },
+    });
+    nativeStrings.set(ProxyBC, origFnToString.call(OrigBC));
+    defineLike(OrigBC.prototype, 'constructor', ProxyBC);
+    defineLike(window, 'BroadcastChannel', ProxyBC);
+    const origBCPost = OrigBC.prototype.postMessage;
+    defineLike(OrigBC.prototype, 'postMessage', cloak(function(...args) {
+      if (clipFrozen) return;
+      return origBCPost.apply(this, args);
+    }, origBCPost));
+    wrapEventHandlerProp(OrigBC.prototype, 'onmessage');
+  }
+
+  if (typeof window.postMessage === 'function') {
+    const origWinPost = window.postMessage;
+    defineLike(window, 'postMessage', cloak(function(...args) {
+      if (clipFrozen) return;
+      return origWinPost.apply(this, args);
+    }, origWinPost));
+  }
+  wrapEventHandlerProp(window, 'onmessage');
+  if (typeof Worker !== 'undefined') {
+    wrapEventHandlerProp(Worker.prototype, 'onmessage');
+  }
+
+  if (rawQueueMicrotask) {
+    defineLike(window, 'queueMicrotask', cloak(function(fn) {
+      if (clipFrozen) return;
+      if (typeof fn === 'function') {
+        return rawQueueMicrotask.call(window, () => {
+          if (!clipFrozen) fn();
+        });
+      }
+      return rawQueueMicrotask.call(window, fn);
+    }, rawQueueMicrotask));
+  }
 
   const rawST = window.setTimeout;
   defineLike(window, 'setTimeout', cloak(function(fn, ms, ...args) {
@@ -393,11 +1056,20 @@ function buildHybridInitScript(token: string): string {
   let landed = false;
   let lastTab = null;
   let wasAt = -1;
-  let clipMark = '';
-  let clipStyleEl = null;
-  let clipSavedStyles = null;
-  let clipHomeRect = null;
-  let clipTotal = 0;
+
+  ${CLIP_ENGINE_FACTORY_JS}
+
+  const clipEngine = createClipEngine({
+    getRawAdopted,
+    setRawAdopted,
+    internalSheets,
+    rootInternalSheets,
+    OrigCSSStyleSheet,
+    origReplaceSync,
+    upEl,
+    onSetup: () => o.armClipFreeze(),
+    getDefaultPanel: () => o.panel,
+  });
 
   const o = {
     trigger: null,
@@ -441,7 +1113,7 @@ function buildHybridInitScript(token: string): string {
       if (named && isVisible(named) && !o.beforePanels.includes(named)) o.beforePanels.push(named);
       o._clickStart = null;
       const stampClick = () => { if (o._clickStart === null) o._clickStart = now(); };
-      o.trigger.addEventListener('click', stampClick, { capture: true, once: true });
+      origEventAdd.call(o.trigger, 'click', stampClick, { capture: true, once: true });
       keyHook = (e) => { if (e.key === 'Enter') stampClick(); };
     },
 
@@ -885,7 +1557,7 @@ function buildHybridInitScript(token: string): string {
           frameAt = start;
           looks.push({ t: 0, early: 0, open: preOpen, focus: preFocus, replacedOverlap: false, inView: preOpen && isInViewport(o.panel) });
           lastKey = preOpen + '|' + preFocus + '|false|' + (preOpen && isInViewport(o.panel));
-          queueMicrotask(() => note(false));
+          internalQueueMicrotask(() => note(false));
         }
       };
       focusHook = () => note(false);
@@ -947,149 +1619,30 @@ function buildHybridInitScript(token: string): string {
         for (const id of trackedRics) origCancelRic(id);
         trackedRics.clear();
       }
+      if (origPortClose) {
+        for (const port of trackedPorts) { try { origPortClose.call(port); } catch {} }
+        trackedPorts.clear();
+      }
+      if (origBCClose) {
+        for (const ch of trackedBroadcasts) { try { origBCClose.call(ch); } catch {} }
+        trackedBroadcasts.clear();
+      }
     },
 
-    clipSetup(sel, mark) {
-      o.armClipFreeze();
-      clipMark = mark;
-      clipSavedStyles = null;
-      clipHomeRect = null;
-      clipTotal = 0;
-      const panel = sel ? document.querySelector(sel) : o.panel;
-      if (!panel || !panel.isConnected) return null;
-      const topLayer = panel.matches(':modal') || panel.matches(':popover-open');
-      if (topLayer) {
-        return { topLayer: true, clippers: [], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
-      }
-      for (const a of document.getAnimations()) {
-        try {
-          a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
-        } catch {
-          a.pause();
-        }
-      }
-      panel.setAttribute(mark, 'panel');
-      const clippers = [];
-      let i = 0;
-      for (let a = upEl(panel); a; a = upEl(a)) {
-        const cs = getComputedStyle(a);
-        const root = a === document.documentElement || a === document.body;
-        const clips =
-          cs.clipPath !== 'none' ||
-          cs.clip !== 'auto' ||
-          (cs.maskImage && cs.maskImage !== 'none') ||
-          /paint|strict|content/.test(cs.contain) ||
-          cs.contentVisibility !== 'visible' ||
-          (!root && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible'));
-        if (!clips) continue;
-        a.setAttribute(mark, 'c' + i);
-        a.style.setProperty('transition', 'none', 'important');
-        clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
-        i++;
-      }
-      clipTotal = clippers.length;
-      const r = panel.getBoundingClientRect();
-      let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
-      for (const pseudo of ['::before', '::after']) {
-        const pcs = getComputedStyle(panel, pseudo);
-        if (pcs.content && pcs.content !== 'none' && pcs.content !== 'normal') {
-          const pw = parseFloat(pcs.width) || 0;
-          const ph = parseFloat(pcs.height) || 0;
-          const pt = parseFloat(pcs.top) || 0;
-          const pl = parseFloat(pcs.left) || 0;
-          if (pw > 0 && ph > 0) {
-            left = Math.min(left, r.left + pl);
-            top = Math.min(top, r.top + pt);
-            right = Math.max(right, r.left + pl + pw);
-            bottom = Math.max(bottom, r.top + pt + ph);
-          }
-        }
-      }
-      return {
-        topLayer: false,
-        clippers,
-        box: { x: left, y: top, w: right - left, h: bottom - top },
-        vw: innerWidth,
-        vh: innerHeight,
-      };
+    clipSetup(sel) {
+      return clipEngine.setup(sel);
     },
 
     clipRecolor(color) {
-      if (!clipStyleEl) {
-        clipStyleEl = document.createElement('style');
-        (document.head || document.documentElement).appendChild(clipStyleEl);
-      }
-      const m = clipMark;
-      clipStyleEl.textContent =
-        \`[\${m}="panel"],[\${m}="panel"] *,[\${m}="panel"]::before,[\${m}="panel"]::after,[\${m}="panel"] *::before,[\${m}="panel"] *::after{\` +
-        \`background:\${color}!important;background-image:none!important;color:\${color}!important;border-color:\${color}!important;\` +
-        \`fill:\${color}!important;stroke:\${color}!important;box-shadow:none!important;outline:none!important;transition:none!important;animation:none!important;}\`;
+      clipEngine.recolor(color);
     },
 
     clipLift(ids) {
-      const m = clipMark;
-      const find = (v) => document.querySelector(\`[\${m}="\${v}"]\`);
-      const panel = find('panel');
-      if (!panel) return false;
-      const rect = () => {
-        const r = panel.getBoundingClientRect();
-        return [r.x, r.y, r.width, r.height];
-      };
-      if (!clipSavedStyles) {
-        clipSavedStyles = Array.from({ length: clipTotal }, (_, i) => find('c' + i).getAttribute('style'));
-      }
-      if (!clipHomeRect) {
-        clipHomeRect = rect();
-      }
-      panel.style.removeProperty('translate');
-      for (let i = 0; i < clipTotal; i++) {
-        const s = clipSavedStyles[i];
-        const el = find('c' + i);
-        s === null ? el.removeAttribute('style') : el.setAttribute('style', s);
-      }
-      const same = () => rect().every((v, i) => Math.abs(v - clipHomeRect[i]) < 0.05);
-      for (const i of ids) {
-        const el = find('c' + i);
-        const cs = getComputedStyle(el);
-        const scrolled = [el.scrollLeft, el.scrollTop];
-        const set = (k, v) => el.style.setProperty(k, v, 'important');
-        const contain = cs.contain;
-        set('clip-path', 'none');
-        set('clip', 'auto');
-        set('mask', 'none');
-        set('content-visibility', 'visible');
-        if (/paint|strict|content/.test(contain)) {
-          set('contain', /strict/.test(contain) ? 'size layout style' : 'layout style');
-        }
-        if ((cs.overflowX === 'visible' && cs.overflowY === 'visible') || el === document.body || el === document.documentElement) {
-          if (!same()) return false;
-          continue;
-        }
-        const tries = [
-          () => { set('overflow', 'visible'); },
-          () => { set('overflow', 'visible'); if (cs.display === 'block') set('display', 'flow-root'); },
-          () => { set('overflow', 'visible'); set('contain', 'layout'); },
-          () => { set('overflow', 'clip'); set('overflow-clip-margin', '9999px'); },
-        ];
-        let ok = false;
-        const before = el.getAttribute('style');
-        for (const t of tries) {
-          el.setAttribute('style', before);
-          t();
-          if (same()) { ok = true; break; }
-        }
-        if (!ok && (scrolled[0] || scrolled[1])) {
-          el.setAttribute('style', before);
-          tries[0]();
-          const [hx, hy] = clipHomeRect;
-          const k = panel.offsetWidth ? rect()[2] / panel.offsetWidth : 1;
-          const [cx, cy] = rect();
-          panel.style.setProperty('translate', \`\${(hx - cx) / k}px \${(hy - cy) / k}px\`, 'important');
-          ok = same();
-        }
-        if (!ok) return false;
-      }
-      return true;
+      return clipEngine.lift(ids);
+    },
+
+    clipDone() {
+      clipEngine.done();
     },
   };
 
@@ -1280,14 +1833,12 @@ interface ClipSetupInfo {
   readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
   readonly vw: number;
   readonly vh: number;
-  readonly saved?: readonly (string | null)[];
-  readonly home?: readonly [number, number, number, number];
 }
 
 async function clipMask(page: Page, box: RectBox, recolor: (color: string) => Promise<void>) {
   const shot = async (color: string) => {
     await recolor(color);
-    return decodePng(await page.screenshot({ clip: box, animations: "allow", caret: "hide", scale: "css" }));
+    return decodePng(await page.screenshot({ clip: box, animations: "allow", caret: "initial", scale: "css" }));
   };
   const a = await shot("rgb(255, 0, 255)");
   const b = await shot("rgb(0, 255, 0)");
@@ -1330,200 +1881,82 @@ function clipThickness(full: ClipMask, seen: ClipMask, floor: number, originX: n
 
 /**
  * Targeted 2-shot pixel clipping measure.
- * Freezes tracked observers/timers on disposable copies, uses per-run random CSPRNG attributes
- * with no fixed style IDs or window globals, recolors panel + descendants + ::before/::after,
- * lifts candidate clipping ancestors, and returns exact lost thickness + lost pixel box (Law 6).
+ * Freezes tracked observers, timers, and messaging channels on disposable copies, uses private
+ * adoptedStyleSheets with structural :nth-child selectors (zero DOM mutations), recolors panel +
+ * descendants + ::before/::after, lifts candidate clipping ancestors, and returns exact lost
+ * thickness + lost pixel box (Law 6).
  */
 export async function measureClippingHybrid(page: Page, panelSel?: string): Promise<ClipEvidenceHybrid> {
   let shots = 0;
-  const clipMark = `data-${randomBytes(8).toString("hex")}`;
   const handle = PAGE_HANDLES.get(page);
-
-  let setup: ClipSetupInfo | null;
-  const styleRef: { el: JSHandle<HTMLStyleElement> | null } = { el: null };
-  if (handle) {
-    setup = await handle.evaluate((o, [sel, m]) => o.clipSetup(sel, m), [panelSel ?? "", clipMark] as const);
-  } else {
-    setup = (await page.evaluate(
-      ([sel, m]) => {
-        const panel = sel ? document.querySelector<HTMLElement>(sel) : null;
-        if (!panel || !panel.isConnected) return null;
-        const topLayer = panel.matches(":modal") || panel.matches(":popover-open");
-        if (topLayer) {
-          return { topLayer: true, clippers: [] as string[], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
-        }
-        for (const a of document.getAnimations()) {
-          try {
-            a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
-          } catch {
-            a.pause();
-          }
-        }
-        panel.setAttribute(m!, "panel");
-        const upEl = (n: Element) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() as ShadowRoot).host ?? null;
-        const clippers: string[] = [];
-        const saved: (string | null)[] = [];
-        let i = 0;
-        for (let a = upEl(panel); a; a = upEl(a)) {
-          const cs = getComputedStyle(a);
-          const root = a === document.documentElement || a === document.body;
-          const clips =
-            cs.clipPath !== "none" ||
-            cs.clip !== "auto" ||
-            (cs.getPropertyValue("mask-image") !== "" && cs.getPropertyValue("mask-image") !== "none") ||
-            /paint|strict|content/.test(cs.contain) ||
-            cs.contentVisibility !== "visible" ||
-            (!root && (cs.overflowX !== "visible" || cs.overflowY !== "visible"));
-          if (!clips) continue;
-          a.setAttribute(m!, "c" + i);
-          (a as HTMLElement).style.setProperty("transition", "none", "important");
-          saved.push(a.getAttribute("style"));
-          clippers.push(a.id ? "#" + a.id : a.tagName.toLowerCase());
-          i++;
-        }
-        const r = panel.getBoundingClientRect();
-        let left = r.left;
-        let top = r.top;
-        let right = r.right;
-        let bottom = r.bottom;
-        for (const pseudo of ["::before", "::after"] as const) {
-          const pcs = getComputedStyle(panel, pseudo);
-          if (pcs.content && pcs.content !== "none" && pcs.content !== "normal") {
-            const pw = parseFloat(pcs.width) || 0;
-            const ph = parseFloat(pcs.height) || 0;
-            const pt = parseFloat(pcs.top) || 0;
-            const pl = parseFloat(pcs.left) || 0;
-            if (pw > 0 && ph > 0) {
-              left = Math.min(left, r.left + pl);
-              top = Math.min(top, r.top + pt);
-              right = Math.max(right, r.left + pl + pw);
-              bottom = Math.max(bottom, r.top + pt + ph);
-            }
-          }
-        }
-        return {
-          topLayer: false,
-          clippers,
-          box: { x: left, y: top, w: right - left, h: bottom - top },
-          vw: innerWidth,
-          vh: innerHeight,
-          saved,
-          home: [r.x, r.y, r.width, r.height] as const,
-        };
-      },
-      [panelSel ?? "", clipMark] as const,
-    )) as ClipSetupInfo | null;
-  }
-
-  if (!setup) return { status: "unknown", reason: "panel-missing", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
-  if (setup.topLayer || setup.clippers.length === 0) {
-    return { status: "measured", lostPx: 0, by: null, shots, topLayer: setup.topLayer, lostBox: null };
-  }
-
-  const x = Math.max(0, Math.floor(setup.box.x) - 2);
-  const y = Math.max(0, Math.floor(setup.box.y) - 2);
-  const box: RectBox = {
-    x,
-    y,
-    width: Math.min(setup.vw, Math.ceil(setup.box.x + setup.box.w) + 2) - x,
-    height: Math.min(setup.vh, Math.ceil(setup.box.y + setup.box.h) + 2) - y,
-  };
-  if (box.width <= 0 || box.height <= 0) {
-    return { status: "unknown", reason: "outside-viewport", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
-  }
-
-  const recolor = async (color: string) => {
-    if (handle) {
-      await handle.evaluate((o, c) => o.clipRecolor(c), color);
-      return;
-    }
-    if (!styleRef.el) {
-      styleRef.el = (await page.evaluateHandle(() => {
-        const s = document.createElement("style");
-        (document.head || document.documentElement).appendChild(s);
-        return s;
-      })) as JSHandle<HTMLStyleElement>;
-    }
-    await styleRef.el.evaluate(
-      (styleEl, [m, c]) => {
-        styleEl.textContent = `
-          [${m}="panel"],[${m}="panel"] *,[${m}="panel"]::before,[${m}="panel"]::after,[${m}="panel"] *::before,[${m}="panel"] *::after {
-            background: ${c} !important; background-image: none !important; color: ${c} !important;
-            border-color: ${c} !important; fill: ${c} !important; stroke: ${c} !important;
-            box-shadow: none !important; outline: none !important; transition: none !important; animation: none !important;
-          }
-        `;
-      },
-      [clipMark, color] as const,
-    );
-  };
-
-  const lift = async (ids: number[]): Promise<boolean> => {
-    if (handle) {
-      return await handle.evaluate((o, list) => o.clipLift(list), ids);
-    }
-    return await page.evaluate(
-      ([list, m, saved, home]) => {
-        const find = (v: string) => document.querySelector<HTMLElement>(`[${m}="${v}"]`)!;
-        const panel = find("panel");
-        const rect = () => {
-          const r = panel.getBoundingClientRect();
-          return [r.x, r.y, r.width, r.height];
-        };
-        panel.style.removeProperty("translate");
-        for (let i = 0; i < saved.length; i++) {
-          const s = saved[i]!;
-          s === null ? find("c" + i).removeAttribute("style") : find("c" + i).setAttribute("style", s);
-        }
-        const same = () => rect().every((v, i) => Math.abs(v - home[i]!) < 0.05);
-        for (const i of list) {
-          const el = find("c" + i);
-          const cs = getComputedStyle(el);
-          const scrolled = [el.scrollLeft, el.scrollTop];
-          const set = (k: string, v: string) => el.style.setProperty(k, v, "important");
-          const contain = cs.contain;
-          set("clip-path", "none");
-          set("clip", "auto");
-          set("mask", "none");
-          set("content-visibility", "visible");
-          if (/paint|strict|content/.test(contain)) {
-            set("contain", /strict/.test(contain) ? "size layout style" : "layout style");
-          }
-          if ((cs.overflowX === "visible" && cs.overflowY === "visible") || el === document.body || el === document.documentElement) {
-            if (!same()) return false;
-            continue;
-          }
-          const tries: Array<() => void> = [
-            () => { set("overflow", "visible"); },
-            () => { set("overflow", "visible"); if (cs.display === "block") set("display", "flow-root"); },
-            () => { set("overflow", "visible"); set("contain", "layout"); },
-            () => { set("overflow", "clip"); set("overflow-clip-margin", "9999px"); },
-          ];
-          let ok = false;
-          const before = el.getAttribute("style")!;
-          for (const t of tries) {
-            el.setAttribute("style", before);
-            t();
-            if (same()) { ok = true; break; }
-          }
-          if (!ok && (scrolled[0] || scrolled[1])) {
-            el.setAttribute("style", before);
-            tries[0]!();
-            const [hx, hy] = home;
-            const k = panel.offsetWidth ? rect()[2]! / panel.offsetWidth : 1;
-            const [cx, cy] = rect();
-            panel.style.setProperty("translate", `${(hx - cx!) / k}px ${(hy - cy!) / k}px`, "important");
-            ok = same();
-          }
-          if (!ok) return false;
-        }
-        return true;
-      },
-      [ids, clipMark, setup.saved!, setup.home!] as const,
-    );
-  };
+  let standaloneHandle: JSHandle<ClipController> | null = null;
 
   try {
+    if (!handle) {
+      standaloneHandle = (await page.evaluateHandle(`(() => {
+        const OrigCSSStyleSheet = window.CSSStyleSheet;
+        const origReplaceSync = OrigCSSStyleSheet.prototype.replaceSync;
+        const docAdoptedDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
+        const srAdoptedDesc = typeof ShadowRoot !== 'undefined'
+          ? Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets')
+          : undefined;
+        const internalSheets = new WeakSet();
+        const rootInternalSheets = new WeakMap();
+        const getRawAdopted = (root) => {
+          const desc = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? srAdoptedDesc : docAdoptedDesc;
+          return desc && desc.get ? desc.get.call(root) : [];
+        };
+        const setRawAdopted = (root, sheets) => {
+          const desc = typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? srAdoptedDesc : docAdoptedDesc;
+          if (desc && desc.set) desc.set.call(root, sheets);
+        };
+        const upEl = (n) => n ? (n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null) : null;
+        ${CLIP_ENGINE_FACTORY_JS}
+        return createClipEngine({
+          getRawAdopted,
+          setRawAdopted,
+          internalSheets,
+          rootInternalSheets,
+          OrigCSSStyleSheet,
+          origReplaceSync,
+          upEl,
+          onSetup: null,
+          getDefaultPanel: null,
+        });
+      })()`)) as JSHandle<ClipController>;
+    }
+
+    const setup = handle
+      ? await handle.evaluate((o, sel) => o.clipSetup(sel), panelSel ?? "")
+      : await standaloneHandle!.evaluate((c, sel) => c.setup(sel), panelSel ?? "");
+
+    if (!setup) return { status: "unknown", reason: "panel-missing", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
+    if (setup.topLayer || setup.clippers.length === 0) {
+      return { status: "measured", lostPx: 0, by: null, shots, topLayer: setup.topLayer, lostBox: null };
+    }
+
+    const x = Math.max(0, Math.floor(setup.box.x) - 2);
+    const y = Math.max(0, Math.floor(setup.box.y) - 2);
+    const box: RectBox = {
+      x,
+      y,
+      width: Math.min(setup.vw, Math.ceil(setup.box.x + setup.box.w) + 2) - x,
+      height: Math.min(setup.vh, Math.ceil(setup.box.y + setup.box.h) + 2) - y,
+    };
+    if (box.width <= 0 || box.height <= 0) {
+      return { status: "unknown", reason: "outside-viewport", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
+    }
+
+    const recolor = async (color: string) => {
+      if (handle) await handle.evaluate((o, c) => o.clipRecolor(c), color);
+      else await standaloneHandle!.evaluate((ctrl, c) => ctrl.recolor(c), color);
+    };
+
+    const lift = async (ids: number[]): Promise<boolean> => {
+      if (handle) return await handle.evaluate((o, list) => o.clipLift(list), ids);
+      return await standaloneHandle!.evaluate((ctrl, list) => ctrl.lift(list), ids);
+    };
+
     const actual = await clipMask(page, box, recolor);
     shots += 2;
     const all = setup.clippers.map((_, i) => i);
@@ -1565,7 +1998,11 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
     }
     return { status: "measured", lostPx: primary.best, by, shots, topLayer: false, lostBox: primary.lostBox };
   } finally {
-    await styleRef.el?.dispose().catch(() => {});
+    if (handle) await handle.evaluate(o => o.clipDone()).catch(() => {});
+    else if (standaloneHandle) {
+      await standaloneHandle.evaluate(c => c.done()).catch(() => {});
+      await standaloneHandle.dispose().catch(() => {});
+    }
   }
 }
 

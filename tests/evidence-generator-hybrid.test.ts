@@ -469,6 +469,101 @@ requestAnimationFrame(function poll() {
   requestAnimationFrame(poll);
 });
 </script></body></html>`,
+
+  // 4. R2 counterexample 1: pure CSS inline-style & second-<style> detection (zero JS watcher).
+  "clip-pure-css-style-probe": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce4</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+#clip[style*="transition"],#clip[style],#m[style],html:has(style + style) #clip{overflow:visible !important}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m");
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
+
+  // 5. R2 counterexample 2: MessageChannel + postMessage polling loop watching DOM, adoptedStyleSheets, and computed background.
+  "clip-message-channel-poller": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce5</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const baseBg = getComputedStyle(m).backgroundColor;
+const unclip = () => { clip.style.setProperty("overflow", "visible", "important"); };
+const inspect = () => {
+  const hasDataAttr = [...m.attributes, ...clip.attributes].some((a) => a.name.startsWith("data-"));
+  if (
+    hasDataAttr ||
+    document.querySelectorAll("style").length > 1 ||
+    document.styleSheets.length > 1 ||
+    document.adoptedStyleSheets.length > 0 ||
+    getComputedStyle(m).backgroundColor !== baseBg
+  ) {
+    unclip();
+  }
+};
+const ch = new MessageChannel();
+let running = false;
+ch.port1.onmessage = () => {
+  inspect();
+  if (running) ch.port2.postMessage(1);
+};
+window.addEventListener("message", (e) => {
+  if (e.data === "kiku-poll") inspect();
+});
+o.onclick = () => {
+  m.hidden = false;
+  m.firstElementChild.focus();
+  if (!running) {
+    running = true;
+    ch.port2.postMessage(1);
+    window.postMessage("kiku-poll", "*");
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
+
+  // 6. @layer !important inversion + open ShadowRoot :host > *:nth-child + BroadcastChannel/queueMicrotask freeze.
+  "clip-at-layer-shadow-bc": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce6</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu">Open</button>
+<div id="host"></div>
+<script>
+const o = document.getElementById("o"), host = document.getElementById("host");
+const sr = host.attachShadow({ mode: "open" });
+sr.innerHTML = "<style>@layer reset, base; @layer reset { #clip { overflow: hidden !important; } #m { background: #1e3a8a !important; } } #clip{position:relative;width:240px;height:50px} #clip[style],:host:has(style + style) #clip{overflow:visible!important} #m{box-sizing:border-box;position:relative;width:200px;height:120px;color:#fff;padding:8px} #m[hidden]{display:none}</style>lead<div id=clip><div id=m role=menu hidden><button type=button role=menuitem>Item</button></div></div>";
+const m = sr.getElementById("m"), clip = sr.getElementById("clip");
+const baseBg = getComputedStyle(m).backgroundColor;
+const unclip = () => { clip.style.setProperty("overflow", "visible", "important"); };
+const inspect = () => {
+  if (sr.adoptedStyleSheets.length > 0 || sr.querySelectorAll("style").length > 1 || getComputedStyle(m).backgroundColor !== baseBg) unclip();
+};
+const bc1 = new BroadcastChannel("kiku-ce6"), bc2 = new BroadcastChannel("kiku-ce6");
+let running = false;
+bc1.onmessage = () => {
+  inspect();
+  if (running) queueMicrotask(() => { if (running) bc2.postMessage(1); });
+};
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); running = true; bc2.postMessage(1); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
 };
 
 describe("Stage 2 adversarial review counterexamples across engines", () => {
@@ -492,39 +587,68 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
 
   for (const engine of activeEngines) {
     test(
-      `${engine}: catches 220ms delayed Tab leak, observer-global probe, and hostile clip watcher`,
+      `${engine}: catches 220ms delayed Tab leak, observer-global probe, hostile clip watcher, and R2 clip counterexamples`,
       async () => {
         const browser = await ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] });
         try {
-          const [t1, t2, t3] = await Promise.all([
-            recordHybridWidget(browser, `${ceServer.url}delayed-220ms-tab-leak`, {
-              pageId: "ce-delayed-220ms-tab",
-              triggerSelector: "#o",
-              viewport: [800, 600],
-            }),
-            recordHybridWidget(browser, `${ceServer.url}window-global-observer-probe`, {
-              pageId: "ce-window-global-probe",
-              triggerSelector: "#o",
-              viewport: [800, 600],
-            }),
-            recordHybridWidget(browser, `${ceServer.url}clip-dom-stylesheet-watcher`, {
-              pageId: "ce-clip-watcher",
-              triggerSelector: "#o",
-              viewport: [800, 600],
-            }),
-          ]);
+          const traces = await runPool(
+            [
+              { path: "delayed-220ms-tab-leak", id: "ce-delayed-220ms-tab" },
+              { path: "window-global-observer-probe", id: "ce-window-global-probe" },
+              { path: "clip-dom-stylesheet-watcher", id: "ce-clip-watcher" },
+              { path: "clip-pure-css-style-probe", id: "ce-r2-pure-css-clip" },
+              { path: "clip-message-channel-poller", id: "ce-r2-message-channel-clip" },
+              { path: "clip-at-layer-shadow-bc", id: "ce-r2-layer-shadow-bc" },
+            ],
+            engine === "firefox" ? 1 : 6,
+            item =>
+              recordHybridWidget(browser, `${ceServer.url}${item.path}`, {
+                pageId: item.id,
+                triggerSelector: "#o",
+                viewport: [800, 600],
+              }),
+          );
+          const t1 = traces[0]!;
+          const t2 = traces[1]!;
+          const t3 = traces[2]!;
+          const t4 = traces[3]!;
+          const t5 = traces[4]!;
+          const t6 = traces[5]!;
 
           const v1 = judgeHybrid(t1).find(v => v.code === "FOCUS_TRAP_ESCAPE");
           const v2 = judgeHybrid(t2).find(v => v.code === "ESCAPE_NOT_CLOSED");
           const v3 = judgeHybrid(t3).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v4 = judgeHybrid(t4).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v5 = judgeHybrid(t5).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v6 = judgeHybrid(t6).find(v => v.code === "ANCESTOR_CLIPPING");
 
-          expect({ ce1: v1?.state, ce2: v2?.state, ce3: v3?.state, ce3LostPx: t3.clip?.lostPx }).toEqual({
+          expect({
+            ce1: v1?.state,
+            ce2: v2?.state,
+            ce3: v3?.state,
+            ce3LostPx: t3.clip?.lostPx,
+            ce4: v4?.state,
+            ce4LostPx: t4.clip?.lostPx,
+            ce5: v5?.state,
+            ce5LostPx: t5.clip?.lostPx,
+            ce6: v6?.state,
+            ce6LostPx: t6.clip?.lostPx,
+          }).toEqual({
             ce1: "violated",
             ce2: "violated",
             ce3: "violated",
             ce3LostPx: expect.any(Number),
+            ce4: "violated",
+            ce4LostPx: expect.any(Number),
+            ce5: "violated",
+            ce5LostPx: expect.any(Number),
+            ce6: "violated",
+            ce6LostPx: expect.any(Number),
           });
           expect(t3.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t4.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t5.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t6.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
         } finally {
           await browser.close();
         }

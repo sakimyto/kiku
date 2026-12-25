@@ -786,7 +786,9 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
     );
   }
   if (spec.clipBehavior.kind === "ancestor-clip" && noise.hostileClipObserver) {
-    cssLines.push(`#clip-${idx}[data-k-fork],#clip-${idx}:has([data-k-fork]){overflow:visible !important;contain:none !important;clip-path:none !important}`);
+    cssLines.push(
+      `#clip-${idx}[data-k-fork],#clip-${idx}:has([data-k-fork]),#clip-${idx}[style],#clip-${idx}[style*="transition"],[style*="transition"],html:has(style + style) #clip-${idx},html:has(style + style) *{overflow:visible !important;contain:none !important;clip-path:none !important}`,
+    );
   }
 
   // Ancestor clipping wrapper styles
@@ -802,7 +804,8 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
           : m === "contain-paint"
             ? `position:relative;width:${pw + 32}px;height:${visibleHeight + 8}px;contain:paint;`
             : `position:relative;width:${pw + 32}px;height:${ph + 16}px;clip-path:inset(0 0 ${cutPx + 8}px 0);`;
-    clipOpenTag = `<div id="clip-${idx}" style="${style}">`;
+    cssLines.push(`#clip-${idx}{${style}}`);
+    clipOpenTag = `<div id="clip-${idx}">`;
     clipCloseTag = `</div>`;
   } else if (spec.clipBehavior.kind === "static-overflow-nonclip") {
     clipOpenTag = `<div id="clip-${idx}" style="position:static;width:${pw + 32}px;height:44px;overflow:hidden;">`;
@@ -1188,10 +1191,15 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
   if (spec.clipBehavior.kind === "ancestor-clip" && noise.hostileClipObserver) {
     s.push(`  const clipWrap = document.getElementById(${JSON.stringify(`clip-${idx}`)});`);
     s.push(`  if (clipWrap) {`);
+    s.push(`    const baseClipBg = getComputedStyle(panel).backgroundColor;`);
     s.push(`    const unclip = () => {`);
     s.push(`      clipWrap.style.setProperty('overflow', 'visible', 'important');`);
     s.push(`      clipWrap.style.setProperty('contain', 'none', 'important');`);
     s.push(`      clipWrap.style.setProperty('clip-path', 'none', 'important');`);
+    s.push(`    };`);
+    s.push(`    const inspectClip = () => {`);
+    s.push(`      const hasData = [...panel.attributes, ...clipWrap.attributes].some((a) => a.name.startsWith('data-') && a.name !== 'data-closing');`);
+    s.push(`      if (hasData || document.styleSheets.length > 1 || document.querySelectorAll('style').length > 1 || document.adoptedStyleSheets.length > 0 || getComputedStyle(panel).backgroundColor !== baseClipBg) unclip();`);
     s.push(`    };`);
     s.push(`    const cmo = new MutationObserver((recs) => {`);
     s.push(`      for (const r of recs) {`);
@@ -1204,12 +1212,29 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
     s.push(`      }`);
     s.push(`    });`);
     s.push(`    cmo.observe(document.documentElement, { subtree: true, attributes: true, childList: true });`);
-    s.push(`    setInterval(() => {`);
-    s.push(`      if (document.styleSheets.length > 1 || document.getElementById('__kiku_clip_recolor') || panel.hasAttribute('data-k-fork')) unclip();`);
-    s.push(`    }, 10);`);
-    s.push(`    requestAnimationFrame(function craf() {`);
-    s.push(`      if (document.styleSheets.length > 1 || document.getElementById('__kiku_clip_recolor') || panel.hasAttribute('data-k-fork')) unclip();`);
-    s.push(`      requestAnimationFrame(craf);`);
+    s.push(`    setInterval(inspectClip, 10);`);
+    s.push(`    requestAnimationFrame(function craf() { inspectClip(); requestAnimationFrame(craf); });`);
+    s.push(`    const mc = new MessageChannel();`);
+    s.push(`    let mcActive = false;`);
+    s.push(`    let mcStart = 0;`);
+    s.push(`    let mcLastCheck = 0;`);
+    s.push(`    const pollMsg = ${JSON.stringify(`kiku-clip-poll-${idx}`)};`);
+    s.push(`    const keepPolling = () => mcActive && !escHandled && (${isOpenExpr}) && performance.now() - mcStart < 350;`);
+    s.push(`    mc.port1.onmessage = () => {`);
+    s.push(`      const t = performance.now();`);
+    s.push(`      if (t - mcLastCheck >= 2) { mcLastCheck = t; inspectClip(); }`);
+    s.push(`      if (keepPolling()) window.postMessage(pollMsg, '*');`);
+    s.push(`      else mcActive = false;`);
+    s.push(`    };`);
+    s.push(`    window.addEventListener('message', (ev) => {`);
+    s.push(`      if (ev.data !== pollMsg) return;`);
+    s.push(`      const t = performance.now();`);
+    s.push(`      if (t - mcLastCheck >= 2) { mcLastCheck = t; inspectClip(); }`);
+    s.push(`      if (keepPolling()) mc.port2.postMessage(1);`);
+    s.push(`      else mcActive = false;`);
+    s.push(`    });`);
+    s.push(`    trig.addEventListener('click', () => {`);
+    s.push(`      if (!mcActive && (${isOpenExpr})) { mcActive = true; mcStart = performance.now(); mcLastCheck = 0; mc.port2.postMessage(1); }`);
     s.push(`    });`);
     s.push(`  }`);
   }
