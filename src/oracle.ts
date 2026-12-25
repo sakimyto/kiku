@@ -6266,13 +6266,6 @@ export class KikuOracleEngine {
 
         sample.finalUrl = page.url();
         sample.httpStatus = visit.response?.status();
-        if (await onWidgetDocument()) {
-          const laterReserve = sequentialViewports
-            ? (viewports.length - 1 - viewportIdx) * (Math.max(documentLoadMs, 100) + 250)
-            : 0;
-          const phase2eReserve = speculativeWidgets.length ? 150 : 0;
-          await created.waitForPendingFrameWork(remaining() - laterReserve - phase2eReserve);
-        }
         if (!speculativeWidgets.length) return;
 
         // Phase 2e runs after every parallel viewport has finished its declared checks.
@@ -6422,6 +6415,10 @@ export class KikuOracleEngine {
           const created = await createPage(context, vp, false);
           try {
             const finish = await runViewport(vp, idx, created);
+            if (!created.page.isClosed()) {
+              const laterReserve = (viewports.length - 1 - idx) * 350;
+              await created.waitForPendingFrameWork(probeStart + budgetMs - performance.now() - laterReserve - 150);
+            }
             await finish();
           } finally {
             await created.page.close().catch(() => {});
@@ -6436,6 +6433,16 @@ export class KikuOracleEngine {
         const createdPages = first.concat(await Promise.all(viewports.slice(first.length).map(vp => createPage(context, vp, false))));
         probeStart = performance.now();
         const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx, createdPages[idx]!)));
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
+        // Wait only after every parallel inspect has finished Escape checks.
+        // Extra frame evaluates during a sibling's Escape probe can drop the key on macOS Chromium.
+        for (const created of createdPages) {
+          if (!created.page.isClosed()) {
+            await created.waitForPendingFrameWork(probeStart + budgetMs - performance.now() - 150);
+          }
+        }
         for (const result of results) {
           if (result.status === "rejected") throw result.reason;
           await result.value();
