@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { auditStatus, mcpRegistryExpected, workflowFindings } from "../scripts/audit/daily-security.ts";
+import { auditStatus, mcpRegistryExpected, resolveGitleaksBin, secrets, workflowFindings } from "../scripts/audit/daily-security.ts";
 
 const workflow = (uses: string, permissions = "contents: read", event = "pull_request") => `
 on: ${event}
@@ -208,4 +208,70 @@ ${indentRun(opts?.readbackRun ?? baseReadback)}${opts?.extraPublishStep ? `\n   
   expect(workflowFindings(mcpPath, mcpJob({ validateRun: baseValidate.replace('"$tmp/mcp-publisher" validate', '# "$tmp/mcp-publisher" validate') }))).toContain(err);
   expect(workflowFindings(mcpPath, mcpJob({ publishRun: basePublish.replace('"$tmp/mcp-publisher" publish', '# "$tmp/mcp-publisher" publish') }))).toContain(err);
   expect(workflowFindings(path, mcpJob())).toContain(err);
+});
+
+test("resolveGitleaksBin prioritizes GITLEAKS_BIN, then PATH, then workspace and system fallbacks, and fails closed when missing", () => {
+  const workspaceFallback = "/workspace/_work/kiku-tools/bin/gitleaks";
+  const pathHit = "/custom/bin/gitleaks";
+  const opts = { gitCommonDir: "/workspace/kiku/.git", platform: "darwin" as const };
+
+  expect(
+    resolveGitleaksBin(
+      { GITLEAKS_BIN: "/explicit/gitleaks", PATH: "/custom/bin:/usr/bin" },
+      (p) => p === pathHit || p === workspaceFallback || p === "/opt/homebrew/bin/gitleaks",
+      opts,
+    ),
+  ).toBe("/explicit/gitleaks");
+
+  expect(
+    resolveGitleaksBin(
+      { GITLEAKS_BIN: "   ", PATH: ":/custom/bin:/usr/bin" },
+      (p) => p === pathHit || p === workspaceFallback || p === "/opt/homebrew/bin/gitleaks",
+      opts,
+    ),
+  ).toBe(pathHit);
+
+  expect(
+    resolveGitleaksBin(
+      { PATH: "/usr/bin:/bin" },
+      (p) => p === workspaceFallback || p === "/opt/homebrew/bin/gitleaks",
+      opts,
+    ),
+  ).toBe(workspaceFallback);
+
+  expect(
+    resolveGitleaksBin(
+      { PATH: "/usr/bin:/bin" },
+      (p) => p === workspaceFallback,
+      { gitCommonDir: null, cwd: "/workspace/kiku", platform: "darwin" },
+    ),
+  ).toBe(workspaceFallback);
+
+  expect(
+    resolveGitleaksBin(
+      { PATH: "/usr/bin:/bin" },
+      (p) => p === "/opt/homebrew/bin/gitleaks",
+      opts,
+    ),
+  ).toBe("/opt/homebrew/bin/gitleaks");
+  expect(
+    resolveGitleaksBin(
+      { PATH: "/usr/bin:/bin" },
+      (p) => p === "/usr/local/bin/gitleaks",
+      opts,
+    ),
+  ).toBe("/usr/local/bin/gitleaks");
+
+  expect(
+    resolveGitleaksBin(
+      { PATH: "C:\\tools;C:\\Windows\\System32" },
+      (p) => p === "C:\\tools\\gitleaks.exe",
+      { gitCommonDir: "C:\\workspace\\kiku\\.git", platform: "win32" },
+    ),
+  ).toBe("C:\\tools\\gitleaks.exe");
+
+  expect(resolveGitleaksBin({ PATH: "" }, () => false, opts)).toBe("gitleaks");
+  expect(
+    secrets(["stdin"], Buffer.from("clean"), { PATH: "" }, () => false, opts),
+  ).toBe("unverified");
 });

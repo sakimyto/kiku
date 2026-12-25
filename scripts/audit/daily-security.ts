@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import { posix, win32 } from "node:path";
 
 type Status = "clear" | "finding" | "unverified";
 const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -228,14 +229,79 @@ function inspectWorkflows(): { status: Status; files: number; findings: string[]
   return { status: findings.length ? "finding" : "clear", files: paths.length, findings };
 }
 
-function secrets(args: string[], stdin?: Buffer): Status {
+const isExecutableFile = (path: string): boolean => {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== "win32") accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+function detectGitCommonDir(): string | null {
+  try {
+    const result = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (result.exitCode !== 0) return null;
+    const dir = result.stdout.toString("utf8").trim();
+    return dir || null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveGitleaksBin(
+  env: Record<string, string | undefined> = process.env,
+  exists: (path: string) => boolean = existsSync,
+  options?: { gitCommonDir?: string | null; cwd?: string; platform?: NodeJS.Platform },
+): string {
+  const explicit = env.GITLEAKS_BIN?.trim();
+  if (explicit) return explicit;
+  const platform = options?.platform ?? process.platform;
+  const pathApi = platform === "win32" ? win32 : posix;
+  const binName = platform === "win32" ? "gitleaks.exe" : "gitleaks";
+  const pathValue = env.PATH ?? env.Path ?? "";
+  for (const rawDir of pathValue.split(pathApi.delimiter)) {
+    const dir = rawDir.trim();
+    if (!dir) continue;
+    const candidate = pathApi.join(dir, binName);
+    if (exists(candidate)) return candidate;
+  }
+  const gitCommonDir = options?.gitCommonDir !== undefined ? options.gitCommonDir : detectGitCommonDir();
+  const baseDir = gitCommonDir ?? options?.cwd ?? process.cwd();
+  const fallbackCandidates = gitCommonDir
+    ? [pathApi.resolve(baseDir, "../../_work/kiku-tools/bin", binName)]
+    : [
+        pathApi.resolve(baseDir, "../_work/kiku-tools/bin", binName),
+        pathApi.resolve(baseDir, "../../_work/kiku-tools/bin", binName),
+      ];
+  if (platform !== "win32") {
+    fallbackCandidates.push("/opt/homebrew/bin/gitleaks", "/usr/local/bin/gitleaks");
+  }
+  for (const candidate of fallbackCandidates) {
+    if (exists(candidate)) return candidate;
+  }
+  return "gitleaks";
+}
+
+export function secrets(
+  args: string[],
+  stdin?: Buffer,
+  env: Record<string, string | undefined> = process.env,
+  exists: (path: string) => boolean = isExecutableFile,
+  options?: { gitCommonDir?: string | null; cwd?: string; platform?: NodeJS.Platform },
+): Status {
   if ([".gitleaks.toml", ".gitleaksignore"].some(existsSync)) return "unverified";
-  const executable = process.env.GITLEAKS_BIN ?? "gitleaks";
-  const env = { ...process.env };
-  delete env.GITLEAKS_CONFIG;
-  delete env.GITLEAKS_CONFIG_TOML;
-  const result = run([executable, ...args, "--exit-code=23", "--redact=100", "--ignore-gitleaks-allow", "--no-banner", "--log-level=error"], { stdin, env });
-  return result.exitCode === 0 ? "clear" : result.exitCode === 23 ? "finding" : "unverified";
+  const executable = resolveGitleaksBin(env, exists, options);
+  const childEnv = { ...env };
+  delete childEnv.GITLEAKS_CONFIG;
+  delete childEnv.GITLEAKS_CONFIG_TOML;
+  try {
+    const result = run([executable, ...args, "--exit-code=23", "--redact=100", "--ignore-gitleaks-allow", "--no-banner", "--log-level=error"], { stdin, env: childEnv });
+    return result.exitCode === 0 ? "clear" : result.exitCode === 23 ? "finding" : "unverified";
+  } catch {
+    return "unverified";
+  }
 }
 
 function check(fn: () => Status): Status {
