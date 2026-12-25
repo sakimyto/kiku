@@ -331,7 +331,7 @@ AI に報告案の作成を頼めます。投稿は任意です。確認した4�
 | `compile` | 契約から CSS を生成する（`--backend kiku-native --audit [--strict]` で未解決経路を含め監査、`--compare-css` で計算スタイル差分検証） |
 | `typegen` | 契約から TypeScript の型宣言を生成する |
 
-このほか 10 個の周辺コマンド（`palette`・`fmt`・`import`・`bundle`・`diff`・`analyze`・`schema`・`export`・`playground`・`lsp`）は後方互換のため残しており、新規拡張は行いません。
+このほか 10 個の周辺コマンド（`palette`・`fmt`・`import`・`bundle`・`diff`・`analyze`・`schema`・`export`・`playground`・`lsp`）は後方互換のため残しており、新規拡張は行いません。`lift` は登録済みですが v0.1.0 では無効化しています（終了コード `2`）。
 
 終了コードは、`0` が成功、`1` が指摘ありまたは複数ルート検査で到達失敗あり、`2` が引数・実行環境などのエラー、`3` がエラー未検出のまま検査未完了です。指摘ありかつ未完了なら `1` が優先されます。複数ルートの JSON では、最上位と `summary` の両方に `partial` が入ります。未完了の JSON には `budget-exhausted` や `disabled-trigger-timeout` などの理由が `partialReasons` に入ります。
 

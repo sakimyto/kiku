@@ -701,6 +701,19 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   hook: { ...staticFlags, target: value, url: value, budget: value, "max-loops": value, browser: liveFlags.browser },
 };
 
+export const CORE_CLI_COMMANDS = [
+  "init", "verify", "check", "audit", "mcp", "hook", "demo",
+  "context", "doctor", "feedback", "probe-size", "probe-menu", "version",
+] as const;
+export const FROZEN_CLI_COMMANDS = [
+  "add", "compile", "typegen", "palette", "fmt", "import", "bundle",
+  "diff", "analyze", "schema", "export", "playground", "lsp",
+] as const;
+export const DISABLED_CLI_COMMANDS = ["lift"] as const;
+export const REGISTERED_CLI_COMMANDS: readonly string[] = Object.freeze(
+  Object.keys(commands).filter((key) => !key.startsWith("-")),
+);
+
 function validateArguments(cmd: string, args: readonly string[]): string[] {
   const positionals: string[] = [];
   const seen = new Set<string>();
@@ -868,10 +881,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "kiku - Zero-test UI State Oracle & Design Contract checker",
         "",
         "Core commands (UI State Oracle & Design Contract):",
-        "  init, verify, check, audit, mcp, hook, demo, context, doctor, feedback, probe-size, probe-menu, version",
+        `  ${CORE_CLI_COMMANDS.join(", ")}`,
         "",
         "Frozen / compatibility commands (maintained, not expanded):",
-        "  add, compile, typegen, palette, fmt, import, bundle, diff, analyze, schema, export, playground, lsp",
+        `  ${FROZEN_CLI_COMMANDS.join(", ")}`,
+        "",
+        "Disabled commands (v0.1.0):",
+        `  ${DISABLED_CLI_COMMANDS.join(", ")}`,
         "",
         "Command reference:",
         "  kiku init [dir] [--preset minimal|editorial|industrial] [--ai [agents|claude|cursor|copilot|all]] [--harness [claude|cursor|codex|all]] [--contract] [--url <loopback-url> | --no-url]  Scaffold a contract or install hooks (--harness skips contract creation by default)",

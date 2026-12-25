@@ -210,8 +210,8 @@ test("delegated clicks emit allowlisted funnel events without leaking IDs or cli
     parentElement: { id: "copy-audit-command", matches: ["#copy-audit-command"] },
   }));
   studio.click(makeNode({
-    id: "run-audit",
-    matches: ["#run-audit"],
+    id: "audit-sample",
+    matches: ["#audit-sample"],
   }));
   studio.click(makeNode({
     id: "fix",
@@ -397,3 +397,80 @@ test("real Chromium click delegation captures Lab and Studio clicks and stays si
     await browser.close();
   }
 }, 20_000);
+
+test("every #id selector in site/analytics.js exists in tracked site/*.ts sources", () => {
+  const { readdirSync } = require("node:fs") as typeof import("node:fs");
+  const siteDir = new URL("../site/", import.meta.url);
+  const siteSources = readdirSync(siteDir)
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => readFileSync(new URL(f, siteDir), "utf8"))
+    .join("\n");
+  const selectorIds = [...source.matchAll(/#([a-z][a-z0-9-]*)/g)].map((m) => m[1]!);
+  expect(selectorIds.length).toBeGreaterThan(0);
+  const missing = selectorIds.filter(
+    (id) => !siteSources.includes(`id="${id}"`) && !siteSources.includes(`"${id}"`),
+  );
+  expect(missing).toEqual([]);
+});
+
+test("CLI --help and front-door docs partition all 27 registered commands with zero gaps or overlaps", async () => {
+  const {
+    CORE_CLI_COMMANDS,
+    DISABLED_CLI_COMMANDS,
+    FROZEN_CLI_COMMANDS,
+    REGISTERED_CLI_COMMANDS,
+    runCli,
+  } = await import("../src/cli.ts");
+  const registered = [...REGISTERED_CLI_COMMANDS].sort();
+  expect(registered).toHaveLength(27);
+
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => lines.push(args.map(String).join(" "));
+  try {
+    expect(await runCli(["--help"])).toBe(0);
+  } finally {
+    console.log = origLog;
+  }
+  const helpText = lines.join("\n");
+  const parseGroup = (heading: string): string[] => {
+    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = helpText.match(new RegExp(`${escaped}\\n  ([^\\n]+)`));
+    if (!match) return [];
+    return match[1]!.split(",").map((s) => s.trim()).filter(Boolean);
+  };
+  const core = parseGroup("Core commands (UI State Oracle & Design Contract):");
+  const frozen = parseGroup("Frozen / compatibility commands (maintained, not expanded):");
+  const disabled = parseGroup("Disabled commands (v0.1.0):");
+
+  expect(core).toEqual([...CORE_CLI_COMMANDS]);
+  expect(frozen).toEqual([...FROZEN_CLI_COMMANDS]);
+  expect(disabled).toEqual([...DISABLED_CLI_COMMANDS]);
+  expect(new Set([...core, ...frozen, ...disabled]).size).toBe(core.length + frozen.length + disabled.length);
+  expect([...core, ...frozen, ...disabled].sort()).toEqual(registered);
+
+  const cliSection = (doc: string, startHeading: string, endHeading: string): string => {
+    const start = doc.indexOf(startHeading);
+    const end = doc.indexOf(endHeading, start + 1);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    return doc.slice(start, end);
+  };
+  const agentsDoc = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+  expect(FROZEN_CLI_COMMANDS.filter((cmd) => !agentsDoc.includes(`\`${cmd}\``))).toEqual([]);
+  expect(DISABLED_CLI_COMMANDS.filter((cmd) => !agentsDoc.includes(`\`${cmd}\``))).toEqual([]);
+
+  const readmeCli = cliSection(
+    readFileSync(new URL("../README.md", import.meta.url), "utf8"),
+    "## CLI\n",
+    "\n## Four public imports",
+  );
+  expect(registered.filter((cmd) => !readmeCli.includes(`\`${cmd}\``))).toEqual([]);
+
+  const readmeJaCli = cliSection(
+    readFileSync(new URL("../README.ja.md", import.meta.url), "utf8"),
+    "## CLI と公開 API\n",
+    "\n## kiku がしないこと",
+  );
+  expect(registered.filter((cmd) => !readmeJaCli.includes(`\`${cmd}\``))).toEqual([]);
+});

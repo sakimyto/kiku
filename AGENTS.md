@@ -11,7 +11,7 @@ Every PR must deepen this axis: detection accuracy, 0% FP on clean fixtures, dyn
 ## Non-goals and frozen surface
 
 1. **Frozen peripheral surface (compatibility only, do not expand)**:
-   - 13 peripheral CLI commands: `add`, `compile`, `typegen`, `palette`, `fmt`, `import`, `bundle`, `diff`, `analyze`, `schema`, `export`, `playground`, `lsp`.
+   - 13 frozen CLI commands: `add`, `compile`, `typegen`, `palette`, `fmt`, `import`, `bundle`, `diff`, `analyze`, `schema`, `export`, `playground`, `lsp` (`lift` is disabled; the other 13 of 27 CLI commands are core).
    - 2 peripheral MCP tools: `kiku_find_component`, `kiku_generate_palette`.
    - 2 package exports: `./ui`, `./vite`.
 2. **No component-library race**: no new framework copy-paste emitters, no Kiku Reference expansion past its showcase, no browser kit downloaders.

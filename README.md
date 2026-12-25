@@ -331,7 +331,7 @@ Please use issues for feedback. Maintainers implement fixes and features. We do 
 | `compile` | Emit contract CSS. Use `--out` to save it, `--scope` to isolate it, `--backend kiku-native --audit [--strict]` to audit CLI-extracted candidate coverage and unresolved dynamic paths without writing files, or `--compare-css <baseline.css> --compare-url <url>` (with optional `--browser`, `--allow-redirects`, and `--compare-report-html`) to diff computed styles including `::before`/`::after`. |
 | `typegen` | Generate TypeScript contract declarations. |
 
-Ten unlisted peripheral commands (`palette`, `fmt`, `import`, `bundle`, `diff`, `analyze`, `schema`, `export`, `playground`, `lsp`) remain frozen for backward compatibility and are not expanded.
+Ten unlisted peripheral commands (`palette`, `fmt`, `import`, `bundle`, `diff`, `analyze`, `schema`, `export`, `playground`, `lsp`) remain frozen for backward compatibility and are not expanded. `lift` remains registered and disabled in v0.1.0 (exits `2`).
 
 Exit codes are `0` for success, `1` for findings or a failed route in a multi-route run, `2` for invalid usage or a command-level failure, and `3` for incomplete verification without a confirmed error or failed route. A report can contain both errors and `partial: true` and exit `1`. Multi-route JSON exposes `partial` at the top level and under `summary`. Partial JSON reports include `partialReasons` such as `budget-exhausted` or `disabled-trigger-timeout`.
 

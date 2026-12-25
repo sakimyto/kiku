@@ -30,7 +30,7 @@
     Object.freeze({ selector: "[data-lab-category]", surface: "lab", action: "filter_category" }),
     Object.freeze({ selector: "#lab-prev, #lab-next", surface: "lab", action: "step_exhibit" }),
     Object.freeze({
-      selector: "#run-audit, #fix, #retry-live, #audit-sample, #launch, #audit-url-run",
+      selector: "#fix, #undo-fix, #retry-live, #peek-before, #preview-mobile, #preview-dark, #preview-xray, #load-file, #audit-sample, #launch, #audit-url-run",
       surface: "studio",
       action: "run_studio",
     }),
