@@ -81,15 +81,23 @@ for (const name of ["vite-react", "nextjs-app", "tailwind-migration-parity"]) {
 }
 
 interface Step { id?: string; name?: string; uses?: string; run?: string; env?: Record<string, string>; if?: string }
-interface Job { steps: Step[]; permissions?: Record<string, string>; needs?: string | string[]; if?: string }
+interface Job { steps: Step[]; permissions?: Record<string, string>; needs?: string | string[]; if?: string; "timeout-minutes"?: number }
 interface Workflow { permissions: Record<string, string>; jobs: Record<string, Job> }
 
 test("action and workflows pin dependencies and limit input and permission scope", () => {
   const yaml = (path: string) => Bun.YAML.parse(read(join(root, path)));
   const action = yaml("action.yml") as { inputs: Record<string, unknown>; runs: { steps: Step[] } };
+  const ci = yaml(".github/workflows/ci.yml") as Workflow;
   const release = yaml(".github/workflows/release.yml") as Workflow;
   const site = yaml(".github/workflows/deploy-site.yml") as Workflow;
   for (const workflow of [release, site]) expect(workflow.permissions).toEqual({ contents: "read" });
+  for (const sharedJob of ["verify", "cross-engine", "consumer-smoke", "xplat-native"] as const) {
+    const ciTimeout = ci.jobs[sharedJob]?.["timeout-minutes"];
+    const releaseTimeout = release.jobs[sharedJob]?.["timeout-minutes"];
+    expect(typeof ciTimeout).toBe("number");
+    expect(typeof releaseTimeout).toBe("number");
+    expect(releaseTimeout!).toBeGreaterThanOrEqual(ciTimeout!);
+  }
   const publish = release.jobs.publish!;
   expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
   const githubRelease = release.jobs["github-release"]!;

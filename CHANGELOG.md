@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
-- Look at an overlay for three frames after Escape in Firefox, as in WebKit. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms. In exchange, Firefox no longer reports a menu that closes after 20 ms and opens again 100 ms later, or one that needs 80 ms to close on a busy page.
+## [0.1.18] - 2026-12-24
+
+- Publish all changes prepared for `0.1.17` on npm, GitHub Releases, and the Official MCP Registry (`v0.1.17` was tagged at `e931918` and deployed to `kiku.sakimyto.com`, but its release workflow hit the 45-minute job timeout before npm publication).
+- Align `.github/workflows/release.yml` `verify.timeout-minutes` with `.github/workflows/ci.yml` (`60` minutes) and add a shared-job timeout parity test ([#164](https://github.com/sakimyto/kiku/pull/164)).
+
+## [0.1.17] - 2026-12-24
+
+- Add `kiku feedback draft` to generate zero-telemetry, four-field issue drafts locally with two-phase public consent (`--confirm-consent`), accepting all 42 violation codes (with suggested inputs for 11) and zero secret echo ([#162](https://github.com/sakimyto/kiku/pull/162)).
+- Fix a race between Worker registration and WebSocket guard injection by draining requesting-frame bindings (bounded to 1 s) before routing Worker scripts, and separate cold `page.goto` timeouts in the OFP runner for Windows Firefox stability ([#161](https://github.com/sakimyto/kiku/pull/161)).
+- Look at an overlay for three frames after Escape in Firefox, as in WebKit. Firefox reported `ESCAPE_NOT_CLOSED` for an overlay that closed after 20 ms. In exchange, Firefox no longer reports a menu that closes after 20 ms and opens again 100 ms later, or one that needs 80 ms to close on a busy page ([#159](https://github.com/sakimyto/kiku/pull/159)).
+- Add `crawl`, `max-routes`, and `block-mutations` inputs to the official GitHub Action; probe same-page `#fragment` ARIA link tabs; preserve Escape close deadlines and Firefox shadow measurements; and refine inline prose link, default button, and heading warnings ([#151](https://github.com/sakimyto/kiku/pull/151)).
 - Preserve hash routes, image-optimizer asset URLs, and initial page GETs, styles, scripts, and icons with sign-out names when reopening a page to find dialogs.
 - Block logout requests from embedded frames and loopback fetch redirects during dialog discovery. Restore non-ASCII locale cookies between WebKit viewports.
 - Discover MicroModal links with `data-custom-open` and preserve ARIA checks on modal triggers. Check focus return only when a declarative opener can receive focus.

@@ -8,12 +8,12 @@
     "url": "https://github.com/sakimyto/kiku",
     "source": "github"
   },
-  "version": "0.1.16",
+  "version": "0.1.18",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@sakimyto/kiku",
-      "version": "0.1.16",
+      "version": "0.1.18",
       "runtimeHint": "npx",
       "packageArguments": [{ "type": "positional", "value": "mcp" }],
       "transport": { "type": "stdio" }
