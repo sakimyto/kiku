@@ -54,8 +54,19 @@ function selectRepresentativeSlice(seed: number): GeneratedCase[] {
     c => c.widgets[c.primaryWidgetIndex]!.spec.trapBehavior.kind === "forward-leak-late",
     c => c.widgets[c.primaryWidgetIndex]!.spec.trapBehavior.kind === "delayed-leak",
     c => c.widgets[c.primaryWidgetIndex]!.spec.trapBehavior.kind === "transient-detour",
-    c => c.widgets[c.primaryWidgetIndex]!.spec.trapBehavior.kind === "late-steps-leak",
+    c => {
+      const s = c.widgets[c.primaryWidgetIndex]!.spec;
+      return s.trapBehavior.kind === "late-steps-leak" && s.trapBehavior.stepDelayMs > 180;
+    },
     c => c.widgets[c.primaryWidgetIndex]!.spec.trapBehavior.kind === "leaves-after-window",
+    c => {
+      const s = c.widgets[c.primaryWidgetIndex]!.spec;
+      return s.escapeBehavior.kind === "silent-delay" && c.noise.seesWindowGlobals;
+    },
+    c => {
+      const s = c.widgets[c.primaryWidgetIndex]!.spec;
+      return s.clipBehavior.kind === "ancestor-clip" && c.noise.hostileClipObserver;
+    },
     c => {
       const s = c.widgets[c.primaryWidgetIndex]!.spec;
       return s.escapeBehavior.kind === "css-fade" && s.escapeBehavior.durationMs >= 285 && s.escapeBehavior.durationMs <= 310;
@@ -180,6 +191,9 @@ describe("Stage 2 generator algebra invariants", () => {
     expect(summary.noise.clockOverPanel).toBeGreaterThan(40);
     expect(summary.noise.microtaskRafCancel).toBeGreaterThan(100);
     expect(summary.noise.seesAdoptedStyleSheet).toBeGreaterThan(100);
+    expect(summary.noise.seesWindowGlobals).toBeGreaterThan(150);
+    expect(summary.noise.hostileClipObserver).toBeGreaterThan(150);
+    expect(summary.delayedTrapOver145).toBeGreaterThan(25);
   });
 
   test("ground truth algebra is pure, self-consistent, and derives post-freeze seed deterministically", () => {
@@ -358,4 +372,164 @@ describe("Stage 2 hybrid recorder and judge across engines", () => {
     },
     30000,
   );
+});
+
+const COUNTEREXAMPLE_PAGES: Readonly<Record<string, string>> = {
+  // 1. 220 ms delayed 2-step Tab leak: 1st Tab -> B (220 ms), 2nd Tab -> outside sibling (220 ms).
+  "delayed-220ms-tab-leak": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce1</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#m{position:relative;width:220px;height:110px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="dialog" aria-controls="m">Open</button>
+<button id="x" type="button">Outside</button>
+<div id="m" role="dialog" aria-modal="true" hidden>
+  <button id="a" type="button">A</button>
+  <button id="b" type="button">B</button>
+</div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), a = document.getElementById("a"), b = document.getElementById("b"), x = document.getElementById("x");
+o.onclick = () => { m.hidden = false; a.focus(); };
+m.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { m.hidden = true; o.focus(); return; }
+  if (e.key !== "Tab") return;
+  e.preventDefault();
+  if (e.shiftKey) {
+    const prev = document.activeElement === a ? b : a;
+    setTimeout(() => { if (!m.hidden) prev.focus(); }, 220);
+    return;
+  }
+  const next = document.activeElement === a ? b : x;
+  setTimeout(() => { if (!m.hidden) next.focus(); }, 220);
+});
+</script></body></html>`,
+
+  // 2. Observer-global detection probe on silent 200 ms Escape close.
+  "window-global-observer-probe": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce2</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#m{position:relative;width:220px;height:110px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m");
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || m.hidden) return;
+  const detected = (
+    "__hobs" in window ||
+    Boolean(window.__hobs) ||
+    Reflect.ownKeys(window).some((k) => typeof k === "symbol" || String(k).startsWith("_")) ||
+    Reflect.ownKeys(document).some((k) => typeof k === "symbol" || String(k).startsWith("_")) ||
+    document.adoptedStyleSheets.length > 0 ||
+    document.styleSheets.length > 1 ||
+    document.querySelectorAll("style").length > 1 ||
+    !/\\[native code\\]/.test(MutationObserver.toString()) ||
+    !/\\[native code\\]/.test(MutationObserver.prototype.observe.toString())
+  );
+  if (detected) m.style.background = "#ef4444";
+  setTimeout(() => { m.hidden = true; o.focus(); }, 200);
+});
+</script></body></html>`,
+
+  // 3. Hostile clip watcher toggling overflow: visible on DOM attribute, style injection, or stylesheet count change.
+  "clip-dom-stylesheet-watcher": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ce3</title><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+#clip{position:relative;width:240px;height:50px;overflow:hidden}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+[data-k-fork]{overflow:visible !important}
+</style></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const unclip = () => { clip.style.setProperty("overflow", "visible", "important"); };
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { m.hidden = true; o.focus(); }
+});
+const mo = new MutationObserver((recs) => {
+  for (const r of recs) {
+    if (r.type === "attributes" && r.attributeName && r.attributeName.startsWith("data-")) unclip();
+    if (r.type === "childList") {
+      for (const n of r.addedNodes) {
+        if (n.nodeName === "STYLE" || n.id === "__kiku_clip_recolor") unclip();
+      }
+    }
+  }
+});
+mo.observe(document.documentElement, { subtree: true, attributes: true, childList: true });
+setInterval(() => {
+  if (document.styleSheets.length > 1 || document.getElementById("__kiku_clip_recolor") || m.hasAttribute("data-k-fork")) unclip();
+}, 10);
+requestAnimationFrame(function poll() {
+  if (document.styleSheets.length > 1 || document.getElementById("__kiku_clip_recolor") || m.hasAttribute("data-k-fork")) unclip();
+  requestAnimationFrame(poll);
+});
+</script></body></html>`,
+};
+
+describe("Stage 2 adversarial review counterexamples across engines", () => {
+  let ceServer: ReturnType<typeof Bun.serve>;
+
+  beforeAll(() => {
+    ceServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(q) {
+        const key = new URL(q.url).pathname.slice(1);
+        const html = COUNTEREXAMPLE_PAGES[key];
+        return html ? new Response(html, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+      },
+    });
+  });
+
+  afterAll(() => {
+    ceServer?.stop(true);
+  });
+
+  for (const engine of activeEngines) {
+    test(
+      `${engine}: catches 220ms delayed Tab leak, observer-global probe, and hostile clip watcher`,
+      async () => {
+        const browser = await ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] });
+        try {
+          const [t1, t2, t3] = await Promise.all([
+            recordHybridWidget(browser, `${ceServer.url}delayed-220ms-tab-leak`, {
+              pageId: "ce-delayed-220ms-tab",
+              triggerSelector: "#o",
+              viewport: [800, 600],
+            }),
+            recordHybridWidget(browser, `${ceServer.url}window-global-observer-probe`, {
+              pageId: "ce-window-global-probe",
+              triggerSelector: "#o",
+              viewport: [800, 600],
+            }),
+            recordHybridWidget(browser, `${ceServer.url}clip-dom-stylesheet-watcher`, {
+              pageId: "ce-clip-watcher",
+              triggerSelector: "#o",
+              viewport: [800, 600],
+            }),
+          ]);
+
+          const v1 = judgeHybrid(t1).find(v => v.code === "FOCUS_TRAP_ESCAPE");
+          const v2 = judgeHybrid(t2).find(v => v.code === "ESCAPE_NOT_CLOSED");
+          const v3 = judgeHybrid(t3).find(v => v.code === "ANCESTOR_CLIPPING");
+
+          expect({ ce1: v1?.state, ce2: v2?.state, ce3: v3?.state, ce3LostPx: t3.clip?.lostPx }).toEqual({
+            ce1: "violated",
+            ce2: "violated",
+            ce3: "violated",
+            ce3LostPx: expect.any(Number),
+          });
+          expect(t3.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+        } finally {
+          await browser.close();
+        }
+      },
+      90_000,
+    );
+  }
 });

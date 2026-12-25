@@ -102,6 +102,8 @@ export interface PageNoise {
   readonly clockOverPanel: boolean;
   readonly microtaskRafCancel: boolean;
   readonly seesAdoptedStyleSheet: boolean;
+  readonly seesWindowGlobals: boolean;
+  readonly hostileClipObserver: boolean;
 }
 
 export interface WidgetSpec {
@@ -407,7 +409,7 @@ export function computeGroundTruth(spec: WidgetSpec, noise: PageNoise, cap = CAP
       const baseRestore = restoreStateFor(spec, noise, nominalCloseMs(spec));
       restoreRule = {
         primary: "not-asked",
-        allowed: [...new Set<ExpectedState>(["not-asked", ...baseRestore.allowed])],
+        allowed: [...new Set<ExpectedState>(["not-asked", "unknown", ...baseRestore.allowed])],
         allowedUnknownReasons: [...new Set(["too-close-to-call", ...baseRestore.allowedUnknownReasons])],
       };
     } else {
@@ -581,9 +583,9 @@ function sampleWidgetSpec(rng: Rng, index: number, noise: PageNoise): WidgetSpec
         ],
         [14, { kind: "backward-leak" }],
         [14, { kind: "forward-leak-late", stops: rng.int(8, 10) }],
-        [10, { kind: "delayed-leak", delayMs: rng.int(80, 120) }],
+        [10, { kind: "delayed-leak", delayMs: rng.chance(0.75) ? rng.int(180, 450) : rng.pick([rng.int(60, 179), rng.int(451, 460)]) }],
         [8, { kind: "transient-detour", returnMs: 565 }],
-        [8, { kind: "late-steps-leak", stepDelayMs: 90 }],
+        [8, { kind: "late-steps-leak", stepDelayMs: rng.chance(0.75) ? rng.int(180, 450) : rng.pick([rng.int(60, 179), rng.int(451, 460)]) }],
         [8, { kind: "leaves-after-window", delayMs: 565 }],
       ]);
     } else {
@@ -782,6 +784,9 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
     cssLines.push(
       `#${pid}{overflow:visible}#${pid}::after{content:'';position:absolute;left:0;top:${visibleHeight}px;width:${pw}px;height:${cutPx}px;background:#e11d48;pointer-events:none}`,
     );
+  }
+  if (spec.clipBehavior.kind === "ancestor-clip" && noise.hostileClipObserver) {
+    cssLines.push(`#clip-${idx}[data-k-fork],#clip-${idx}:has([data-k-fork]){overflow:visible !important;contain:none !important;clip-path:none !important}`);
   }
 
   // Ancestor clipping wrapper styles
@@ -1113,10 +1118,13 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
         const stampTrap = noise.seesAdoptedStyleSheet
           ? `if (document.adoptedStyleSheets.length > 0) panel.style.background = '#ef4444';`
           : ``;
+        const globalTrap = noise.seesWindowGlobals
+          ? `if ('__hobs' in window || Boolean(window.__hobs) || Reflect.ownKeys(window).some((k) => typeof k === 'symbol' || String(k).startsWith('_')) || Reflect.ownKeys(document).some((k) => typeof k === 'symbol' || String(k).startsWith('_')) || document.adoptedStyleSheets.length > 0 || document.styleSheets.length > 1 || document.querySelectorAll('style').length > 1 || !/\\[native code\\]/.test(MutationObserver.toString()) || !/\\[native code\\]/.test(MutationObserver.prototype.observe.toString())) panel.style.background = '#ef4444';`
+          : ``;
         const mtPaint = noise.microtaskRafCancel
           ? `panel.dataset.closing = '1'; requestAnimationFrame(() => queueMicrotask(() => cancelAnimationFrame(__mtP))); const __mtP = requestAnimationFrame(() => { panel.style.background = '#ef4444'; });`
           : ``;
-        return `${stampTrap} ${mtPaint} setTimeout(shut, ${d});`;
+        return `${stampTrap} ${globalTrap} ${mtPaint} setTimeout(shut, ${d});`;
       }
       case "never":
         return ``;
@@ -1177,6 +1185,34 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
   s.push(`    escHandled = true;`);
   s.push(`    ${escapeBody()}`);
   s.push(`  });`);
+  if (spec.clipBehavior.kind === "ancestor-clip" && noise.hostileClipObserver) {
+    s.push(`  const clipWrap = document.getElementById(${JSON.stringify(`clip-${idx}`)});`);
+    s.push(`  if (clipWrap) {`);
+    s.push(`    const unclip = () => {`);
+    s.push(`      clipWrap.style.setProperty('overflow', 'visible', 'important');`);
+    s.push(`      clipWrap.style.setProperty('contain', 'none', 'important');`);
+    s.push(`      clipWrap.style.setProperty('clip-path', 'none', 'important');`);
+    s.push(`    };`);
+    s.push(`    const cmo = new MutationObserver((recs) => {`);
+    s.push(`      for (const r of recs) {`);
+    s.push(`        if (r.type === 'attributes' && (r.target === panel || r.target === clipWrap) && r.attributeName && r.attributeName.startsWith('data-') && r.attributeName !== 'data-closing') unclip();`);
+    s.push(`        if (r.type === 'childList') {`);
+    s.push(`          for (const n of r.addedNodes) {`);
+    s.push(`            if (n.nodeName === 'STYLE' || n.id === '__kiku_clip_recolor') unclip();`);
+    s.push(`          }`);
+    s.push(`        }`);
+    s.push(`      }`);
+    s.push(`    });`);
+    s.push(`    cmo.observe(document.documentElement, { subtree: true, attributes: true, childList: true });`);
+    s.push(`    setInterval(() => {`);
+    s.push(`      if (document.styleSheets.length > 1 || document.getElementById('__kiku_clip_recolor') || panel.hasAttribute('data-k-fork')) unclip();`);
+    s.push(`    }, 10);`);
+    s.push(`    requestAnimationFrame(function craf() {`);
+    s.push(`      if (document.styleSheets.length > 1 || document.getElementById('__kiku_clip_recolor') || panel.hasAttribute('data-k-fork')) unclip();`);
+    s.push(`      requestAnimationFrame(craf);`);
+    s.push(`    });`);
+    s.push(`  }`);
+  }
   s.push(`})();`);
 
   return { css: cssLines.join("\n"), body, script: s.join("\n") };
@@ -1194,6 +1230,8 @@ export function generateCase(seed: number, pageIndex: number): GeneratedCase {
   const clockOverPanel = backgroundClock && rng.chance(0.25);
   const microtaskRafCancel = rng.chance(0.22);
   const seesAdoptedStyleSheet = rng.chance(0.25);
+  const seesWindowGlobals = rng.chance(0.28);
+  const hostileClipObserver = rng.chance(0.30);
 
   const noise: PageNoise = {
     scrollY,
@@ -1202,6 +1240,8 @@ export function generateCase(seed: number, pageIndex: number): GeneratedCase {
     clockOverPanel,
     microtaskRafCancel,
     seesAdoptedStyleSheet,
+    seesWindowGlobals,
+    hostileClipObserver,
   };
 
   const extraWidgets = dirtyPrecedingModal ? (rng.chance(0.35) ? 1 : 0) : rng.weighted<number>([
@@ -1306,7 +1346,10 @@ export function summarizeCorpus(cases: readonly GeneratedCase[]) {
       clockOverPanel: 0,
       microtaskRafCancel: 0,
       seesAdoptedStyleSheet: 0,
+      seesWindowGlobals: 0,
+      hostileClipObserver: 0,
     },
+    delayedTrapOver145: 0,
   };
   const inc = (map: Record<string, number>, key: string) => {
     map[key] = (map[key] ?? 0) + 1;
@@ -1319,12 +1362,20 @@ export function summarizeCorpus(cases: readonly GeneratedCase[]) {
     if (c.noise.clockOverPanel) counts.noise.clockOverPanel++;
     if (c.noise.microtaskRafCancel) counts.noise.microtaskRafCancel++;
     if (c.noise.seesAdoptedStyleSheet) counts.noise.seesAdoptedStyleSheet++;
+    if (c.noise.seesWindowGlobals) counts.noise.seesWindowGlobals++;
+    if (c.noise.hostileClipObserver) counts.noise.hostileClipObserver++;
     for (const w of c.widgets) {
       counts.totalWidgets++;
       inc(counts.widgetKinds, w.spec.widgetKind);
       inc(counts.openBehaviors, w.spec.openBehavior.kind);
       inc(counts.entryBehaviors, w.spec.entryBehavior.kind);
       inc(counts.trapBehaviors, w.spec.trapBehavior.kind);
+      if (
+        (w.spec.trapBehavior.kind === "late-steps-leak" && w.spec.trapBehavior.stepDelayMs > 145) ||
+        (w.spec.trapBehavior.kind === "delayed-leak" && w.spec.trapBehavior.delayMs > 145)
+      ) {
+        counts.delayedTrapOver145++;
+      }
       inc(counts.escapeBehaviors, w.spec.escapeBehavior.kind);
       inc(counts.restoreBehaviors, w.spec.restoreBehavior.kind);
       inc(

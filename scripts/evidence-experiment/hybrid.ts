@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Stage 2 State-Isolated + 2-Shot Static Pixel-Diff Hybrid Recorder & Judge.
 // Eliminates continuous 25fps/60fps screencast streaming and adoptedStyleSheets stamps.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, ConsoleMessage, JSHandle, Page } from "playwright-core";
 import { decodePng, type Bitmap } from "./png.ts";
 import { RULE_CODES, type GeneratedCase, type GeneratedWidget, type GroundTruth, type RuleCode } from "./generator.ts";
 
@@ -123,29 +123,221 @@ const MID_SHOT_OFFSETS_MS = [15, 95, 195, 310, 430] as const;
 const TRIGGER_DEFAULT = "[aria-haspopup]:not([aria-haspopup=false]), [popovertarget], [commandfor]";
 const PANEL_SELECTOR = "dialog[open],[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[popover]";
 
-// Runs BEFORE any page script so native timers/clocks and capture-phase keydown hooks cannot be bypassed.
-const HYBRID_INIT_SCRIPT = `(() => {
-  window.__native = {
-    now: performance.now.bind(performance),
-    later: window.setTimeout.bind(window),
-    clearLater: window.clearTimeout.bind(window),
-    raf: window.requestAnimationFrame.bind(window),
+interface HybridProbe {
+  find(sel: string): { cx: number; cy: number; isNativeBtn: boolean } | null;
+  focusTrigger(): { cx: number; cy: number } | null;
+  snapshotBeforeClick(): void;
+  bind(): OpenResult | string;
+  open(): boolean | null;
+  focus(): FocusState;
+  watchEntry(ms: number): Promise<{ watchedMs: number; samples: TrapSample[] }>;
+  armTab(): void;
+  waitTabStep(quietMs: number, fullWatchMs: number, forceFullWatch: boolean): Promise<TrapStep>;
+  watchFinalSettle(
+    alreadyElapsedMs: number,
+    fullWatchMs: number,
+    existingSamples: readonly TrapSample[],
+  ): Promise<{ watchedMs: number; samples: TrapSample[]; landed: boolean }>;
+  armEscape(): { preFocus: FocusState; preOpen: boolean };
+  escState: {
+    done: Promise<{
+      preFocus: FocusState;
+      preOpen: boolean;
+      watchedMs: number;
+      looks: EscapeLook[];
+      panelOwnChange: boolean;
+      stayedOpenAfterChange: boolean;
+      occluderMutated: boolean;
+      occluderRects: [number, number, number, number][];
+    }>;
+    waitOffset(offsetMs: number): Promise<{ shoot: boolean; tFrom: number; ownChange: boolean }>;
+    nowRel(): number;
   };
-  window.__kikuKeyHook = null;
-  window.__kikuFocusHook = null;
-  window.addEventListener('keydown', (e) => {
-    if (typeof window.__kikuKeyHook === 'function') window.__kikuKeyHook(e);
-  }, true);
-  window.addEventListener('focusin', (e) => {
-    if (typeof window.__kikuFocusHook === 'function') window.__kikuFocusHook(e);
-  }, true);
-  window.addEventListener('focusout', (e) => {
-    if (typeof window.__kikuFocusHook === 'function') window.__kikuFocusHook(e);
-  }, true);
-})();`;
+  setScreenshot(active: boolean): void;
+  armClipFreeze(): void;
+  clipSetup(sel: string, mark: string): ClipSetupInfo | null;
+  clipRecolor(color: string): void;
+  clipLift(ids: readonly number[]): boolean;
+}
 
-const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
-  const { now, later, clearLater, raf } = window.__native;
+const PAGE_HANDLES = new WeakMap<Page, JSHandle<HybridProbe>>();
+
+// Runs BEFORE any page HTML or <script>: captures native primitives, cloaks observer/timer wrappers
+// for disposable clip freeze, keeps all state in a lexical closure, and hands the probe object to Node
+// via a one-shot CSPRNG console.debug handle with zero properties/symbols added to window or document.
+function buildHybridInitScript(token: string): string {
+  return `(() => {
+  if (window !== window.top) return;
+
+  const now = performance.now.bind(performance);
+  const later = window.setTimeout.bind(window);
+  const clearLater = window.clearTimeout.bind(window);
+  const origSetInterval = window.setInterval.bind(window);
+  const origClearInterval = window.clearInterval.bind(window);
+  const raf = window.requestAnimationFrame.bind(window);
+  const origCancelRaf = window.cancelAnimationFrame.bind(window);
+  const origRic = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback.bind(window) : null;
+  const origCancelRic = typeof window.cancelIdleCallback === 'function' ? window.cancelIdleCallback.bind(window) : null;
+  const OrigMO = window.MutationObserver;
+  const origMOObserve = OrigMO.prototype.observe;
+  const origMODisconnect = OrigMO.prototype.disconnect;
+  const origAddEvent = window.addEventListener.bind(window);
+  const origFnToString = Function.prototype.toString;
+  const origConsoleDebug = console.debug.bind(console);
+
+  const nativeStrings = new WeakMap();
+  const cloak = (wrapped, orig) => {
+    nativeStrings.set(wrapped, origFnToString.call(orig));
+    try { Object.defineProperty(wrapped, 'name', { value: orig.name, configurable: true }); } catch {}
+    try { Object.defineProperty(wrapped, 'length', { value: orig.length, configurable: true }); } catch {}
+    return wrapped;
+  };
+  const defineLike = (obj, prop, value) => {
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    Object.defineProperty(obj, prop, desc ? { ...desc, value } : { value, writable: true, configurable: true });
+  };
+
+  const wrappedToString = function() {
+    if (typeof this === 'function') {
+      const s = nativeStrings.get(this);
+      if (s !== undefined) return s;
+    }
+    return origFnToString.call(this);
+  };
+  cloak(wrappedToString, origFnToString);
+  defineLike(Function.prototype, 'toString', wrappedToString);
+
+  let clipFrozen = false;
+  let inScreenshot = 0;
+  const trackedObservers = new Set();
+  const trackedTimeouts = new Set();
+  const trackedIntervals = new Set();
+  const trackedRafs = new Set();
+  const trackedRics = new Set();
+
+  const isPlaywrightFlushRecord = (r) => {
+    if (r.type !== 'childList' || r.target !== document.head) return false;
+    const nodes = [...r.addedNodes, ...r.removedNodes];
+    return nodes.length > 0 && nodes.every((n) => n && n.nodeName === 'STYLE' && !n.id && n.attributes.length === 0 && n.textContent === 'body {}');
+  };
+
+  const wrapObserver = (key) => {
+    const Orig = window[key];
+    if (typeof Orig !== 'function') return;
+    const origObs = Orig.prototype.observe;
+    const origDisc = Orig.prototype.disconnect;
+    const wrappedObs = cloak(function(...args) {
+      if (clipFrozen) return;
+      return origObs.apply(this, args);
+    }, origObs);
+    defineLike(Orig.prototype, 'observe', wrappedObs);
+    const ProxyCtor = new Proxy(Orig, {
+      construct(target, argArray, newTarget) {
+        const args = [...argArray];
+        if (typeof args[0] === 'function') {
+          const userCb = args[0];
+          args[0] = function(...cbArgs) {
+            if (clipFrozen) return;
+            if (key === 'MutationObserver' && inScreenshot > 0 && Array.isArray(cbArgs[0])) {
+              const filtered = cbArgs[0].filter((rec) => !isPlaywrightFlushRecord(rec));
+              if (filtered.length === 0) return;
+              return userCb.call(this, filtered, cbArgs[1]);
+            }
+            return userCb.apply(this, cbArgs);
+          };
+        }
+        const inst = Reflect.construct(target, args, newTarget === ProxyCtor ? target : newTarget);
+        trackedObservers.add({ disconnect: () => { try { origDisc.call(inst); } catch {} } });
+        return inst;
+      },
+    });
+    nativeStrings.set(ProxyCtor, origFnToString.call(Orig));
+    defineLike(Orig.prototype, 'constructor', ProxyCtor);
+    defineLike(window, key, ProxyCtor);
+  };
+
+  wrapObserver('MutationObserver');
+  wrapObserver('ResizeObserver');
+  wrapObserver('IntersectionObserver');
+
+  const rawST = window.setTimeout;
+  defineLike(window, 'setTimeout', cloak(function(fn, ms, ...args) {
+    if (clipFrozen) return 0;
+    if (typeof fn === 'function') {
+      let id = 0;
+      id = later(() => {
+        trackedTimeouts.delete(id);
+        if (!clipFrozen) fn.apply(window, args);
+      }, ms);
+      trackedTimeouts.add(id);
+      return id;
+    }
+    const id = later(fn, ms, ...args);
+    trackedTimeouts.add(id);
+    return id;
+  }, rawST));
+
+  const rawSI = window.setInterval;
+  defineLike(window, 'setInterval', cloak(function(fn, ms, ...args) {
+    if (clipFrozen) return 0;
+    if (typeof fn === 'function') {
+      const id = origSetInterval(() => {
+        if (!clipFrozen) fn.apply(window, args);
+      }, ms);
+      trackedIntervals.add(id);
+      return id;
+    }
+    const id = origSetInterval(fn, ms, ...args);
+    trackedIntervals.add(id);
+    return id;
+  }, rawSI));
+
+  const rawRaf = window.requestAnimationFrame;
+  defineLike(window, 'requestAnimationFrame', cloak(function(fn) {
+    if (clipFrozen) return 0;
+    if (typeof fn === 'function') {
+      let id = 0;
+      id = raf((ts) => {
+        trackedRafs.delete(id);
+        if (!clipFrozen) fn(ts);
+      });
+      trackedRafs.add(id);
+      return id;
+    }
+    return raf(fn);
+  }, rawRaf));
+
+  if (origRic && origCancelRic) {
+    const rawRic = window.requestIdleCallback;
+    defineLike(window, 'requestIdleCallback', cloak(function(fn, opts) {
+      if (clipFrozen) return 0;
+      if (typeof fn === 'function') {
+        let id = 0;
+        id = origRic((deadline) => {
+          trackedRics.delete(id);
+          if (!clipFrozen) fn(deadline);
+        }, opts);
+        trackedRics.add(id);
+        return id;
+      }
+      return origRic(fn, opts);
+    }, rawRic));
+  }
+
+  let keyHook = null;
+  let focusHook = null;
+  origAddEvent('keydown', (e) => { if (typeof keyHook === 'function') keyHook(e); }, true);
+  origAddEvent('focusin', (e) => { if (typeof focusHook === 'function') focusHook(e); }, true);
+  origAddEvent('focusout', (e) => { if (typeof focusHook === 'function') focusHook(e); }, true);
+
+  const makeInternalMO = (cb) => {
+    const mo = new OrigMO(cb);
+    return {
+      observe: (target, opts) => origMOObserve.call(mo, target, opts),
+      disconnect: () => origMODisconnect.call(mo),
+    };
+  };
+
   const PANEL_SEL = ${JSON.stringify(PANEL_SELECTOR)};
   const deepActive = () => {
     let a = document.activeElement;
@@ -153,6 +345,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
     return a;
   };
   const up = (n) => n ? (n.assignedSlot || n.parentNode || n.host || null) : null;
+  const upEl = (n) => n ? (n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null) : null;
   const within = (n, p) => { for (let x = n; x; x = up(x)) if (x === p) return true; return false; };
   const roleOf = (e) => e.getAttribute('role') || (e.tagName === 'DIALOG' ? 'dialog' : 'popover');
   const allNodes = (root) => {
@@ -200,6 +393,11 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
   let landed = false;
   let lastTab = null;
   let wasAt = -1;
+  let clipMark = '';
+  let clipStyleEl = null;
+  let clipSavedStyles = null;
+  let clipHomeRect = null;
+  let clipTotal = 0;
 
   const o = {
     trigger: null,
@@ -211,7 +409,6 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
     preEscapeVisible: new WeakSet(),
     preOccluders: [],
     mutatedOccluders: new Set(),
-    entryWatch: null,
     escState: null,
 
     find(sel) {
@@ -245,7 +442,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       o._clickStart = null;
       const stampClick = () => { if (o._clickStart === null) o._clickStart = now(); };
       o.trigger.addEventListener('click', stampClick, { capture: true, once: true });
-      window.__kikuKeyHook = (e) => { if (e.key === 'Enter') stampClick(); };
+      keyHook = (e) => { if (e.key === 'Enter') stampClick(); };
     },
 
     bind() {
@@ -264,7 +461,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       const topLayer = o.panel.matches(':modal') || o.panel.matches(':popover-open');
       let hasClipper = false;
       if (!topLayer) {
-        for (let a = up(o.panel); a && a.nodeType === 1; a = up(a)) {
+        for (let a = upEl(o.panel); a; a = upEl(a)) {
           const cs = getComputedStyle(a);
           const root = a === document.documentElement || a === document.body;
           if (
@@ -331,7 +528,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
     },
 
     watchEntry(watchMs) {
-      window.__kikuKeyHook = null;
+      keyHook = null;
       const start = typeof o._clickStart === 'number' ? o._clickStart : now();
       const samples = [];
       let seen = now();
@@ -354,15 +551,15 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       return new Promise((resolve) => {
         let done = false;
         let timerId = 0;
-        const mo = new MutationObserver(note);
+        const mo = makeInternalMO(note);
         mo.observe(document, { subtree: true, childList: true, attributes: true });
-        window.__kikuFocusHook = note;
+        focusHook = note;
         const finish = () => {
           if (done) return;
           done = true;
           clearLater(timerId);
           mo.disconnect();
-          window.__kikuFocusHook = null;
+          focusHook = null;
           note();
           resolve({ watchedMs: Math.floor(now() - start), samples });
         };
@@ -410,7 +607,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
         }
       };
       o._tabState = { samples, getStart: () => start, record };
-      window.__kikuKeyHook = (e) => {
+      keyHook = (e) => {
         if (e.key === 'Tab' && start === null) {
           lastTab = e;
           const n = now();
@@ -419,7 +616,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
           record();
         }
       };
-      window.__kikuFocusHook = () => {
+      focusHook = () => {
         landed = true;
         record();
       };
@@ -432,7 +629,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
         let timerId = 0;
         let lastMoveAt = now();
         let everLeft = false;
-        const mo = new MutationObserver(() => st.record());
+        const mo = makeInternalMO(() => st.record());
         mo.observe(document, { subtree: true, childList: true, attributes: true });
         let prevCount = st.samples.length;
         const finish = () => {
@@ -440,8 +637,8 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
           done = true;
           clearLater(timerId);
           mo.disconnect();
-          window.__kikuKeyHook = null;
-          window.__kikuFocusHook = null;
+          keyHook = null;
+          focusHook = null;
           st.record();
           const s0 = st.getStart() ?? now();
           o._tabStart = s0;
@@ -472,7 +669,6 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
           const op = o.open();
           if (f === 'outside' || f === 'trigger') everLeft = true;
           const elapsed = s0 === null ? 0 : curNow - s0;
-          // Immediate chrome escape (e.g. native dialog cycling or blur-on-tab) returns fast so harness can do 1 chrome retry.
           if (!forceFullWatch && !everLeft && f === 'chrome' && op === true && elapsed >= 20) {
             finish();
             return;
@@ -505,6 +701,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       let seen = typeof o._tabLastSeen === 'number' ? o._tabLastSeen : now();
       let gap = Math.max(0, now() - seen);
       let lastKey = samples.length ? samples[samples.length - 1].focus + '|' + samples[samples.length - 1].open + '|' + samples[samples.length - 1].at : '';
+      let settleLanded = false;
       const record = () => {
         const at = now();
         gap = Math.max(gap, at - seen);
@@ -523,17 +720,20 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       return new Promise((resolve) => {
         let done = false;
         let timerId = 0;
-        const mo = new MutationObserver(record);
+        const mo = makeInternalMO(record);
         mo.observe(document, { subtree: true, childList: true, attributes: true });
-        window.__kikuFocusHook = record;
+        focusHook = () => {
+          settleLanded = true;
+          record();
+        };
         const finish = () => {
           if (done) return;
           done = true;
           clearLater(timerId);
           mo.disconnect();
-          window.__kikuFocusHook = null;
+          focusHook = null;
           record();
-          resolve({ watchedMs: Math.floor(now() - baseStart), samples });
+          resolve({ watchedMs: Math.floor(now() - baseStart), samples, landed: settleLanded });
         };
         const tick = () => {
           if (done) return;
@@ -630,7 +830,6 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
         if (k !== lastKey) {
           const prevOpen = looks.length ? looks[looks.length - 1].open : preOpen;
           lastKey = k;
-          // Frame-alignment slack (2 * slowFrame) applies only to animation-driven open/close transitions, not post-close focus timers.
           const openChanged = op !== prevOpen;
           const early = looks.length === 0 ? 0 : gap + (moving && openChanged ? 2 * slowFrame : 0);
           looks.push({
@@ -646,8 +845,8 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
           stopped = true;
           clearLater(timerId);
           mo.disconnect();
-          window.__kikuKeyHook = null;
-          window.__kikuFocusHook = null;
+          keyHook = null;
+          focusHook = null;
           const occluderRects = [...o.mutatedOccluders].map((el) => {
             const r = el.getBoundingClientRect();
             const r0 = preOccRects.get(el) || [r.left, r.top, r.right, r.bottom];
@@ -667,7 +866,7 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
         }
       };
 
-      const mo = new MutationObserver((recs) => {
+      const mo = makeInternalMO((recs) => {
         for (const rec of recs) {
           const t = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
           if (!t) continue;
@@ -679,18 +878,17 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       });
       mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
-      window.__kikuKeyHook = (e) => {
+      keyHook = (e) => {
         if (e.key === 'Escape' && start === null) {
           const n = now();
           start = seen = (typeof e.timeStamp === 'number' && e.timeStamp <= n && n - e.timeStamp <= 20) ? e.timeStamp : n;
           frameAt = start;
           looks.push({ t: 0, early: 0, open: preOpen, focus: preFocus, replacedOverlap: false, inView: preOpen && isInViewport(o.panel) });
           lastKey = preOpen + '|' + preFocus + '|false|' + (preOpen && isInViewport(o.panel));
-          // Check immediately after page capture + bubble listeners in microtask
           queueMicrotask(() => note(false));
         }
       };
-      window.__kikuFocusHook = () => note(false);
+      focusHook = () => note(false);
 
       const beat = () => {
         if (stopped) return;
@@ -730,9 +928,174 @@ const HYBRID_PROBE_SCRIPT = `window.__hobs = (() => {
       };
       return { preFocus, preOpen };
     },
+
+    setScreenshot(active) {
+      inScreenshot = Math.max(0, inScreenshot + (active ? 1 : -1));
+    },
+
+    armClipFreeze() {
+      clipFrozen = true;
+      for (const inst of trackedObservers) inst.disconnect();
+      trackedObservers.clear();
+      for (const id of trackedTimeouts) clearLater(id);
+      trackedTimeouts.clear();
+      for (const id of trackedIntervals) origClearInterval(id);
+      trackedIntervals.clear();
+      for (const id of trackedRafs) origCancelRaf(id);
+      trackedRafs.clear();
+      if (origCancelRic) {
+        for (const id of trackedRics) origCancelRic(id);
+        trackedRics.clear();
+      }
+    },
+
+    clipSetup(sel, mark) {
+      o.armClipFreeze();
+      clipMark = mark;
+      clipSavedStyles = null;
+      clipHomeRect = null;
+      clipTotal = 0;
+      const panel = sel ? document.querySelector(sel) : o.panel;
+      if (!panel || !panel.isConnected) return null;
+      const topLayer = panel.matches(':modal') || panel.matches(':popover-open');
+      if (topLayer) {
+        return { topLayer: true, clippers: [], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
+      }
+      for (const a of document.getAnimations()) {
+        try {
+          a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
+        } catch {
+          a.pause();
+        }
+      }
+      panel.setAttribute(mark, 'panel');
+      const clippers = [];
+      let i = 0;
+      for (let a = upEl(panel); a; a = upEl(a)) {
+        const cs = getComputedStyle(a);
+        const root = a === document.documentElement || a === document.body;
+        const clips =
+          cs.clipPath !== 'none' ||
+          cs.clip !== 'auto' ||
+          (cs.maskImage && cs.maskImage !== 'none') ||
+          /paint|strict|content/.test(cs.contain) ||
+          cs.contentVisibility !== 'visible' ||
+          (!root && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible'));
+        if (!clips) continue;
+        a.setAttribute(mark, 'c' + i);
+        a.style.setProperty('transition', 'none', 'important');
+        clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
+        i++;
+      }
+      clipTotal = clippers.length;
+      const r = panel.getBoundingClientRect();
+      let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+      for (const pseudo of ['::before', '::after']) {
+        const pcs = getComputedStyle(panel, pseudo);
+        if (pcs.content && pcs.content !== 'none' && pcs.content !== 'normal') {
+          const pw = parseFloat(pcs.width) || 0;
+          const ph = parseFloat(pcs.height) || 0;
+          const pt = parseFloat(pcs.top) || 0;
+          const pl = parseFloat(pcs.left) || 0;
+          if (pw > 0 && ph > 0) {
+            left = Math.min(left, r.left + pl);
+            top = Math.min(top, r.top + pt);
+            right = Math.max(right, r.left + pl + pw);
+            bottom = Math.max(bottom, r.top + pt + ph);
+          }
+        }
+      }
+      return {
+        topLayer: false,
+        clippers,
+        box: { x: left, y: top, w: right - left, h: bottom - top },
+        vw: innerWidth,
+        vh: innerHeight,
+      };
+    },
+
+    clipRecolor(color) {
+      if (!clipStyleEl) {
+        clipStyleEl = document.createElement('style');
+        (document.head || document.documentElement).appendChild(clipStyleEl);
+      }
+      const m = clipMark;
+      clipStyleEl.textContent =
+        \`[\${m}="panel"],[\${m}="panel"] *,[\${m}="panel"]::before,[\${m}="panel"]::after,[\${m}="panel"] *::before,[\${m}="panel"] *::after{\` +
+        \`background:\${color}!important;background-image:none!important;color:\${color}!important;border-color:\${color}!important;\` +
+        \`fill:\${color}!important;stroke:\${color}!important;box-shadow:none!important;outline:none!important;transition:none!important;animation:none!important;}\`;
+    },
+
+    clipLift(ids) {
+      const m = clipMark;
+      const find = (v) => document.querySelector(\`[\${m}="\${v}"]\`);
+      const panel = find('panel');
+      if (!panel) return false;
+      const rect = () => {
+        const r = panel.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+      };
+      if (!clipSavedStyles) {
+        clipSavedStyles = Array.from({ length: clipTotal }, (_, i) => find('c' + i).getAttribute('style'));
+      }
+      if (!clipHomeRect) {
+        clipHomeRect = rect();
+      }
+      panel.style.removeProperty('translate');
+      for (let i = 0; i < clipTotal; i++) {
+        const s = clipSavedStyles[i];
+        const el = find('c' + i);
+        s === null ? el.removeAttribute('style') : el.setAttribute('style', s);
+      }
+      const same = () => rect().every((v, i) => Math.abs(v - clipHomeRect[i]) < 0.05);
+      for (const i of ids) {
+        const el = find('c' + i);
+        const cs = getComputedStyle(el);
+        const scrolled = [el.scrollLeft, el.scrollTop];
+        const set = (k, v) => el.style.setProperty(k, v, 'important');
+        const contain = cs.contain;
+        set('clip-path', 'none');
+        set('clip', 'auto');
+        set('mask', 'none');
+        set('content-visibility', 'visible');
+        if (/paint|strict|content/.test(contain)) {
+          set('contain', /strict/.test(contain) ? 'size layout style' : 'layout style');
+        }
+        if ((cs.overflowX === 'visible' && cs.overflowY === 'visible') || el === document.body || el === document.documentElement) {
+          if (!same()) return false;
+          continue;
+        }
+        const tries = [
+          () => { set('overflow', 'visible'); },
+          () => { set('overflow', 'visible'); if (cs.display === 'block') set('display', 'flow-root'); },
+          () => { set('overflow', 'visible'); set('contain', 'layout'); },
+          () => { set('overflow', 'clip'); set('overflow-clip-margin', '9999px'); },
+        ];
+        let ok = false;
+        const before = el.getAttribute('style');
+        for (const t of tries) {
+          el.setAttribute('style', before);
+          t();
+          if (same()) { ok = true; break; }
+        }
+        if (!ok && (scrolled[0] || scrolled[1])) {
+          el.setAttribute('style', before);
+          tries[0]();
+          const [hx, hy] = clipHomeRect;
+          const k = panel.offsetWidth ? rect()[2] / panel.offsetWidth : 1;
+          const [cx, cy] = rect();
+          panel.style.setProperty('translate', \`\${(hx - cx) / k}px \${(hy - cy) / k}px\`, 'important');
+          ok = same();
+        }
+        if (!ok) return false;
+      }
+      return true;
+    },
   };
-  return o;
+
+  origConsoleDebug(${JSON.stringify(token)}, o);
 })();`;
+}
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -906,45 +1269,24 @@ export function comparePanelShot(
   };
 }
 
-// ---------- Upgraded 2-Shot Pixel Ancestor Clipping (Fixes Review 4 Clipped ::after!) ----------
+// ---------- Upgraded 2-Shot Pixel Ancestor Clipping (Fixes Review 4 Clipped ::after & Hostile Watchers) ----------
 
-const CLIP_MARK = "data-k-fork";
 const CLIP_FAINT = 16;
 const CLIP_VISIBLE = 1;
 
-async function clipMask(page: Page, box: RectBox) {
+interface ClipSetupInfo {
+  readonly topLayer: boolean;
+  readonly clippers: readonly string[];
+  readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+  readonly vw: number;
+  readonly vh: number;
+  readonly saved?: readonly (string | null)[];
+  readonly home?: readonly [number, number, number, number];
+}
+
+async function clipMask(page: Page, box: RectBox, recolor: (color: string) => Promise<void>) {
   const shot = async (color: string) => {
-    await page.evaluate(
-      ([m, c]) => {
-        let style = document.getElementById("__kiku_clip_recolor") as HTMLStyleElement | null;
-        if (!style) {
-          style = document.createElement("style");
-          style.id = "__kiku_clip_recolor";
-          document.head.appendChild(style);
-        }
-        // Recolor panel, descendants, AND ::before / ::after pseudo-elements (fixes Review 4 clipped ::after!).
-        style.textContent = `
-          [${m}="panel"],
-          [${m}="panel"] *,
-          [${m}="panel"]::before,
-          [${m}="panel"]::after,
-          [${m}="panel"] *::before,
-          [${m}="panel"] *::after {
-            background: ${c} !important;
-            background-image: none !important;
-            color: ${c} !important;
-            border-color: ${c} !important;
-            fill: ${c} !important;
-            stroke: ${c} !important;
-            box-shadow: none !important;
-            outline: none !important;
-            transition: none !important;
-            animation: none !important;
-          }
-        `;
-      },
-      [CLIP_MARK, color] as const,
-    );
+    await recolor(color);
     return decodePng(await page.screenshot({ clip: box, animations: "allow", caret: "hide", scale: "css" }));
   };
   const a = await shot("rgb(255, 0, 255)");
@@ -988,79 +1330,91 @@ function clipThickness(full: ClipMask, seen: ClipMask, floor: number, originX: n
 
 /**
  * Targeted 2-shot pixel clipping measure.
- * Recolors panel + descendants + ::before/::after pseudo-elements, lifts candidate clipping ancestors,
- * and returns exact lost thickness + lost pixel bounding box (Law 6).
+ * Freezes tracked observers/timers on disposable copies, uses per-run random CSPRNG attributes
+ * with no fixed style IDs or window globals, recolors panel + descendants + ::before/::after,
+ * lifts candidate clipping ancestors, and returns exact lost thickness + lost pixel box (Law 6).
  */
 export async function measureClippingHybrid(page: Page, panelSel?: string): Promise<ClipEvidenceHybrid> {
   let shots = 0;
-  const setup = await page.evaluate(
-    ([sel, m]) => {
-      const panel: HTMLElement | null = sel
-        ? document.querySelector<HTMLElement>(sel)
-        : ((window as any).__hobs?.panel as HTMLElement | null);
-      if (!panel || !panel.isConnected) return null;
-      const topLayer = panel.matches(":modal") || panel.matches(":popover-open");
-      if (topLayer) {
-        return { topLayer: true, clippers: [] as string[], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
-      }
-      for (const a of document.getAnimations()) {
-        try {
-          a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
-        } catch {
-          a.pause();
+  const clipMark = `data-${randomBytes(8).toString("hex")}`;
+  const handle = PAGE_HANDLES.get(page);
+
+  let setup: ClipSetupInfo | null;
+  const styleRef: { el: JSHandle<HTMLStyleElement> | null } = { el: null };
+  if (handle) {
+    setup = await handle.evaluate((o, [sel, m]) => o.clipSetup(sel, m), [panelSel ?? "", clipMark] as const);
+  } else {
+    setup = (await page.evaluate(
+      ([sel, m]) => {
+        const panel = sel ? document.querySelector<HTMLElement>(sel) : null;
+        if (!panel || !panel.isConnected) return null;
+        const topLayer = panel.matches(":modal") || panel.matches(":popover-open");
+        if (topLayer) {
+          return { topLayer: true, clippers: [] as string[], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
         }
-      }
-      panel.setAttribute(m!, "panel");
-      const up = (n: Element) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() as ShadowRoot).host ?? null;
-      const clippers: string[] = [];
-      let i = 0;
-      for (let a = up(panel); a; a = up(a)) {
-        const cs = getComputedStyle(a);
-        const root = a === document.documentElement || a === document.body;
-        const clips =
-          cs.clipPath !== "none" ||
-          cs.clip !== "auto" ||
-          (cs as any).maskImage !== "none" ||
-          /paint|strict|content/.test(cs.contain) ||
-          cs.contentVisibility !== "visible" ||
-          (!root && (cs.overflowX !== "visible" || cs.overflowY !== "visible"));
-        if (!clips) continue;
-        a.setAttribute(m!, "c" + i);
-        (a as HTMLElement).style.setProperty("transition", "none", "important");
-        clippers.push(a.id ? "#" + a.id : a.tagName.toLowerCase());
-        i++;
-      }
-      const r = panel.getBoundingClientRect();
-      let left = r.left;
-      let top = r.top;
-      let right = r.right;
-      let bottom = r.bottom;
-      // Include ::before / ::after overflow bounds so clipped pseudo-elements are always inside the shot box.
-      for (const pseudo of ["::before", "::after"] as const) {
-        const pcs = getComputedStyle(panel, pseudo);
-        if (pcs.content && pcs.content !== "none" && pcs.content !== "normal") {
-          const pw = parseFloat(pcs.width) || 0;
-          const ph = parseFloat(pcs.height) || 0;
-          const pt = parseFloat(pcs.top) || 0;
-          const pl = parseFloat(pcs.left) || 0;
-          if (pw > 0 && ph > 0) {
-            left = Math.min(left, r.left + pl);
-            top = Math.min(top, r.top + pt);
-            right = Math.max(right, r.left + pl + pw);
-            bottom = Math.max(bottom, r.top + pt + ph);
+        for (const a of document.getAnimations()) {
+          try {
+            a.effect?.getComputedTiming().endTime === Infinity ? a.pause() : a.finish();
+          } catch {
+            a.pause();
           }
         }
-      }
-      return {
-        topLayer: false,
-        clippers,
-        box: { x: left, y: top, w: right - left, h: bottom - top },
-        vw: innerWidth,
-        vh: innerHeight,
-      };
-    },
-    [panelSel ?? "", CLIP_MARK] as const,
-  );
+        panel.setAttribute(m!, "panel");
+        const upEl = (n: Element) => n.assignedSlot ?? n.parentElement ?? (n.getRootNode() as ShadowRoot).host ?? null;
+        const clippers: string[] = [];
+        const saved: (string | null)[] = [];
+        let i = 0;
+        for (let a = upEl(panel); a; a = upEl(a)) {
+          const cs = getComputedStyle(a);
+          const root = a === document.documentElement || a === document.body;
+          const clips =
+            cs.clipPath !== "none" ||
+            cs.clip !== "auto" ||
+            (cs.getPropertyValue("mask-image") !== "" && cs.getPropertyValue("mask-image") !== "none") ||
+            /paint|strict|content/.test(cs.contain) ||
+            cs.contentVisibility !== "visible" ||
+            (!root && (cs.overflowX !== "visible" || cs.overflowY !== "visible"));
+          if (!clips) continue;
+          a.setAttribute(m!, "c" + i);
+          (a as HTMLElement).style.setProperty("transition", "none", "important");
+          saved.push(a.getAttribute("style"));
+          clippers.push(a.id ? "#" + a.id : a.tagName.toLowerCase());
+          i++;
+        }
+        const r = panel.getBoundingClientRect();
+        let left = r.left;
+        let top = r.top;
+        let right = r.right;
+        let bottom = r.bottom;
+        for (const pseudo of ["::before", "::after"] as const) {
+          const pcs = getComputedStyle(panel, pseudo);
+          if (pcs.content && pcs.content !== "none" && pcs.content !== "normal") {
+            const pw = parseFloat(pcs.width) || 0;
+            const ph = parseFloat(pcs.height) || 0;
+            const pt = parseFloat(pcs.top) || 0;
+            const pl = parseFloat(pcs.left) || 0;
+            if (pw > 0 && ph > 0) {
+              left = Math.min(left, r.left + pl);
+              top = Math.min(top, r.top + pt);
+              right = Math.max(right, r.left + pl + pw);
+              bottom = Math.max(bottom, r.top + pt + ph);
+            }
+          }
+        }
+        return {
+          topLayer: false,
+          clippers,
+          box: { x: left, y: top, w: right - left, h: bottom - top },
+          vw: innerWidth,
+          vh: innerHeight,
+          saved,
+          home: [r.x, r.y, r.width, r.height] as const,
+        };
+      },
+      [panelSel ?? "", clipMark] as const,
+    )) as ClipSetupInfo | null;
+  }
+
   if (!setup) return { status: "unknown", reason: "panel-missing", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
   if (setup.topLayer || setup.clippers.length === 0) {
     return { status: "measured", lostPx: 0, by: null, shots, topLayer: setup.topLayer, lostBox: null };
@@ -1078,25 +1432,51 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
     return { status: "unknown", reason: "outside-viewport", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
   }
 
-  const lift = (ids: number[]) =>
-    page.evaluate(
-      ([list, m, total]) => {
+  const recolor = async (color: string) => {
+    if (handle) {
+      await handle.evaluate((o, c) => o.clipRecolor(c), color);
+      return;
+    }
+    if (!styleRef.el) {
+      styleRef.el = (await page.evaluateHandle(() => {
+        const s = document.createElement("style");
+        (document.head || document.documentElement).appendChild(s);
+        return s;
+      })) as JSHandle<HTMLStyleElement>;
+    }
+    await styleRef.el.evaluate(
+      (styleEl, [m, c]) => {
+        styleEl.textContent = `
+          [${m}="panel"],[${m}="panel"] *,[${m}="panel"]::before,[${m}="panel"]::after,[${m}="panel"] *::before,[${m}="panel"] *::after {
+            background: ${c} !important; background-image: none !important; color: ${c} !important;
+            border-color: ${c} !important; fill: ${c} !important; stroke: ${c} !important;
+            box-shadow: none !important; outline: none !important; transition: none !important; animation: none !important;
+          }
+        `;
+      },
+      [clipMark, color] as const,
+    );
+  };
+
+  const lift = async (ids: number[]): Promise<boolean> => {
+    if (handle) {
+      return await handle.evaluate((o, list) => o.clipLift(list), ids);
+    }
+    return await page.evaluate(
+      ([list, m, saved, home]) => {
         const find = (v: string) => document.querySelector<HTMLElement>(`[${m}="${v}"]`)!;
         const panel = find("panel");
         const rect = () => {
           const r = panel.getBoundingClientRect();
           return [r.x, r.y, r.width, r.height];
         };
-        const w = window as any;
-        w.__saved ??= Array.from({ length: total as number }, (_, i) => find("c" + i).getAttribute("style"));
-        w.__home ??= rect();
         panel.style.removeProperty("translate");
-        for (let i = 0; i < (total as number); i++) {
-          const s = w.__saved[i];
+        for (let i = 0; i < saved.length; i++) {
+          const s = saved[i]!;
           s === null ? find("c" + i).removeAttribute("style") : find("c" + i).setAttribute("style", s);
         }
-        const same = () => rect().every((v, i) => Math.abs(v - w.__home[i]) < 0.05);
-        for (const i of list as number[]) {
+        const same = () => rect().every((v, i) => Math.abs(v - home[i]!) < 0.05);
+        for (const i of list) {
           const el = find("c" + i);
           const cs = getComputedStyle(el);
           const scrolled = [el.scrollLeft, el.scrollTop];
@@ -1129,7 +1509,7 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
           if (!ok && (scrolled[0] || scrolled[1])) {
             el.setAttribute("style", before);
             tries[0]!();
-            const [hx, hy] = w.__home;
+            const [hx, hy] = home;
             const k = panel.offsetWidth ? rect()[2]! / panel.offsetWidth : 1;
             const [cx, cy] = rect();
             panel.style.setProperty("translate", `${(hx - cx!) / k}px ${(hy - cy!) / k}px`, "important");
@@ -1139,49 +1519,54 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
         }
         return true;
       },
-      [ids, CLIP_MARK, setup.clippers.length] as const,
+      [ids, clipMark, setup.saved!, setup.home!] as const,
     );
+  };
 
-  const actual = await clipMask(page, box);
-  shots += 2;
-  const all = setup.clippers.map((_, i) => i);
-  if (!(await lift(all))) {
-    return { status: "unknown", reason: "layout-moved", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
-  }
-  const full = await clipMask(page, box);
-  shots += 2;
-  const strongest = full.share.reduce((a, b) => Math.max(a, b), 0);
-  if (strongest < CLIP_FAINT) {
-    return { status: "unknown", reason: "panel-too-faint", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
-  }
-  const solid = strongest / 2;
-  const primary = clipThickness(full, actual, solid, box.x, box.y);
-  if (primary.best <= CLIP_THRESHOLD_PX) {
-    if (clipThickness(full, actual, CLIP_VISIBLE, box.x, box.y).best > CLIP_THRESHOLD_PX) {
-      return { status: "unknown", reason: "faint-part-lost", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
+  try {
+    const actual = await clipMask(page, box, recolor);
+    shots += 2;
+    const all = setup.clippers.map((_, i) => i);
+    if (!(await lift(all))) {
+      return { status: "unknown", reason: "layout-moved", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
     }
-    const { x: bx, y: by, w: bw, h: bh } = setup.box;
-    if (bx <= -1 || by <= -1 || bx + bw >= setup.vw + 1 || by + bh >= setup.vh + 1) {
-      return { status: "unknown", reason: "partly-outside-viewport", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
+    const full = await clipMask(page, box, recolor);
+    shots += 2;
+    const strongest = full.share.reduce((a, b) => Math.max(a, b), 0);
+    if (strongest < CLIP_FAINT) {
+      return { status: "unknown", reason: "panel-too-faint", lostPx: 0, by: null, shots, topLayer: false, lostBox: null };
     }
-    return { status: "measured", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
-  }
+    const solid = strongest / 2;
+    const primary = clipThickness(full, actual, solid, box.x, box.y);
+    if (primary.best <= CLIP_THRESHOLD_PX) {
+      if (clipThickness(full, actual, CLIP_VISIBLE, box.x, box.y).best > CLIP_THRESHOLD_PX) {
+        return { status: "unknown", reason: "faint-part-lost", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
+      }
+      const { x: bx, y: by, w: bw, h: bh } = setup.box;
+      if (bx <= -1 || by <= -1 || bx + bw >= setup.vw + 1 || by + bh >= setup.vh + 1) {
+        return { status: "unknown", reason: "partly-outside-viewport", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
+      }
+      return { status: "measured", lostPx: primary.best, by: null, shots, topLayer: false, lostBox: null };
+    }
 
-  let by = { selector: setup.clippers[0]!, lostPx: primary.best };
-  if (all.length > 1) {
-    let best = -1;
-    for (const i of all) {
-      if (!(await lift(all.filter(j => j !== i)))) continue;
-      const one = await clipMask(page, box);
-      shots += 2;
-      const t = clipThickness(full, one, solid, box.x, box.y).best;
-      if (t > best) {
-        best = t;
-        by = { selector: setup.clippers[i]!, lostPx: t };
+    let by = { selector: setup.clippers[0]!, lostPx: primary.best };
+    if (all.length > 1) {
+      let best = -1;
+      for (const i of all) {
+        if (!(await lift(all.filter(j => j !== i)))) continue;
+        const one = await clipMask(page, box, recolor);
+        shots += 2;
+        const t = clipThickness(full, one, solid, box.x, box.y).best;
+        if (t > best) {
+          best = t;
+          by = { selector: setup.clippers[i]!, lostPx: t };
+        }
       }
     }
+    return { status: "measured", lostPx: primary.best, by, shots, topLayer: false, lostBox: primary.lostBox };
+  } finally {
+    await styleRef.el?.dispose().catch(() => {});
   }
-  return { status: "measured", lostPx: primary.best, by, shots, topLayer: false, lostBox: primary.lostBox };
 }
 
 // ---------- State-Isolated Hybrid Recorder ----------
@@ -1209,30 +1594,64 @@ const EMPTY_TRACE: Omit<HybridTrace, "engine" | "page" | "widgetIndex" | "trigge
   unknown: null,
 };
 
-async function openFreshPage(ctx: BrowserContext, url: string): Promise<Page> {
+async function openFreshPage(ctx: BrowserContext, url: string): Promise<{ readonly page: Page; readonly handle: JSHandle<HybridProbe> }> {
   const page = await ctx.newPage();
   page.setDefaultTimeout(10000);
-  await page.addInitScript(HYBRID_INIT_SCRIPT);
+  const token = randomBytes(16).toString("hex");
+  let resolveHandle!: (h: JSHandle<HybridProbe> | null) => void;
+  const handlePromise = new Promise<JSHandle<HybridProbe> | null>(resolve => {
+    resolveHandle = resolve;
+  });
+  const onConsole = async (msg: ConsoleMessage) => {
+    const args = msg.args();
+    if (args.length !== 2) return;
+    const t = await args[0]!.jsonValue().catch(() => null);
+    if (t === token) {
+      page.off("console", onConsole);
+      resolveHandle(args[1] as JSHandle<HybridProbe>);
+    }
+  };
+  page.on("console", onConsole);
+  page.once("close", () => resolveHandle(null));
+  await page.addInitScript(buildHybridInitScript(token));
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await page.evaluate(HYBRID_PROBE_SCRIPT);
-  return page;
+  const handle = await handlePromise;
+  page.off("console", onConsole);
+  if (!handle) throw new Error("hybrid probe handle unavailable");
+  PAGE_HANDLES.set(page, handle);
+  return { page, handle };
 }
 
-async function activateTrigger(page: Page, triggerSelector: string, isWebKitDarwin: boolean, captureBase = true) {
-  const found = (await page.evaluate((s: string) => (window as any).__hobs.find(s), triggerSelector)) as {
-    cx: number;
-    cy: number;
-    isNativeBtn: boolean;
-  } | null;
+async function quietScreenshot(
+  page: Page,
+  handle: JSHandle<HybridProbe>,
+  opts: Parameters<Page["screenshot"]>[0],
+): Promise<Buffer> {
+  await handle.evaluate(o => o.setScreenshot(true));
+  try {
+    return await page.screenshot(opts);
+  } finally {
+    await handle.evaluate(o => o.setScreenshot(false)).catch(() => {});
+  }
+}
+
+async function activateTrigger(
+  page: Page,
+  handle: JSHandle<HybridProbe>,
+  triggerSelector: string,
+  isWebKitDarwin: boolean,
+  captureBase = true,
+) {
+  const found = await handle.evaluate((o, s) => o.find(s), triggerSelector);
   if (!found) return { ok: false as const, reason: "trigger-missing" };
   const bare = captureBase
-    ? decodePng(await page.screenshot({ scale: "css", animations: "allow", caret: "initial" }))
+    ? decodePng(await quietScreenshot(page, handle, { scale: "css", animations: "allow", caret: "initial" }))
     : null;
-  const coords = (await page.evaluate(() => (window as any).__hobs.focusTrigger())) as { cx: number; cy: number };
+  const coords = (await handle.evaluate(o => o.focusTrigger()))!;
   await page.waitForTimeout(25);
-  await page.evaluate(() => (window as any).__hobs.snapshotBeforeClick());
+  await handle.evaluate(o => o.snapshotBeforeClick());
   const before = captureBase
-    ? decodePng(await page.screenshot({ scale: "css", animations: "allow", caret: "initial" }))
+    ? decodePng(await quietScreenshot(page, handle, { scale: "css", animations: "allow", caret: "initial" }))
     : null;
   if (isWebKitDarwin && found.isNativeBtn) {
     await page.keyboard.press("Enter");
@@ -1240,14 +1659,15 @@ async function activateTrigger(page: Page, triggerSelector: string, isWebKitDarw
     await page.mouse.click(coords.cx, coords.cy);
   }
   await page.waitForTimeout(40);
-  const bound = (await page.evaluate(() => (window as any).__hobs.bind())) as OpenResult | string;
+  const bound = await handle.evaluate(o => o.bind());
   if (typeof bound === "string") return { ok: false as const, reason: bound };
   return { ok: true as const, info: bound, bare, before };
 }
 
 /**
  * Records one widget in complete Law-5 isolation (its own fresh BrowserContext).
- * Zero continuous screencast, zero adoptedStyleSheets stamp, targeted 2-shot static pixel checks.
+ * Zero continuous screencast, zero adoptedStyleSheets stamp, zero window globals,
+ * targeted 2-shot static pixel checks.
  */
 export async function recordHybridWidget(
   browser: Browser,
@@ -1282,8 +1702,8 @@ export async function recordHybridWidget(
     const tabKey = isWebKitDarwin ? "Alt+Tab" : "Tab";
 
     // Copy 1: Open + Entry + Escape
-    const pEsc = await openFreshPage(ctx, url);
-    const opened = await activateTrigger(pEsc, triggerSelector, isWebKitDarwin);
+    const { page: pEsc, handle: escHandle } = await openFreshPage(ctx, url);
+    const opened = await activateTrigger(pEsc, escHandle, triggerSelector, isWebKitDarwin);
     if (!opened.ok) {
       return { ...base, openUnknown: opened.reason };
     }
@@ -1299,10 +1719,7 @@ export async function recordHybridWidget(
     let entrySamples: TrapSample[] = [];
     let entryInside = false;
     if (isDialog) {
-      const ew = (await pEsc.evaluate((ms: number) => (window as any).__hobs.watchEntry(ms), WATCH_MS)) as {
-        watchedMs: number;
-        samples: TrapSample[];
-      };
+      const ew = await escHandle.evaluate((o, ms) => o.watchEntry(ms), WATCH_MS);
       entryWatchedMs = ew.watchedMs;
       entrySamples = ew.samples;
       const at500 = entrySamples.filter(s => s.t <= SETTLED).at(-1);
@@ -1311,44 +1728,30 @@ export async function recordHybridWidget(
       await pEsc.waitForTimeout(25);
     }
 
-    // Launch Escape + (optional) Trap walks + (optional) 2-shot Clipping in parallel inside this isolated context.
     const runEscape = async () => {
       const openedBmp = decodePng(
-        await pEsc.screenshot({ clip: clipBox, scale: "css", animations: "allow", caret: "initial" }),
+        await quietScreenshot(pEsc, escHandle, { clip: clipBox, scale: "css", animations: "allow", caret: "initial" }),
       );
       const openedShot = comparePanelShot(openedBmp, bare, before, openedBmp, clipBox, -1, -1);
 
-      await pEsc.evaluate(() => (window as any).__hobs.armEscape());
+      await escHandle.evaluate(o => o.armEscape());
       await pEsc.keyboard.press("Escape");
 
       const rawMidShots: { buf: Buffer; tFrom: number; tTo: number }[] = [];
       for (const offset of MID_SHOT_OFFSETS_MS) {
         if (aborted) break;
-        const w = (await pEsc.evaluate((ms: number) => (window as any).__hobs.escState.waitOffset(ms), offset)) as {
-          shoot: boolean;
-          tFrom: number;
-          ownChange: boolean;
-        };
+        const w = await escHandle.evaluate((o, ms) => o.escState.waitOffset(ms), offset);
         if (!w.shoot) break;
-        const buf = await pEsc.screenshot({ clip: clipBox, scale: "css", animations: "allow", caret: "initial" });
-        const tTo = (await pEsc.evaluate(() => (window as any).__hobs.escState.nowRel())) as number;
+        const buf = await quietScreenshot(pEsc, escHandle, { clip: clipBox, scale: "css", animations: "allow", caret: "initial" });
+        const tTo = await escHandle.evaluate(o => o.escState.nowRel());
         rawMidShots.push({ buf, tFrom: w.tFrom, tTo });
       }
 
-      const escData = (await pEsc.evaluate(() => (window as any).__hobs.escState.done)) as {
-        preFocus: FocusState;
-        preOpen: boolean;
-        watchedMs: number;
-        looks: EscapeLook[];
-        panelOwnChange: boolean;
-        stayedOpenAfterChange: boolean;
-        occluderMutated: boolean;
-        occluderRects: [number, number, number, number][];
-      };
+      const escData = await escHandle.evaluate(o => o.escState.done);
 
       const afterFrom = escData.watchedMs;
       const afterBmp = decodePng(
-        await pEsc.screenshot({ clip: clipBox, scale: "css", animations: "allow", caret: "initial" }),
+        await quietScreenshot(pEsc, escHandle, { clip: clipBox, scale: "css", animations: "allow", caret: "initial" }),
       );
       const afterTo = afterFrom + 5;
       const afterShot = comparePanelShot(
@@ -1389,62 +1792,94 @@ export async function recordHybridWidget(
     };
 
     const runWalk = async (key: string): Promise<TrapWalk | null> => {
-      const pWalk = await openFreshPage(ctx, url);
+      const { page: pWalk, handle: walkHandle } = await openFreshPage(ctx, url);
       try {
-        const op = await activateTrigger(pWalk, triggerSelector, isWebKitDarwin, false);
+        const op = await activateTrigger(pWalk, walkHandle, triggerSelector, isWebKitDarwin, false);
         if (!op.ok) return null;
         const wClip = clampBox(op.info.box, vp[0], vp[1]);
         if (!wClip) return null;
-        // Wait until entry focus is inside (handles delayed entry 40..220ms).
         for (let i = 0; i < 16; i++) {
-          const f = (await pWalk.evaluate(() => (window as any).__hobs.focus())) as FocusState;
+          const f = await walkHandle.evaluate(o => o.focus());
           if (f === "inside") break;
           await pWalk.waitForTimeout(35);
         }
         const openedBmp = decodePng(
-          await pWalk.screenshot({ clip: wClip, scale: "css", animations: "allow", caret: "initial" }),
+          await quietScreenshot(pWalk, walkHandle, { clip: wClip, scale: "css", animations: "allow", caret: "initial" }),
         );
-        const initial = (await pWalk.evaluate(() => {
-          const h = (window as any).__hobs;
-          h.armTab();
-          return { focus: h.focus(), open: h.open(), at: 0, moved: "moved" as const, restMs: 0, samples: [{ t: 0, early: 0, focus: h.focus(), open: h.open(), at: 0 }] };
-        })) as TrapStep;
+        const initial: TrapStep = await walkHandle.evaluate(o => {
+          o.armTab();
+          return { focus: o.focus(), open: o.open(), at: 0, moved: "moved" as const, restMs: 0, samples: [{ t: 0, early: 0, focus: o.focus(), open: o.open(), at: 0 }] };
+        });
         const stops: TrapStep[] = [initial];
 
         let round = false;
         let lastWatchedMs = 0;
         for (let iter = 0; !round && iter < 20 && stops.at(-1)!.focus === "inside"; iter++) {
           if (aborted) break;
+          const prevAt = stops.at(-1)!.at;
           let step!: TrapStep;
           for (let tries = 0; ; tries++) {
-            await pWalk.evaluate(() => (window as any).__hobs.armTab());
+            await walkHandle.evaluate(o => o.armTab());
             await pWalk.keyboard.press(key);
-            step = (await pWalk.evaluate(
-              ([q, f]) => (window as any).__hobs.waitTabStep(q, f, false),
-              [145, WATCH_MS] as const,
-            )) as TrapStep;
+            step = await walkHandle.evaluate((o, [q, f]) => o.waitTabStep(q, f, false), [145, WATCH_MS] as const);
             if (step.focus !== "chrome" || tries > 1) break;
           }
-          round = step.moved !== "unseen" && stops.some(s => s.at === step.at);
+
+          // Never terminate early on a quiet, refused, or revisited stop at 145 ms.
+          // Observe the full WATCH_MS (640 ms) settle window so delayed moves (180..460 ms)
+          // and post-500 ms moves (500..640 ms) are caught before deciding cycle closure.
+          const wouldTerminate =
+            step.focus === "inside" &&
+            step.restMs < WATCH_MS &&
+            (step.moved === "refused" || step.moved === "unseen" || stops.some(s => s.at === step.at));
+          if (wouldTerminate) {
+            const settled = await walkHandle.evaluate(
+              (o, [elapsed, target, samples]) => o.watchFinalSettle(elapsed, target, samples),
+              [step.restMs, WATCH_MS, step.samples] as const,
+            );
+            const endSample = settled.samples.at(-1)!;
+            const at500 = settled.samples.filter(s => s.t <= SETTLED).at(-1) ?? endSample;
+            const movedDuringSettle =
+              settled.landed ||
+              endSample.at !== prevAt ||
+              settled.samples.some(s => s.at !== prevAt);
+            const lateMove = settled.samples.some(s => s.t > SETTLED && s.at !== at500.at);
+            step = {
+              moved: movedDuringSettle ? "moved" : step.moved,
+              at: endSample.at,
+              focus: endSample.focus,
+              open: endSample.open,
+              restMs: settled.watchedMs,
+              samples: settled.samples,
+            };
+            round =
+              step.moved !== "unseen" &&
+              !lateMove &&
+              at500.focus === "inside" &&
+              endSample.focus === "inside" &&
+              stops.some(s => s.at === step.at);
+          } else {
+            round = step.moved !== "unseen" && stops.some(s => s.at === step.at);
+          }
+
           stops.push(step);
           lastWatchedMs = step.restMs;
-          // If step already observed an outside/trigger settle at 500ms, no need to keep walking.
           const at500 = step.samples.filter(s => s.t <= SETTLED).at(-1);
           if (step.restMs >= SETTLED && at500 && (at500.focus === "outside" || at500.focus === "trigger")) {
             break;
           }
         }
 
-        // If walk ended with focus still inside and last step waited < WATCH_MS, finish full 640ms settle check!
         const last = stops.at(-1)!;
         if (last.focus === "inside" && last.restMs < WATCH_MS) {
-          const settled = (await pWalk.evaluate(
-            ([elapsed, target, samples]) => (window as any).__hobs.watchFinalSettle(elapsed, target, samples),
+          const settled = await walkHandle.evaluate(
+            (o, [elapsed, target, samples]) => o.watchFinalSettle(elapsed, target, samples),
             [last.restMs, WATCH_MS, last.samples] as const,
-          )) as { watchedMs: number; samples: TrapSample[] };
+          );
           const endSample = settled.samples.at(-1)!;
           stops[stops.length - 1] = {
             ...last,
+            at: endSample.at,
             focus: endSample.focus,
             open: endSample.open,
             restMs: settled.watchedMs,
@@ -1454,7 +1889,7 @@ export async function recordHybridWidget(
         }
 
         const endBmp = decodePng(
-          await pWalk.screenshot({ clip: wClip, scale: "css", animations: "allow", caret: "initial" }),
+          await quietScreenshot(pWalk, walkHandle, { clip: wClip, scale: "css", animations: "allow", caret: "initial" }),
         );
         const endShot = comparePanelShot(endBmp, bare, before, openedBmp, wClip, lastWatchedMs, lastWatchedMs + 5);
         return { stops, endShot, finalWatchedMs: lastWatchedMs };
@@ -1467,9 +1902,9 @@ export async function recordHybridWidget(
       if (info.topLayer || !info.hasClipper) {
         return { status: "measured", lostPx: 0, by: null, shots: 0, topLayer: info.topLayer, lostBox: null };
       }
-      const pClip = await openFreshPage(ctx, url);
+      const { page: pClip, handle: clipHandle } = await openFreshPage(ctx, url);
       try {
-        const op = await activateTrigger(pClip, triggerSelector, isWebKitDarwin, false);
+        const op = await activateTrigger(pClip, clipHandle, triggerSelector, isWebKitDarwin, false);
         if (!op.ok) {
           return { status: "unknown", reason: op.reason, lostPx: 0, by: null, shots: 0, topLayer: false, lostBox: null };
         }
@@ -1622,7 +2057,13 @@ function judgeTrap(tr: HybridTrace): Answer {
   const validRound = (w: TrapWalk): boolean => {
     if (!shotPresent(w.endShot)) return false;
     if (w.finalWatchedMs < SETTLED) return false;
-    const closedCycle = w.stops.some((s, i) => s.moved !== "unseen" && w.stops.slice(0, i).some(prev => prev.at === s.at));
+    const closedCycle = w.stops.some((s, i) => {
+      if (s.moved === "unseen" || s.restMs < SETTLED) return false;
+      const { at500, ambiguous, leftLater } = stepStateAtSettle(s);
+      if (!at500 || ambiguous || leftLater) return false;
+      if (s.samples.some(x => x.t > SETTLED && x.at !== at500.at)) return false;
+      return w.stops.slice(0, i).some(prev => prev.at === s.at);
+    });
     if (!closedCycle) return false;
     for (const s of w.stops) {
       if (s.open !== true || s.focus !== "inside") return false;
