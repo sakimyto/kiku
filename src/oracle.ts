@@ -2793,20 +2793,45 @@ export class KikuOracleEngine {
           forget(url);
           revoke(url);
         };
+        const trackSharedWorker = (worker: SharedWorker) => {
+          const pending = window.__kikuPendingShared ??= new Set<symbol>();
+          const token = Symbol("kiku-shared");
+          pending.add(token);
+          let settled = false;
+          const settle = () => {
+            if (settled) return;
+            settled = true;
+            pending.delete(token);
+          };
+          worker.addEventListener("error", settle, { once: true });
+          try {
+            worker.port.addEventListener("message", settle, { once: true });
+            worker.port.addEventListener("messageerror", settle, { once: true });
+            const close = worker.port.close.bind(worker.port);
+            worker.port.close = () => {
+              settle();
+              close();
+            };
+          } catch {
+            settle();
+          }
+          return worker;
+        };
         const guardWorker = <T extends typeof Worker | typeof SharedWorker>(constructor: T, shared: boolean) =>
           new Proxy(constructor, {
             construct(target, args, newTarget) {
               if (!window.__kikuBlockWs) {
                 const worker = Reflect.construct(target, args, newTarget);
                 if (!shared) window.__kikuStartupWorkers = (window.__kikuStartupWorkers ?? 0) + 1;
-                return worker;
+                return shared ? trackSharedWorker(worker as SharedWorker) : worker;
               }
               const url = new URL(args[0], document.baseURI);
               const module = args[1]?.type === "module";
               if (url.protocol === "http:" || url.protocol === "https:") {
                 url.hash = "";
                 void window.__kikuWorkerEntry(url.href, module);
-                return Reflect.construct(target, args, newTarget);
+                const worker = Reflect.construct(target, args, newTarget);
+                return shared ? trackSharedWorker(worker as SharedWorker) : worker;
               }
               const blob = blobs.get(url.href) ?? track(url.href);
               const kind = module ? "module" : "classic";
@@ -2829,7 +2854,7 @@ export class KikuOracleEngine {
                 if (!shared) return Reflect.construct(target, [bootstrap, args[1]], newTarget);
                 blob[kind] = bootstrap;
               }
-              return Reflect.construct(target, [blob[kind], args[1]], newTarget);
+              return trackSharedWorker(Reflect.construct(target, [blob[kind], args[1]], newTarget) as SharedWorker);
             },
           });
         if (typeof Worker !== "undefined") window.Worker = guardWorker(Worker, false);
@@ -2981,7 +3006,27 @@ export class KikuOracleEngine {
       };
       // Sibling viewports can still be probing when this page's timers fire.
       const beginSpeculation = () => { blockSpeculativeNavigations = true; };
-      return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies };
+      const waitForPendingFrameWork = async (budgetMs: number) => {
+        const settleBudget = Math.max(0, Math.min(1000, budgetMs));
+        if (settleBudget <= 0 || page.isClosed()) return;
+        const pending = async () => {
+          const states = await Promise.all(page.frames().map(frame => frame.evaluate(() =>
+            (window.__kikuPendingGets?.size ?? 0) + (window.__kikuPendingShared?.size ?? 0)
+          ).catch(() => 0)));
+          return states.some(count => count > 0);
+        };
+        if (!await pending()) return;
+        const deadline = performance.now() + settleBudget;
+        while (performance.now() < deadline && await pending()) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        if (await pending()) {
+          await Promise.all(page.frames().map(frame => frame.evaluate(() => {
+            window.__kikuPendingShared?.clear();
+          }).catch(() => {})));
+        }
+      };
+      return { page, blockWrites, observer, reloadDocument, beginSpeculation, restoreScriptCookies, waitForPendingFrameWork };
     };
 
     type Viewport = { width: number; height: number; label: string };
@@ -5600,14 +5645,28 @@ export class KikuOracleEngine {
           if (testableForms.length > 0) {
             await page.evaluate(() => window.__kikuProbe.armFormSubmitNavigationBlock(true));
             try {
+              const formClickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
               for (const form of testableForms) {
                 if (remaining() <= 250 || !(await onWidgetDocument())) break;
+                const clickSubmit = () => page.locator(form.submitSelector).first().click({
+                  timeout: Math.max(1, Math.min(formClickTimeoutMs, remaining())),
+                });
                 try {
-                  await page.locator(form.submitSelector).first().click({
-                    timeout: Math.min(300, Math.max(50, Math.floor(remaining()))),
-                  });
-                } catch {
-                  continue;
+                  await clickSubmit();
+                } catch (error) {
+                  if (!(await onWidgetDocument())) break;
+                  const timedOut = error instanceof Error && error.name === "TimeoutError";
+                  if (!timedOut || remaining() <= 0) {
+                    partialReasons.add("form-submit-failed");
+                    continue;
+                  }
+                  try {
+                    await clickSubmit();
+                  } catch {
+                    if (!(await onWidgetDocument())) break;
+                    partialReasons.add("form-submit-failed");
+                    continue;
+                  }
                 }
                 if (!(await onWidgetDocument())) break;
                 await page.evaluate(
@@ -6253,6 +6312,7 @@ export class KikuOracleEngine {
             }
             await created.restoreScriptCookies(savedCookies);
           }
+          if (!page.isClosed() && (await onWidgetDocument())) await created.waitForPendingFrameWork(speculativeRemaining());
         };
       } finally {
         await observation;
@@ -6355,6 +6415,10 @@ export class KikuOracleEngine {
           const created = await createPage(context, vp, false);
           try {
             const finish = await runViewport(vp, idx, created);
+            if (!created.page.isClosed()) {
+              const laterReserve = (viewports.length - 1 - idx) * 350;
+              await created.waitForPendingFrameWork(probeStart + budgetMs - performance.now() - laterReserve - 150);
+            }
             await finish();
           } finally {
             await created.page.close().catch(() => {});
@@ -6369,6 +6433,16 @@ export class KikuOracleEngine {
         const createdPages = first.concat(await Promise.all(viewports.slice(first.length).map(vp => createPage(context, vp, false))));
         probeStart = performance.now();
         const results = await Promise.allSettled(viewports.map((vp, idx) => runViewport(vp, idx, createdPages[idx]!)));
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
+        // Wait only after every parallel inspect has finished Escape checks.
+        // Extra frame evaluates during a sibling's Escape probe can drop the key on macOS Chromium.
+        for (const created of createdPages) {
+          if (!created.page.isClosed()) {
+            await created.waitForPendingFrameWork(probeStart + budgetMs - performance.now() - 150);
+          }
+        }
         for (const result of results) {
           if (result.status === "rejected") throw result.reason;
           await result.value();
@@ -7017,6 +7091,7 @@ declare global {
     __kikuWorkerEntry: (url: string, module: boolean) => Promise<void>;
     __kikuDocumentId?: number;
     __kikuPendingGets?: Map<string, number>;
+    __kikuPendingShared?: Set<symbol>;
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
