@@ -339,6 +339,75 @@ This differs from the reverted rewrite in three ways. Success is measured in rep
 
 There is no database impact. Traces live in memory, or in files when CI saves them. A saved trace must hold only times, focus locations, pixel counts and the changed area, never page text, cookies or typed values.
 
+## Stage 2 verification: 1,000-page generator and hybrid judge
+
+Measured on 2026-12-26 on macOS (18 cores, Playwright Core 1.66.0, Chromium, Firefox, and WebKit) in the isolated research namespace (`scripts/evidence-experiment/`). Nothing in `src/` changed.
+
+The stage 2 prototype replaces continuous 25 fps to 60 fps screencast streaming and DOM-mutating clip instrumentation with three changes:
+
+- **Seeded page generator ([`generator.ts`](../scripts/evidence-experiment/generator.ts)).** A deterministic `mulberry32` generator builds 1,000 distinct HTML pages with 1 to 3 widgets per page across five widget kinds (`dialog-modal`, `aria-modal`, `menu`, `popover`, `combobox-listbox`). It composes open, entry, trap (including delayed multi-step and single-step trap leaks across 60 to 460 ms), escape, focus-restore, ancestor-clip, and page-noise axes. The noise axes cover pre-scrolled layouts, dirty preceding modals, ticking clocks, and occluding clocks over panels. They also include microtask `requestAnimationFrame` cancellation, `adoptedStyleSheets` inspection, `window` and `document` global inspection, and hostile clip watchers. Those clip watchers combine `<script>` and `<noscript>` siblings, `:nth-child` and sibling-combinator clip rules, and pure-CSS `[style]`, `[style*="transition"]`, and `html:has(style + style)` selectors with hostile JavaScript loops. The loops poll with `MutationObserver`, timers, `MessageChannel`, `window.postMessage`, `scheduler.postTask`, `scheduler.yield`, and conditional `Promise.resolve().then`. Each widget computes its exact `GroundTruth` directly from the spec parameters without calling an oracle.
+- **State-isolated hybrid recorder and pure judge ([`hybrid.ts`](../scripts/evidence-experiment/hybrid.ts)).** Each widget runs in a fresh `BrowserContext` (Law 5 isolation). A single init-script closure passes its probe object to Node over a per-page CSPRNG `JSHandle` before page scripts run. It adds zero properties or symbols on `window` or `document`, registers zero `exposeBinding` globals, and leaves every native Web API untouched. Capture-phase listeners record `preFocus` before page handlers run (`combobox-detour` and `closes-in-capture`), and a pre-click visible-element set catches `opens-on-focus` and `role-on-click`. Per-step focus timelines wait out the full 640 ms settle window on quiet, refused, or cycle-closing Tab steps. That catches `leaves-after-565`, `back-after-565`, `late-steps`, and 180 to 460 ms delayed Tab leaks. The escape timeline watches 740 ms so delayed focus restores past 500 ms stay clear of the settle boundary under host load. Clipped static PNG shots verify disappearance and residual patches (`swap-transparent`, `swap-red`).
+- **JS-disabled static-snapshot clipping (`measureClippingHybrid`).** One read-only walk on the live page serializes every element node at its exact child index and tag name. It also captures open shadow roots as `<template shadowrootmode="open">`, active `cssRules`, `adoptedStyleSheets`, form state, untainted canvas bitmaps, and scroll offsets. The serializer never omits `<script>`, `<noscript>`, `<meta>`, or `<link>` elements and never converts `<link>` into `<style>`, so `:nth-child`, `:nth-of-type`, `+`, `~`, and `:has` selectors match identically. Each `<script>` keeps non-`on*` attributes (including `src`) without script code. Each `<noscript>` emits an empty body and clears any inline `style` value to `style=""`. Each `<meta>` strips `http-equiv` and `content` only for `refresh`, `content-security-policy`, and `set-cookie`. Each readable stylesheet `<link>` rewrites `href` to a `data:text/css` URL and strips `integrity` and `crossorigin`, while disabled, unreadable, or non-stylesheet `<link>` elements strip `href` and `imagesrcset`. Unconsumed light-DOM `<template>` elements strip `shadowrootmode` and `shadowroot`. The live page receives zero DOM or style mutations. The recorder renders that static HTML in a fresh `BrowserContext` with `javaScriptEnabled: false`. When any `data:text/css` `<link>` was emitted, the recorder waits for `load` and verifies stylesheet readiness. That engine-level switch blocks all page JavaScript (`scheduler.postTask`, `scheduler.yield`, `Promise.then`, `MessageChannel`, `BroadcastChannel`, `MutationObserver`, timers, and workers) without maintaining a JS blacklist. At the start of `setup`, before restoring scroll offsets or measuring layout, the controller restores `adoptedStyleSheets` and hides every `<noscript>` across `document` and open shadow roots with `wrapWithLayers`. Before shooting pixels, `measureClippingHybrid` enforces Law 3 geometry verification on both the panel and every candidate clipper (`x`, `y`, `w`, `h` within 2 px plus exact clipper selector and clipping-style signatures). Any drift returns `unknown` (`snapshot-clipper-mismatch` or `snapshot-layout-mismatch`). Recolor rules for descendants, `::before`, and `::after`, plus clip-lift rules, apply through private `adoptedStyleSheets` using `:root` and `:host` `:nth-child` selectors with `@layer` `!important` mirroring. Inline `el.style` fallback runs only during clip lifting when an ancestor already carries an inline `!important` clip property.
+
+### Post-freeze 1,000-page unseen-seed run
+
+After freezing `hybrid.ts` and `generator.ts`, `run.ts hybrid` derived an unseen seed from their combined SHA-256 (`896357e77e66057ee642462467dd5fc35304005134bce73ac8f6c95e523a335d`). That seed (`2304989159`) generated 1,000 pages containing 1,706 widgets, 538 multi-widget pages, and 56 delayed trap leaks over 145 ms. It also included 290 `seesWindowGlobals` pages and 293 `hostileClipObserver` pages. The run exited with code `0` across all 3,000 page and engine runs at 1-minute host load averages from 6.05 to 26.43.
+
+| Engine | Right | Wrong | Expected unknown | Unsupported (Law 3) | Law errors (Laws 1 to 7) | Retries | Wall time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Chromium (10 workers) | 764 | 0 | 236 | 0 | 0 | 0 | 180.3 s |
+| Firefox (5 processes) | 755 | 0 | 245 | 0 | 0 | 10 | 558.2 s |
+| WebKit (8 workers) | 769 | 0 | 231 | 0 | 0 | 0 | 198.3 s |
+
+Expected unknowns occur only when the generated spec creates an ambiguous open (`opens-on-focus`, `role-on-click`, `multi-panel-ambiguous`), a wrapper focus target, or a `leaves-after-window` trap. They also cover near-350 ms fades, near-500 ms focus-restore boundaries, and visual hides (`translateX(-9999px)` or `clip-path: inset(100%)`). Sequential post-pool retries run only on transient host-load `unknown` or `deadline` results and never on wrong verdicts.
+
+Replaying the 3,000 saved traces through `judgeHybrid` took 5.05 ms total (1.7 microseconds per trace). Replaying all 349 generated fade pages per engine against 100 odd deadlines from 251 ms to 449 ms produced 104,700 deadline verdicts with 0 Law 4 errors and 0 Law 7 errors. That replay eliminated the 25 fps screencast `unknown` spike on Firefox and WebKit. Two Firefox deadline verdicts fell within 25 ms of nominal CSS fade duration due to browser 60 Hz frame alignment.
+
+| Engine | Right | Wrong (within 25 ms jitter) | Undecided | Undecided share |
+| --- | --- | --- | --- | --- |
+| Chromium | 31,382 | 0 | 3,518 | 10.1% |
+| Firefox | 29,376 | 2 | 5,522 | 15.8% |
+| WebKit | 31,196 | 0 | 3,704 | 10.6% |
+
+### Law 5, Review 4, adversarial counterexamples, and 36 broken judges
+
+| Check | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Law 5 probe-order shuffles (8 multi-widget pages, 5 shuffles each, 108 probes) | 0 diffs | 0 diffs | 0 diffs |
+| Review 4 counterexamples (10 `MISREAD` pages plus clipped `::after`) | 11/11 resolved | 11/11 resolved | 11/11 resolved |
+| Stage 2 adversarial counterexamples (`ce1` to `ce9`, covering 220 ms 2-step Tab leak, window-global probe, hostile DOM and timer clip watcher, pure-CSS `[style]` and `:has(style + style)` clip probe, `MessageChannel` plus `postMessage` clip poller, `@layer !important` plus open `ShadowRoot` plus `BroadcastChannel` and `queueMicrotask`, `scheduler.postTask` clip poller, `scheduler.yield` plus conditional `Promise.resolve().then` clip poller, and `<script>` plus `<noscript>` plus light-DOM `<template>` plus CSP `<meta>` plus `<link rel="stylesheet">` DOM-index preservation, plus standalone `measureClippingHybrid`, cross-origin Law 3 `snapshot-layout-mismatch`, and 10/10 `CLIPS`) | 9/9 caught plus standalone, mismatch guard, and 10/10 `CLIPS` | 9/9 caught plus standalone, mismatch guard, and 10/10 `CLIPS` | 9/9 caught plus standalone, mismatch guard, and 10/10 `CLIPS` |
+| Broken-judge mutations (33 structural and evidence plus 3 Review 4 judges) | 36/36 killed across combined 3-engine trace set | included | included |
+
+### Speed and unknown-rate benchmark (7-point checklist)
+
+`hybrid.ts` is 2.35x to 3.06x faster than `trace.ts` across all three engines on the same 18-page representative `KNOWN` slice. It scores 0 wrong answers and 0% `unknown`, compared with 11% to 22% `unknown` for `trace.ts` and 8 wrong answers for `KikuOracleEngine`.
+
+Measured with `run.ts hybrid-bench 5` (5 alternating rounds per engine, rotating execution order `hybrid`, `trace`, `current` each round, 18 cores, 1-minute load average 5.19 to 6.53).
+
+| Engine (workers) | `hybrid` median (range) | `hybrid` score | `trace` median (range) | `trace` score | `KikuOracleEngine` median (range) | `KikuOracleEngine` score | Speedup over `trace` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Chromium (5) | 4.81 s (4.77 to 4.98 s) | 18R / 0W / 0U | 11.30 s (11.25 to 11.83 s) | 16R / 0W / 2U | 2.28 s (2.27 to 2.48 s) | 10R / 8W / 0U | 2.35x |
+| Firefox (2) | 15.20 s (14.38 to 15.68 s) | 18R / 0W / 0U | 36.67 s (35.94 to 39.44 s) | 14R / 0W / 4U | 4.40 s (4.23 to 4.75 s) | 10R / 8W / 0U | 2.41x |
+| WebKit (5) | 5.30 s (5.25 to 5.31 s) | 18R / 0W / 0U | 16.24 s (16.18 to 16.36 s) | 14R / 0W / 4U | 2.78 s (2.76 to 2.85 s) | 10R / 8W / 0U | 3.06x |
+
+Checklist accounting:
+
+1. **Limiter.** Mandatory real-time watch waits dominate single-widget latency. A phase profile measured 740 ms (`ESCAPE_WATCH_MS`) for a menu and 1,380 ms for a modal (640 ms entry settle plus 740 ms parallel escape and trap walks). Those waits account for 71% to 76% of menu wall time (978 to 1,040 ms) and 75% to 87% of modal wall time (1,579 to 1,853 ms). Because `measureClippingHybrid` runs its `javaScriptEnabled: false` static-snapshot context in parallel with the escape watch, clipping adds little wall time. A clipped menu adds 3 ms on Chromium (981 versus 978 ms), 83 ms on Firefox (1,108 versus 1,025 ms), and 18 ms on WebKit (1,058 versus 1,040 ms). Clipped PNG capture plus `decodePng` takes 10.7 ms on Chromium, 17.9 ms on Firefox, and 3.4 ms on WebKit. On Firefox, one shared browser process serializes screenshots across contexts, which slows 2-worker single-process Firefox relative to `KikuOracleEngine`. Spawning 5 dedicated Firefox processes in `run.ts hybrid` removed that lock contention.
+2. **Production tuning.** All three sides ran against the same local HTTP server, Playwright Core 1.66.0 binaries, `800x600` viewport, and 18 pages. `KikuOracleEngine` used its default 3-instance pool, while `hybrid` and `trace` shared identical worker counts.
+3. **Theoretical bound.** Eliminating all IPC, context creation, and PNG decoding outside the real-time 740 ms and 1,380 ms watch windows can cut single-widget latency by at most 1.14x to 1.41x. Speedup above that bound comes only from cross-page concurrency.
+4. **Errors and correctness.** `hybrid` logged 0 recorder errors, 0 wrong verdicts, and 0 `unknown` answers on the 18-page slice across all 3 engines (54 of 54 right). `trace` logged 0 wrong verdicts and 10 `unknown` answers. `KikuOracleEngine` logged 24 wrong verdicts (8 per engine) with 0 partial failures.
+5. **Repeatability.** Five alternating rounds separated `hybrid` and `trace` with non-overlapping ranges on every engine (1-minute load average 5.19 to 6.53). Chromium ran 4.77 to 4.98 s versus 11.25 to 11.83 s. Firefox ran 14.38 to 15.68 s versus 35.94 to 39.44 s. WebKit ran 5.25 to 5.31 s versus 16.18 to 16.36 s.
+6. **End-to-end relevance.** On Chromium and WebKit, `hybrid` sits at 1.91x to 2.11x of `KikuOracleEngine` wall time (down from 4.96x to 5.84x for `trace.ts`), while eliminating all 8 wrong findings on that slice. Stage 3 still requires reaching at most 1.5x of `KikuOracleEngine` on the full real-app corpus.
+7. **Work verification.** Every `hybrid` run opened a fresh `BrowserContext` and sent real click, `Tab`, `Shift+Tab`, and `Escape` inputs. It decoded static PNG crops in `decodePng` and produced verified rule verdicts and Law 6 pixel boxes.
+
+### Remaining blockers before default promotion
+
+This pass clears the generator gate for Stage 2, but it does not promote `hybrid.ts` into `src/` yet:
+
+- **Real-app corpus and reference files.** The 20 open-source apps behind KIKU-R-77 and KIKU-R-78 are not yet committed or evaluated against `hybrid.ts`. Their pinned commit hashes, the human-confirmed reference file, and the difference file are still pending.
+- **Stage 3 latency bar.** `hybrid` runs at 1.91x to 2.11x of `KikuOracleEngine` on Chromium and WebKit and 3.45x on single-process Firefox. Real multi-megabyte apps reload slower per fresh `BrowserContext`, so Stage 3 must measure them directly.
+- **Platform and follow-up review coverage.** All runs are on macOS arm64. Linux CI, Windows, and a follow-up independent review of the post-fix commit have not run yet.
+
 ## Not verified
 
 - **Real applications.** The prototype ran on test pages and small Headless UI builds, not on the 20 apps. Every probe reloads the page, so slow pages cost more. Stage 2 measures this.
@@ -362,7 +431,10 @@ bun scripts/evidence-experiment/run.ts baseline    # seconds
 bun scripts/evidence-experiment/run.ts known       # about 8 minutes, three engines
 bun scripts/evidence-experiment/run.ts published   # about 30 seconds, three engines
 bun scripts/evidence-experiment/run.ts labelled    # about 8 minutes, Chromium
-bun scripts/evidence-experiment/run.ts misread     # about 1 minute, three engines
+bun scripts/evidence-experiment/run.ts misread       # about 1 minute, three engines
+bun scripts/evidence-experiment/run.ts hybrid        # about 14 minutes, 1,000 unseen-seed pages across three engines, Law 5, Review 4, and 36 mutants
+bun scripts/evidence-experiment/run.ts hybrid-bench  # about 9 minutes, 5 alternating rounds across three engines
+CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/evidence-generator-hybrid.test.ts
 ```
 
-`known` and `published` exit with an error when the prototype gives a wrong or unexpected answer. `misread` exits with an error when a listed page is no longer misread. Wrong answers from the current engine are printed only. `labelled` runs in Chromium only. The Firefox and WebKit clipping figures came from the same measure in a throwaway script. The prototype is in [`scripts/evidence-experiment`](../scripts/evidence-experiment/run.ts). The npm package does not include it.
+`known`, `published`, and `hybrid` exit with an error when the prototype gives a wrong or unexpected answer. `misread` exits with an error when a listed page is no longer misread. Wrong answers from the current engine are printed only. `labelled` runs in Chromium only. The Firefox and WebKit clipping figures came from the same measure in a throwaway script. The prototype is in [`scripts/evidence-experiment`](../scripts/evidence-experiment/run.ts). The npm package does not include it.
