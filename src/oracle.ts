@@ -2794,12 +2794,14 @@ export class KikuOracleEngine {
           revoke(url);
         };
         const trackSharedWorker = (worker: SharedWorker) => {
-          window.__kikuPendingShared = (window.__kikuPendingShared ?? 0) + 1;
+          const pending = window.__kikuPendingShared ??= new Set<symbol>();
+          const token = Symbol("kiku-shared");
+          pending.add(token);
           let settled = false;
           const settle = () => {
             if (settled) return;
             settled = true;
-            window.__kikuPendingShared = Math.max(0, (window.__kikuPendingShared ?? 1) - 1);
+            pending.delete(token);
           };
           worker.addEventListener("error", settle, { once: true });
           try {
@@ -3009,7 +3011,7 @@ export class KikuOracleEngine {
         if (settleBudget <= 0 || page.isClosed()) return;
         const pending = async () => {
           const states = await Promise.all(page.frames().map(frame => frame.evaluate(() =>
-            (window.__kikuPendingGets?.size ?? 0) + (window.__kikuPendingShared ?? 0)
+            (window.__kikuPendingGets?.size ?? 0) + (window.__kikuPendingShared?.size ?? 0)
           ).catch(() => 0)));
           return states.some(count => count > 0);
         };
@@ -3020,7 +3022,7 @@ export class KikuOracleEngine {
         }
         if (await pending()) {
           await Promise.all(page.frames().map(frame => frame.evaluate(() => {
-            window.__kikuPendingShared = 0;
+            window.__kikuPendingShared?.clear();
           }).catch(() => {})));
         }
       };
@@ -5652,14 +5654,16 @@ export class KikuOracleEngine {
                 try {
                   await clickSubmit();
                 } catch (error) {
+                  if (!(await onWidgetDocument())) break;
                   const timedOut = error instanceof Error && error.name === "TimeoutError";
-                  if (!timedOut || !(await onWidgetDocument()) || remaining() <= 0) {
+                  if (!timedOut || remaining() <= 0) {
                     partialReasons.add("form-submit-failed");
                     continue;
                   }
                   try {
                     await clickSubmit();
                   } catch {
+                    if (!(await onWidgetDocument())) break;
                     partialReasons.add("form-submit-failed");
                     continue;
                   }
@@ -7080,7 +7084,7 @@ declare global {
     __kikuWorkerEntry: (url: string, module: boolean) => Promise<void>;
     __kikuDocumentId?: number;
     __kikuPendingGets?: Map<string, number>;
-    __kikuPendingShared?: number;
+    __kikuPendingShared?: Set<symbol>;
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
