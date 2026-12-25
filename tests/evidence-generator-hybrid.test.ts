@@ -21,7 +21,7 @@ import {
   verifyLaw5Shuffles,
   type HybridTrace,
 } from "../scripts/evidence-experiment/hybrid.ts";
-import { knownPage, MISREAD, MISREAD_CLIP } from "../scripts/evidence-experiment/pages.ts";
+import { CLIPS, knownPage, MISREAD, MISREAD_CLIP } from "../scripts/evidence-experiment/pages.ts";
 
 const ENGINES = { chromium, firefox, webkit } as const;
 type EngineName = keyof typeof ENGINES;
@@ -687,7 +687,38 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !m.hidden) { running = false; m.hidden = true; o.focus(); }
 });
 </script></body></html>`,
+
+  // 9. R4 counterexample: <script>, <noscript> with inline display:block !important + red fixed overlay,
+  // unconsumed light-DOM <template shadowrootmode="open">, <meta http-equiv="content-security-policy">,
+  // and <link rel="stylesheet"> beside <style> with html:has(style + style) probe.
+  "clip-dom-index-noscript-link": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="content-security-policy" content="style-src 'self' 'unsafe-inline'"><link rel="stylesheet" href="/ce9.css"><style>
+body{margin:0;font:14px sans-serif}button{min-width:80px;min-height:40px}
+noscript{display:block !important;height:90px !important}
+#m{box-sizing:border-box;position:relative;width:200px;height:120px;background:#1e3a8a;color:#fff;padding:8px}#m[hidden]{display:none}
+</style><title>ce9</title></head><body>
+<button id="o" type="button" aria-haspopup="menu" aria-controls="m">Open</button>
+<script src="/ce9-app.js"></script>
+<noscript style="display:block !important;height:90px !important"><div style="position:fixed;inset:0;background:red">NOJS</div></noscript>
+<div id="clip"><div id="m" role="menu" hidden><button type="button" role="menuitem">Item</button></div></div>
+<script>
+const o = document.getElementById("o"), m = document.getElementById("m"), clip = document.getElementById("clip");
+const tpl = document.createElement("template");
+tpl.id = "tpl";
+tpl.setAttribute("shadowrootmode", "open");
+clip.before(tpl);
+o.onclick = () => { m.hidden = false; m.firstElementChild.focus(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !m.hidden) { m.hidden = true; o.focus(); }
+});
+</script></body></html>`,
 };
+
+const CE9_CSS = `#clip{position:relative;width:240px;height:118px;overflow:hidden}
+body > script[src="/ce9-app.js"] + noscript[style] + template#tpl + #clip:nth-child(5){height:50px !important}
+html:has(style + style) #clip,html:not(:has(> head > meta + meta + link[rel="stylesheet"] + style)) #clip{overflow:visible !important}`;
+
+const CE9_XORIGIN_CSS = `#clip{height:50px !important}`;
 
 describe("Stage 2 adversarial review counterexamples across engines", () => {
   let ceServer: ReturnType<typeof Bun.serve>;
@@ -698,6 +729,17 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
       port: 0,
       fetch(q) {
         const key = new URL(q.url).pathname.slice(1);
+        if (key === "ce9.css") return new Response(CE9_CSS, { headers: { "content-type": "text/css" } });
+        if (key === "ce9-xorigin.css") return new Response(CE9_XORIGIN_CSS, { headers: { "content-type": "text/css" } });
+        if (key === "ce9-app.js") return new Response("/* noop */", { headers: { "content-type": "application/javascript" } });
+        if (key === "ce9-xorigin-page") {
+          const port = new URL(q.url).port;
+          const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="http://localhost:${port}/ce9-xorigin.css"><style>
+body{margin:0}#clip{position:relative;width:240px;height:118px;overflow:hidden}
+#m{box-sizing:border-box;width:200px;height:120px;background:#1e3a8a}
+</style></head><body><div id="clip"><div id="m" role="menu">Item</div></div></body></html>`;
+          return new Response(html, { headers: { "content-type": "text/html" } });
+        }
         const html = COUNTEREXAMPLE_PAGES[key];
         return html ? new Response(html, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
       },
@@ -710,7 +752,7 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
 
   for (const engine of activeEngines) {
     test(
-      `${engine}: catches 220ms delayed Tab leak, observer-global probe, hostile clip watchers, and R2/R3 clip counterexamples`,
+      `${engine}: catches 220ms delayed Tab leak, observer-global probe, hostile clip watchers, and R2/R3/R4 clip counterexamples`,
       async () => {
         const browser = await ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] });
         try {
@@ -724,8 +766,9 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
               { path: "clip-at-layer-shadow-bc", id: "ce-r2-layer-shadow-bc" },
               { path: "clip-scheduler-posttask", id: "ce-r3-scheduler-posttask" },
               { path: "clip-scheduler-yield-promise", id: "ce-r3-scheduler-yield-promise" },
+              { path: "clip-dom-index-noscript-link", id: "ce-r4-dom-index-noscript-link" },
             ],
-            engine === "firefox" ? 1 : 8,
+            engine === "firefox" ? 1 : 9,
             item =>
               recordHybridWidget(browser, `${ceServer.url}${item.path}`, {
                 pageId: item.id,
@@ -742,6 +785,7 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
           const t6 = traces[5]!;
           const t7 = traces[6]!;
           const t8 = traces[7]!;
+          const t9 = traces[8]!;
 
           const v1 = judgeHybrid(t1).find(v => v.code === "FOCUS_TRAP_ESCAPE");
           const v2 = judgeHybrid(t2).find(v => v.code === "ESCAPE_NOT_CLOSED");
@@ -751,6 +795,7 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
           const v6 = judgeHybrid(t6).find(v => v.code === "ANCESTOR_CLIPPING");
           const v7 = judgeHybrid(t7).find(v => v.code === "ANCESTOR_CLIPPING");
           const v8 = judgeHybrid(t8).find(v => v.code === "ANCESTOR_CLIPPING");
+          const v9 = judgeHybrid(t9).find(v => v.code === "ANCESTOR_CLIPPING");
 
           expect({
             ce1: v1?.state,
@@ -768,6 +813,9 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
             ce8: v8?.state,
             ce8Unknown: t8.unknown,
             ce8LostPx: t8.clip?.lostPx,
+            ce9: v9?.state,
+            ce9Unknown: t9.unknown,
+            ce9LostPx: t9.clip?.lostPx,
           }).toEqual({
             ce1: "violated",
             ce2: "violated",
@@ -784,6 +832,9 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
             ce8: "violated",
             ce8Unknown: null,
             ce8LostPx: expect.any(Number),
+            ce9: "violated",
+            ce9Unknown: null,
+            ce9LostPx: expect.any(Number),
           });
           expect(t3.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t4.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
@@ -791,6 +842,7 @@ describe("Stage 2 adversarial review counterexamples across engines", () => {
           expect(t6.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t7.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
           expect(t8.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
+          expect(t9.clip?.lostPx ?? 0).toBeGreaterThanOrEqual(60);
 
           // Standalone measureClippingHybrid must also defeat a live scheduler.yield() loop
           // and leave the live page's outerHTML and native APIs 100% untouched.
@@ -846,6 +898,34 @@ window.__stopYield = () => { running = false; };
           } finally {
             await standalonePage.close();
           }
+
+          // Law 3 geometry verification: when an unreadable cross-origin stylesheet changes only #clip height
+          // (leaving panel #m dimensions identical), measureClippingHybrid returns unknown("snapshot-layout-mismatch")
+          // rather than misjudging as held.
+          const xoriginPage = await browser.newPage({ viewport: { width: 800, height: 600 } });
+          try {
+            await xoriginPage.goto(`${ceServer.url}ce9-xorigin-page`, { waitUntil: "load" });
+            const xres = await measureClippingHybrid(xoriginPage, "#m");
+            expect(xres.status).toBe("unknown");
+            expect(xres.reason).toBe("snapshot-layout-mismatch");
+          } finally {
+            await xoriginPage.close();
+          }
+
+          // Verify all 10 CLIPS ground-truth benchmarks match exactly under measureClippingHybrid.
+          const clipMismatches: string[] = [];
+          for (const c of CLIPS) {
+            const p = await browser.newPage({ viewport: { width: 800, height: 600 } });
+            try {
+              await p.setContent(c.html);
+              const res = await measureClippingHybrid(p, "#m");
+              const got = res.status === "unknown" ? null : res.lostPx;
+              if (got !== c.lost) clipMismatches.push(`${c.name}: got ${got} (${res.status}:${res.reason ?? ""}), want ${c.lost}`);
+            } finally {
+              await p.close();
+            }
+          }
+          expect(clipMismatches).toEqual([]);
         } finally {
           await browser.close();
         }

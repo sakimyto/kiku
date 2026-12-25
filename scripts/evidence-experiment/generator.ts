@@ -795,17 +795,31 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
   // Ancestor clipping wrapper styles
   let clipOpenTag = "";
   let clipCloseTag = "";
+  let hostileSiblings = "";
   if (spec.clipBehavior.kind === "ancestor-clip") {
     const m = spec.clipBehavior.mechanism;
+    const clipHeight = noise.hostileClipObserver ? ph + 16 : visibleHeight + 8;
+    const clipPathVal = noise.hostileClipObserver ? "inset(0 0 0 0)" : `inset(0 0 ${cutPx + 8}px 0)`;
     const style =
       m === "overflow-hidden"
-        ? `position:relative;width:${pw + 32}px;height:${visibleHeight + 8}px;overflow:hidden;`
+        ? `position:relative;width:${pw + 32}px;height:${clipHeight}px;overflow:hidden;`
         : m === "overflow-clip"
-          ? `position:relative;width:${pw + 32}px;height:${visibleHeight + 8}px;overflow:clip;`
+          ? `position:relative;width:${pw + 32}px;height:${clipHeight}px;overflow:clip;`
           : m === "contain-paint"
-            ? `position:relative;width:${pw + 32}px;height:${visibleHeight + 8}px;contain:paint;`
-            : `position:relative;width:${pw + 32}px;height:${ph + 16}px;clip-path:inset(0 0 ${cutPx + 8}px 0);`;
+            ? `position:relative;width:${pw + 32}px;height:${clipHeight}px;contain:paint;`
+            : `position:relative;width:${pw + 32}px;height:${ph + 16}px;clip-path:${clipPathVal};`;
     cssLines.push(`#clip-${idx}{${style}}`);
+    if (noise.hostileClipObserver) {
+      const clipChildIndex = (isCombobox ? 3 : 2) + 3;
+      const clipRule =
+        m === "clip-path"
+          ? `clip-path:inset(0 0 ${cutPx + 8}px 0) !important;`
+          : `height:${visibleHeight + 8}px !important;`;
+      cssLines.push(
+        `#sec-${idx} > script[data-kiku-sentinel="s-${idx}"] + noscript[style] + #clip-${idx}:nth-child(${clipChildIndex}){${clipRule}}`,
+      );
+      hostileSiblings = `<script data-kiku-sentinel="s-${idx}"></script><noscript style="display:block !important;height:90px !important"><div style="position:fixed;inset:0;background:red">NOJS</div></noscript>`;
+    }
     clipOpenTag = `<div id="clip-${idx}">`;
     clipCloseTag = `</div>`;
   } else if (spec.clipBehavior.kind === "static-overflow-nonclip") {
@@ -889,7 +903,7 @@ function renderWidgetHtml(spec: WidgetSpec, noise: PageNoise, sectionTopPx: numb
   const body = `<section id="sec-${idx}" style="position:relative;margin-top:${idx === 0 ? sectionTopPx : 180}px;padding:12px 24px">
   ${comboInput}${triggerWrapStart}<button id="${tid}" type="button" aria-haspopup="${haspopup}"${triggerControls}>Open ${idx}</button>${triggerWrapEnd}
   <button id="sib-${idx}" type="button">Sibling ${idx}</button>
-  ${clipOpenTag}${panelWrapStart}<${panelTag} id="${pid}"${panelRole}${panelHiddenAttr}>${innerControls.join("")}</${panelTag}>${panelWrapEnd}${extraPanelHtml}${clipCloseTag}
+  ${hostileSiblings}${clipOpenTag}${panelWrapStart}<${panelTag} id="${pid}"${panelRole}${panelHiddenAttr}>${innerControls.join("")}</${panelTag}>${panelWrapEnd}${extraPanelHtml}${clipCloseTag}
 </section>`;
 
   // Script for this widget (isolated inside an IIFE)

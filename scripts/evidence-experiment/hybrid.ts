@@ -142,17 +142,27 @@ interface SnapshotCanvasData {
   readonly dataUrl: string;
 }
 
+interface SnapshotRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 interface ClipSnapshot {
   readonly status: "ready" | "top-layer" | "no-clippers" | "panel-missing";
   readonly topLayer: boolean;
   readonly clippers: readonly string[];
-  readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+  readonly clipperBoxes: readonly SnapshotRect[];
+  readonly clipperStyles: readonly string[];
+  readonly box: SnapshotRect;
   readonly vw: number;
   readonly vh: number;
   readonly dpr: number;
   readonly colorScheme: "dark" | "light";
   readonly reducedMotion: "reduce" | "no-preference";
   readonly html: string;
+  readonly hasDataLinkSheet: boolean;
   readonly panelPath: readonly RootHop[];
   readonly activePath: readonly RootHop[] | null;
   readonly adoptedSheets: readonly SnapshotAdoptedSheet[];
@@ -247,9 +257,12 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
     status,
     topLayer,
     clippers: [],
+    clipperBoxes: [],
+    clipperStyles: [],
     box,
     ...envMeta(),
     html: '',
+    hasDataLinkSheet: false,
     panelPath: [],
     activePath: null,
     adoptedSheets: [],
@@ -266,6 +279,8 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
   if (isTopLayer(panel)) return emptySnap('top-layer', true, zeroBox);
 
   const clippers = [];
+  const clipperBoxes = [];
+  const clipperStyles = [];
   for (let a = upEl(panel); a; a = upEl(a)) {
     const cs = getComputedStyle(a);
     const root = a === document.documentElement || a === document.body;
@@ -277,7 +292,21 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
       /paint|strict|content/.test(cs.contain) ||
       cs.contentVisibility !== 'visible' ||
       (!root && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible'));
-    if (clips) clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
+    if (clips) {
+      clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
+      const cr = a.getBoundingClientRect();
+      clipperBoxes.push({ x: cr.left, y: cr.top, w: cr.width, h: cr.height });
+      clipperStyles.push([
+        cs.overflowX,
+        cs.overflowY,
+        cs.clipPath,
+        cs.clip,
+        maskImg || 'none',
+        cs.contain,
+        cs.contentVisibility,
+        cs.getPropertyValue('overflow-clip-margin') || '',
+      ].join('|'));
+    }
     if (isTopLayer(a)) break;
   }
 
@@ -345,6 +374,7 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
   const activeEl = deepActive();
   let panelPath = [];
   let activePath = null;
+  let hasDataLinkSheet = false;
   const adoptedSheets = [];
   const elementScrolls = [];
   const canvases = [];
@@ -354,39 +384,14 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
   const docAdopted = readAdopted(document);
   if (docAdopted.length > 0) adoptedSheets.push({ shadowHostPath: [], cssTexts: docAdopted });
 
-  const shouldOmitElement = (el) => {
-    if (el.namespaceURI !== HTML_NS) return false;
-    const tag = el.localName;
-    if (tag === 'script' || tag === 'noscript') return true;
-    if (tag === 'meta') {
-      const eq = (el.getAttribute('http-equiv') || '').trim().toLowerCase();
-      if (eq === 'refresh' || eq === 'content-security-policy') return true;
-    }
-    if (tag === 'link') {
-      const rel = (el.getAttribute('rel') || '').toLowerCase();
-      if (/\\bstylesheet\\b/.test(rel)) {
-        if (!el.sheet || el.sheet.disabled) return true;
-        try {
-          void el.sheet.cssRules;
-          return false;
-        } catch {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-
   const serializeChildren = (container, rootHops, currentPath) => {
     let out = '';
-    let emittedIdx = 0;
+    let idx = 0;
     for (const child of container.childNodes) {
       if (child.nodeType === 3) {
         out += escText(child.nodeValue || '');
       } else if (child.nodeType === 1) {
-        if (shouldOmitElement(child)) continue;
-        const idx = emittedIdx++;
-        out += serializeElement(child, rootHops, currentPath.concat(idx));
+        out += serializeElement(child, rootHops, currentPath.concat(idx++));
       }
     }
     return out;
@@ -409,12 +414,63 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
       try { if (el.matches(':popover-open')) topLayerPopovers.push(fullPath); } catch {}
     }
 
+    if (tag === 'script') {
+      let attrs = '';
+      for (const a of el.attributes) {
+        if (a.name.toLowerCase().startsWith('on')) continue;
+        attrs += ' ' + a.name + '="' + escAttr(a.value) + '"';
+      }
+      return '<script' + attrs + '>' + (el.childNodes.length > 0 ? ' ' : '') + '</script>';
+    }
+
+    if (isHtml && tag === 'noscript') {
+      let attrs = '';
+      for (const a of el.attributes) {
+        const lower = a.name.toLowerCase();
+        if (lower.startsWith('on')) continue;
+        if (lower === 'style') {
+          attrs += ' style=""';
+          continue;
+        }
+        attrs += ' ' + a.name + '="' + escAttr(a.value) + '"';
+      }
+      return '<noscript' + attrs + '></noscript>';
+    }
+
+    if (isHtml && tag === 'meta') {
+      const eq = (el.getAttribute('http-equiv') || '').trim().toLowerCase();
+      const stripEq = eq === 'refresh' || eq === 'content-security-policy' || eq === 'set-cookie';
+      let attrs = '';
+      for (const a of el.attributes) {
+        const lower = a.name.toLowerCase();
+        if (lower.startsWith('on')) continue;
+        if (stripEq && (lower === 'http-equiv' || lower === 'content')) continue;
+        attrs += ' ' + a.name + '="' + escAttr(a.value) + '"';
+      }
+      return '<meta' + attrs + '>';
+    }
+
     if (isHtml && tag === 'link') {
       const rel = (el.getAttribute('rel') || '').toLowerCase();
+      let sheetCss = null;
       if (/\\bstylesheet\\b/.test(rel) && el.sheet && !el.sheet.disabled) {
-        const css = serializeRules(el.sheet.cssRules).replace(/<\\/style/gi, '<\\\\/style');
-        return '<style>' + css + '</style>';
+        try {
+          if (el.sheet.cssRules) sheetCss = serializeRules(el.sheet.cssRules);
+        } catch {}
       }
+      let attrs = '';
+      for (const a of el.attributes) {
+        const lower = a.name.toLowerCase();
+        if (lower.startsWith('on')) continue;
+        if (lower === 'href' || lower === 'imagesrcset' || lower === 'integrity' || lower === 'crossorigin') continue;
+        if (sheetCss !== null && lower === 'disabled') continue;
+        attrs += ' ' + a.name + '="' + escAttr(a.value) + '"';
+      }
+      if (sheetCss !== null) {
+        hasDataLinkSheet = true;
+        attrs += ' href="data:text/css;charset=utf-8,' + encodeURIComponent(sheetCss) + '"';
+      }
+      return '<link' + attrs + '>';
     }
 
     if (isHtml && tag === 'style') {
@@ -448,6 +504,7 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
     for (const a of el.attributes) {
       const lower = a.name.toLowerCase();
       if (lower.startsWith('on')) continue;
+      if (isHtml && tag === 'template' && (lower === 'shadowrootmode' || lower === 'shadowroot')) continue;
       if (isHtml && tag === 'input' && (lower === 'value' || lower === 'checked')) continue;
       if (isHtml && tag === 'option' && lower === 'selected') continue;
       attrs += ' ' + a.name + '="' + escAttr(a.value) + '"';
@@ -487,9 +544,12 @@ const CLIP_SNAPSHOT_HELPER_JS = `const captureClipSnapshot = (defaultPanel, sel)
     status: 'ready',
     topLayer: false,
     clippers,
+    clipperBoxes,
+    clipperStyles,
     box,
     ...envMeta(),
     html,
+    hasDataLinkSheet,
     panelPath,
     activePath,
     adoptedSheets,
@@ -512,6 +572,7 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
   let clipElements = [];
   let clipHomeRect = null;
   const clipRootSheets = new Map();
+  const clipSetupSheets = [];
   const clipInlineBackups = new Map();
 
   const upEl = (n) =>
@@ -706,6 +767,8 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
     restoreInlineBackups();
     for (const [root, entry] of clipRootSheets) detachSheet(root, entry.sheet);
     clipRootSheets.clear();
+    for (const [root, sheet] of clipSetupSheets) detachSheet(root, sheet);
+    clipSetupSheets.length = 0;
     clipPanel = null;
     clipElements = [];
     clipHomeRect = null;
@@ -727,6 +790,19 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
       if (added.length > 0) root.adoptedStyleSheets = [...(root.adoptedStyleSheets || []), ...added];
     }
 
+    const hideNoscripts = (root) => {
+      if (root.querySelector('noscript')) {
+        const s = new CSSStyleSheet();
+        s.replaceSync(wrapWithLayers(root, 'noscript' + SPEC_BOOST + '{display:none !important;}'));
+        attachSheet(root, s);
+        clipSetupSheets.push([root, s]);
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) hideNoscripts(el.shadowRoot);
+      }
+    };
+    hideNoscripts(document);
+
     if (snapshot.canvases && snapshot.canvases.length > 0) {
       const perRootCanvas = new Map();
       for (const item of snapshot.canvases) {
@@ -743,6 +819,7 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
         const s = new CSSStyleSheet();
         s.replaceSync(lines.join('\\n'));
         attachSheet(root, s);
+        clipSetupSheets.push([root, s]);
       }
     }
 
@@ -779,7 +856,7 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
     const panel = resolvePath(snapshot.panelPath);
     if (!panel || !panel.isConnected) return null;
     if (isTopLayer(panel)) {
-      return { topLayer: true, clippers: [], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
+      return { topLayer: true, clippers: [], clipperBoxes: [], clipperStyles: [], box: { x: 0, y: 0, w: 0, h: 0 }, vw: innerWidth, vh: innerHeight };
     }
     for (const a of document.getAnimations()) {
       try {
@@ -791,6 +868,8 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
 
     const foundEls = [];
     const clippers = [];
+    const clipperBoxes = [];
+    const clipperStyles = [];
     for (let a = upEl(panel); a; a = upEl(a)) {
       const cs = getComputedStyle(a);
       const root = a === document.documentElement || a === document.body;
@@ -805,6 +884,18 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
       if (clips) {
         foundEls.push(a);
         clippers.push(a.id ? '#' + a.id : a.tagName.toLowerCase());
+        const cr = a.getBoundingClientRect();
+        clipperBoxes.push({ x: cr.left, y: cr.top, w: cr.width, h: cr.height });
+        clipperStyles.push([
+          cs.overflowX,
+          cs.overflowY,
+          cs.clipPath,
+          cs.clip,
+          maskImg || 'none',
+          cs.contain,
+          cs.contentVisibility,
+          cs.getPropertyValue('overflow-clip-margin') || '',
+        ].join('|'));
       }
       if (isTopLayer(a)) break;
     }
@@ -830,6 +921,8 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
       return {
         topLayer: false,
         clippers,
+        clipperBoxes,
+        clipperStyles,
         box: { x: left, y: top, w: right - left, h: bottom - top },
         vw: innerWidth,
         vh: innerHeight,
@@ -858,6 +951,8 @@ const CLIP_ENGINE_FACTORY_JS = `(() => {
     return {
       topLayer: false,
       clippers,
+      clipperBoxes,
+      clipperStyles,
       box: { x: left, y: top, w: right - left, h: bottom - top },
       vw: innerWidth,
       vh: innerHeight,
@@ -1846,7 +1941,9 @@ const CLIP_VISIBLE = 1;
 interface ClipSetupInfo {
   readonly topLayer: boolean;
   readonly clippers: readonly string[];
-  readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+  readonly clipperBoxes: readonly SnapshotRect[];
+  readonly clipperStyles: readonly string[];
+  readonly box: SnapshotRect;
   readonly vw: number;
   readonly vh: number;
 }
@@ -1951,7 +2048,30 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
 
     const snapPage = await snapCtx.newPage();
     snapPage.setDefaultTimeout(10000);
-    await snapPage.setContent(snapshot.html, { waitUntil: "domcontentloaded" });
+    await snapPage.setContent(snapshot.html, {
+      waitUntil: snapshot.hasDataLinkSheet ? "load" : "domcontentloaded",
+    });
+    if (snapshot.hasDataLinkSheet) {
+      const sheetsReady = () =>
+        snapPage.evaluate(() => {
+          const ready = (root: Document | ShadowRoot): boolean => {
+            for (const link of root.querySelectorAll('link[rel~="stylesheet"][href^="data:text/css"]')) {
+              const el = link as HTMLLinkElement;
+              if (/\balternate\b/i.test(el.rel)) continue;
+              if (el.media && !matchMedia(el.media).matches) continue;
+              if (!el.sheet) return false;
+            }
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot && !ready(el.shadowRoot)) return false;
+            }
+            return true;
+          };
+          return ready(document);
+        });
+      for (let attempt = 0; attempt < 20 && !(await sheetsReady()); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
 
     const ctrl = (await snapPage.evaluateHandle(CLIP_ENGINE_FACTORY_JS)) as JSHandle<SnapClipController>;
     try {
@@ -1962,7 +2082,14 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
       if (setup.topLayer) {
         return { status: "measured", lostPx: 0, by: null, shots, topLayer: true, lostBox: null };
       }
-      if (setup.clippers.length === 0) {
+      if (
+        setup.clippers.length === 0 ||
+        setup.clippers.length !== snapshot.clippers.length ||
+        setup.clipperBoxes.length !== snapshot.clipperBoxes.length ||
+        setup.clipperStyles.length !== snapshot.clipperStyles.length ||
+        setup.clippers.some((sel, i) => sel !== snapshot.clippers[i]) ||
+        setup.clipperStyles.some((sig, i) => sig !== snapshot.clipperStyles[i])
+      ) {
         return {
           status: "unknown",
           reason: "snapshot-clipper-mismatch",
@@ -1973,7 +2100,15 @@ export async function measureClippingHybrid(page: Page, panelSel?: string): Prom
           lostBox: null,
         };
       }
-      if (Math.abs(setup.box.w - snapshot.box.w) > 2 || Math.abs(setup.box.h - snapshot.box.h) > 2) {
+      const rectDiffers = (a: SnapshotRect, b: SnapshotRect) =>
+        Math.abs(a.x - b.x) > 2 ||
+        Math.abs(a.y - b.y) > 2 ||
+        Math.abs(a.w - b.w) > 2 ||
+        Math.abs(a.h - b.h) > 2;
+      if (
+        rectDiffers(setup.box, snapshot.box) ||
+        setup.clipperBoxes.some((b, i) => rectDiffers(b, snapshot.clipperBoxes[i]!))
+      ) {
         return {
           status: "unknown",
           reason: "snapshot-layout-mismatch",
