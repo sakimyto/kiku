@@ -3914,6 +3914,36 @@ export class KikuOracleEngine {
         const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
         const scrollTriggerIntoViewIfNeeded = async () => {
           if (remaining() <= 0 || !(await onWidgetDocument())) return;
+          const completelyOffscreen = await page
+            .evaluate((sel) => {
+              const el = window.__kikuProbe.queryComposed(sel);
+              if (!(el instanceof HTMLElement)) return false;
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 && r.height === 0) return false;
+              let visTop = 0;
+              let visLeft = 0;
+              let visBottom = window.innerHeight;
+              let visRight = window.innerWidth;
+              let cur: Element | null =
+                el.parentElement ??
+                (el.getRootNode() instanceof ShadowRoot ? (el.getRootNode() as ShadowRoot).host : null);
+              while (cur && cur !== document.documentElement && cur !== document.body) {
+                const cs = getComputedStyle(cur);
+                if (/(auto|scroll|hidden|clip)/.test(`${cs.overflowX} ${cs.overflowY}`)) {
+                  const cr = cur.getBoundingClientRect();
+                  visTop = Math.max(visTop, cr.top);
+                  visLeft = Math.max(visLeft, cr.left);
+                  visBottom = Math.min(visBottom, cr.bottom);
+                  visRight = Math.min(visRight, cr.right);
+                }
+                cur =
+                  cur.parentElement ??
+                  (cur.getRootNode() instanceof ShadowRoot ? (cur.getRootNode() as ShadowRoot).host : null);
+              }
+              return r.bottom <= visTop || r.top >= visBottom || r.right <= visLeft || r.left >= visRight;
+            }, w.triggerSelector)
+            .catch(() => false);
+          if (!completelyOffscreen || !(await onWidgetDocument())) return;
           const scrolled = await trigger
             .scrollIntoViewIfNeeded({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) })
             .then(() => true, () => false);
@@ -3922,11 +3952,7 @@ export class KikuOracleEngine {
             .evaluate((sel) => {
               const el = window.__kikuProbe.queryComposed(sel);
               if (!(el instanceof HTMLElement)) return;
-              const r = el.getBoundingClientRect();
-              if (r.width === 0 && r.height === 0) return;
-              if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) {
-                el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-              }
+              el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
             }, w.triggerSelector)
             .catch(() => {});
         };

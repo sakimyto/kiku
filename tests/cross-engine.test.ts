@@ -1622,17 +1622,22 @@ for (const browser of engines) {
       <div class="lower-spacer"></div>
     </main><script>${menuScript}</script></body></html>`;
 
-    const makeClippedMenuPage = (kind: "top" | "left" | "bottom-edge") => {
-      const containerCss = kind === "bottom-edge"
-        ? "position: relative; margin: 740px 24px 1200px;"
-        : kind === "left"
-          ? "position: relative; margin: 40px 4px;"
-          : "position: relative; margin: 12px 24px;";
-      const menuCss = kind === "bottom-edge"
+    const makeClippedMenuPage = (kind: "top" | "left" | "bottom-edge" | "partial-bottom-non-native") => {
+      const containerCss = kind === "partial-bottom-non-native"
+        ? "position: relative; margin: 780px 24px 1200px;"
+        : kind === "bottom-edge"
+          ? "position: relative; margin: 740px 24px 1200px;"
+          : kind === "left"
+            ? "position: relative; margin: 40px 4px;"
+            : "position: relative; margin: 12px 24px;";
+      const menuCss = kind === "bottom-edge" || kind === "partial-bottom-non-native"
         ? "position: absolute; top: 56px; left: 0;"
         : kind === "left"
           ? "position: absolute; top: 56px; left: -24px;"
           : "position: absolute; top: -40px; left: 0;";
+      const triggerHtml = kind === "partial-bottom-non-native"
+        ? `<div id="clipped-trigger" role="button" tabindex="0" aria-haspopup="menu" aria-controls="clipped-menu" aria-expanded="false">Actions</div>`
+        : `<button id="clipped-trigger" type="button" aria-haspopup="menu" aria-controls="clipped-menu" aria-expanded="false">Actions</button>`;
       const bottomPopover = kind === "top"
         ? `<div style="height: 3200px;"></div>
            <button id="bottom-pop-trigger" type="button" popovertarget="bottom-pop" aria-controls="bottom-pop" aria-expanded="false">Choose topics</button>
@@ -1644,7 +1649,7 @@ for (const browser of engines) {
         #clipped-menu { ${menuCss} }
       </style></head><body><main>
         <div class="anchor" data-menu-root>
-          <button id="clipped-trigger" type="button" aria-haspopup="menu" aria-controls="clipped-menu" aria-expanded="false">Actions</button>
+          ${triggerHtml}
           <div id="clipped-menu" role="menu" aria-label="Actions" hidden>
             <button type="button" role="menuitem" tabindex="-1">Edit</button>
             <button type="button" role="menuitem" tabindex="-1">Delete</button>
@@ -1665,7 +1670,8 @@ for (const browser of engines) {
             : path === "/scrolled-non-native-smooth" ? makeScrolledMenuPage({ smooth: true, nonNative: true })
               : path === "/true-top-clip" ? makeClippedMenuPage("top")
                 : path === "/true-left-clip" ? makeClippedMenuPage("left")
-                  : makeClippedMenuPage("bottom-edge");
+                  : path === "/true-partial-bottom-non-native-clip" ? makeClippedMenuPage("partial-bottom-non-native")
+                    : makeClippedMenuPage("bottom-edge");
         return new Response(html, { headers: { "Content-Type": "text/html" } });
       },
     });
@@ -1680,6 +1686,7 @@ for (const browser of engines) {
         ["/true-top-clip", "overflowTopPx"],
         ["/true-left-clip", "overflowLeftPx"],
         ["/true-bottom-edge-clip", "overflowBottomPx"],
+        ["/true-partial-bottom-non-native-clip", "overflowBottomPx"],
       ] as const) {
         const report = await engine.verify({ url: server.url.origin + path, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
         const detail = JSON.stringify({ browser, path, partial: report.partialReasons, violations: report.violations });
