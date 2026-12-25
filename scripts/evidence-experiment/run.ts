@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled | misread [engine...]
+// usage: bun scripts/evidence-experiment/run.ts baseline | known [engine...] | published [engine...] | labelled | misread [engine...] | hybrid [seed] [count] [engine...] | hybrid-bench [count] [engine...]
 // Reruns the measurements in docs/target-architecture.md. Nothing here ships in the package.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,18 @@ import ts from "typescript";
 import { BROWSER_PROBE_SCRIPT } from "../../src/browser-probe.ts";
 import { KikuOracleEngine } from "../../src/oracle.ts";
 import { measureClipping } from "./clip.ts";
+import { generateCorpus, RULE_CODES, summarizeCorpus, type GeneratedCase, type GroundTruth } from "./generator.ts";
+import {
+  checkJudgeLaws,
+  derivePostFreezeSeed,
+  gradeAgainstTruth,
+  judgeHybrid,
+  measureClippingHybrid,
+  recordHybridWidget,
+  runHybridMutants,
+  verifyLaw5Shuffles,
+  type HybridTrace,
+} from "./hybrid.ts";
 import { judge, type Verdict } from "./judge.ts";
 import { CLIPS, FADES, KNOWN, knownPage, MISREAD, MISREAD_CLIP, type Known } from "./pages.ts";
 import {
@@ -26,7 +38,17 @@ const ROOT = join(import.meta.dir, "../..");
 const ENGINES = { chromium, firefox, webkit };
 type Engine = keyof typeof ENGINES;
 const [mode, ...rest] = process.argv.slice(2);
-const engines = (rest.length ? rest : ["chromium", "firefox", "webkit"]) as Engine[];
+const parseEngines = (args: readonly string[]): Engine[] => {
+  const picked = args.filter((a): a is Engine => a in ENGINES);
+  return picked.length ? picked : ["chromium", "firefox", "webkit"];
+};
+const engines = (
+  mode === "hybrid" || mode === "hybrid-bench"
+    ? parseEngines(rest)
+    : rest.length
+      ? rest
+      : ["chromium", "firefox", "webkit"]
+) as Engine[];
 const launch = (name: Engine): Promise<Browser> =>
   ENGINES[name].launch({ args: name === "chromium" ? ["--disable-gpu"] : [] });
 const page = (html: string) => new Response(html, { headers: { "content-type": "text/html" } });
@@ -40,15 +62,15 @@ const serve = (respond: (path: string) => Response | Promise<Response> | undefin
 async function pool<T, R>(
   items: readonly T[],
   workers: number,
-  run: (item: T, index: number) => Promise<R>,
+  run: (item: T, index: number, workerIndex: number) => Promise<R>,
 ): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   await Promise.all(
-    Array.from({ length: workers }, async () => {
+    Array.from({ length: workers }, async (_, workerIndex) => {
       while (next < items.length) {
         const i = next++;
-        out[i] = await run(items[i]!, i);
+        out[i] = await run(items[i]!, i, workerIndex);
       }
     }),
   );
@@ -797,9 +819,375 @@ async function misread() {
     if (!wrong.has(name)) fail(name, "is no longer misread, so correct the list");
 }
 
-const modes: Record<string, () => unknown> = { baseline, known, published, labelled, misread };
-if (!mode || !modes[mode] || engines.some(e => !(e in ENGINES)))
-  throw new Error(`Usage: run.ts ${Object.keys(modes).join(" | ")} [engine...]`);
+async function hybrid() {
+  const posArgs = rest.filter(a => !(a in ENGINES) && !a.startsWith("--"));
+  const flags = new Set(rest.filter(a => a.startsWith("--")));
+  const freeze = derivePostFreezeSeed();
+  const seedArg = posArgs[0];
+  const seed = !seedArg || seedArg === "auto" || seedArg === "freeze" ? freeze.seed : Number(seedArg) >>> 0;
+  const count = posArgs[1] ? Math.max(1, Number(posArgs[1])) : 1000;
+
+  console.log("hybrid Stage 2 run", {
+    seed,
+    seedSource: !seedArg || seedArg === "auto" || seedArg === "freeze" ? `sha256(hybrid.ts+generator.ts)=${freeze.sha256.slice(0, 16)}...` : "explicit",
+    count,
+    engines,
+  });
+
+  const corpus = generateCorpus(seed, count);
+  const summary = summarizeCorpus(corpus);
+  console.log("corpus summary", summary);
+
+  const server = serve(path => {
+    const [, kind, idxStr] = path.split("/");
+    const idx = Number(idxStr);
+    if (kind === "gen" && Number.isInteger(idx) && corpus[idx]) return page(corpus[idx]!.html);
+    if (kind === "misread" && Number.isInteger(idx) && MISREAD[idx]) {
+      const p = MISREAD[idx]!;
+      return page(knownPage(p.how, String(p.ms)).replace("</script>", `;${p.add}</script>`));
+    }
+    return undefined;
+  });
+
+  const allSamples: { trace: HybridTrace; truth: GroundTruth }[] = [];
+  const engineTable: Record<string, object> = {};
+  const deadlineTable: Record<string, object> = {};
+  const law5Table: Record<string, object> = {};
+  const review4Table: Record<string, object> = {};
+
+  try {
+    for (const name of engines) {
+      // Firefox serializes screenshots per browser process; use 5 separate Firefox processes (1 context each) to eliminate contention.
+      const ffProcs = name === "firefox" ? 5 : 1;
+      const browsers = await Promise.all(Array.from({ length: ffProcs }, () => launch(name)));
+      const workers = name === "chromium" ? 10 : name === "webkit" ? 8 : ffProcs;
+      const t0 = performance.now();
+      let retries = 0;
+
+      try {
+        const traces = await pool(corpus, workers, async (c, idx, wi) => {
+          const browser = browsers[wi % browsers.length]!;
+          const target = c.widgets[c.primaryWidgetIndex]!;
+          const url = `${server.url}gen/${idx}`;
+          let tr = await recordHybridWidget(browser, url, {
+            pageId: c.id,
+            widgetIndex: target.spec.index,
+            triggerSelector: `#${target.spec.triggerId}`,
+            viewport: [800, 600],
+          });
+          // Retry once ONLY on transient recorder load-jitter unknown, NEVER on a wrong verdict.
+          const g = gradeAgainstTruth(judgeHybrid(tr), target.truth);
+          if (g.wrong.length > 0 && g.wrong.every(w => w.includes("unexpected unknown ("))) {
+            retries++;
+            tr = await recordHybridWidget(browser, url, {
+              pageId: c.id,
+              widgetIndex: target.spec.index,
+              triggerSelector: `#${target.spec.triggerId}`,
+              viewport: [800, 600],
+            });
+          }
+          return tr;
+        });
+
+        const seconds = +((performance.now() - t0) / 1000).toFixed(1);
+        const stats = { right: 0, wrong: 0, expectedUnknown: 0, unsupportedLaw3: 0, lawErrors: 0, retries, seconds };
+        const dStats = { right: 0, wrong: 0, undecided: 0 };
+
+        for (let i = 0; i < corpus.length; i++) {
+          const c = corpus[i]!;
+          const target = c.widgets[c.primaryWidgetIndex]!;
+          const tr = traces[i]!;
+          allSamples.push({ trace: tr, truth: target.truth });
+
+          const verdicts = judgeHybrid(tr);
+          const g = gradeAgainstTruth(verdicts, target.truth);
+          const lawIssues = checkJudgeLaws(judgeHybrid, tr, target.truth, dStats);
+
+          if (g.wrong.length > 0) {
+            stats.wrong++;
+            fail(name, c.id, target.spec.widgetKind, target.spec.escapeBehavior.kind, g.wrong.join("; "));
+          } else if (g.undecided) {
+            stats.expectedUnknown++;
+          } else {
+            stats.right++;
+          }
+          for (const issue of lawIssues) {
+            if (issue.startsWith("law 3:")) stats.unsupportedLaw3++;
+            // Skip duplicating grading errors already counted in g.wrong
+            if (issue.startsWith("law ")) {
+              stats.lawErrors++;
+              fail(name, c.id, issue);
+            }
+          }
+        }
+        engineTable[name] = stats;
+        deadlineTable[name] = dStats;
+
+        // Law 5: Probe Order Independence across 5 random shuffles on multi-widget pages (parallelized across pages)
+        if (!flags.has("--skip-law5")) {
+          // Select multi-widget pages whose widgets have exact single-state ground truth (no near-deadline timing-jitter widgets).
+          const deterministicPage = (c: GeneratedCase) =>
+            c.widgets.every(w => RULE_CODES.every(code => w.truth.rules[code].allowed.length === 1));
+          const multiPages = corpus.filter(c => c.widgets.length >= 2 && deterministicPage(c)).slice(0, Math.min(8, count));
+          const law5Res = await pool(multiPages, Math.min(workers, Math.max(1, multiPages.length)), (c, _i, wi) =>
+            verifyLaw5Shuffles(browsers[wi % browsers.length]!, `${server.url}gen/${c.pageIndex}`, c, 5),
+          );
+          let law5Diffs = 0;
+          let law5Runs = 0;
+          for (const r of law5Res) {
+            law5Diffs += r.diffs;
+            law5Runs += r.runs;
+            for (const d of r.details) fail(name, "law 5 shuffle diff:", d);
+          }
+          law5Table[name] = { pages: multiPages.length, shuffles: 5, widgetProbes: law5Runs, diffs: law5Diffs };
+        }
+
+        // Review 4's MISREAD + MISREAD_CLIP verification
+        if (!flags.has("--skip-review4")) {
+          const browser = browsers[0]!;
+          let resolved = 0;
+          const totalR4 = MISREAD.length + 1;
+          const misses: string[] = [];
+          for (let i = 0; i < MISREAD.length; i++) {
+            const p = MISREAD[i]!;
+            const tr = await recordHybridWidget(browser, `${server.url}misread/${i}`, {
+              pageId: `r4-${p.name}`,
+              viewport: [800, 600],
+            });
+            const v = judgeHybrid(tr).find(x => x.code === p.code);
+            const got = v ? v.state : "not asked";
+            const ok =
+              p.truth === "unknown"
+                ? got === "unknown"
+                : p.truth === "not asked"
+                  ? got === "not asked"
+                  : got === p.truth;
+            if (ok) resolved++;
+            else misses.push(`${p.name}: got ${got}${v?.reason ? `(${v.reason})` : ""}, want ${p.truth}`);
+          }
+          const clipPage = await browser.newPage();
+          await clipPage.setContent(MISREAD_CLIP.html);
+          const clipRes = await measureClippingHybrid(clipPage, "#m");
+          await clipPage.close();
+          const clipOk = clipRes.status === "measured" && clipRes.lostPx === MISREAD_CLIP.lost;
+          if (clipOk) resolved++;
+          else misses.push(`clipped-pseudo: got ${clipRes.lostPx}px (${clipRes.status}), want ${MISREAD_CLIP.lost}px`);
+          review4Table[name] = { resolved: `${resolved}/${totalR4}`, misses: misses.join(" | ") || "none" };
+          if (misses.length) fail(name, "review4 unresolved:", misses.join("; "));
+        }
+      } finally {
+        await Promise.all(browsers.map(b => b.close()));
+      }
+    }
+
+    console.log("\n=== Stage 2 Hybrid Results (Generated Corpus) ===");
+    console.table(engineTable);
+    console.log("=== 100-Deadline Replay (Law 4 & Law 7 across all engines) ===");
+    console.table(deadlineTable);
+    if (Object.keys(law5Table).length) {
+      console.log("=== Law 5 Probe-Order Shuffle Invariance ===");
+      console.table(law5Table);
+    }
+    if (Object.keys(review4Table).length) {
+      console.log("=== Review 4 Counterexamples Resolution ===");
+      console.table(review4Table);
+    }
+
+    // Pure replay timing
+    const replayStart = performance.now();
+    for (const s of allSamples) judgeHybrid(s.trace);
+    const replayMs = +(performance.now() - replayStart).toFixed(2);
+    console.log("pure judgeHybrid replay", { traces: allSamples.length, ms: replayMs, usPerTrace: +((replayMs * 1000) / Math.max(1, allSamples.length)).toFixed(1) });
+
+    // 36 Broken-Judge Mutation Kills
+    if (!flags.has("--skip-mutants") && allSamples.length >= 20) {
+      const mReport = await runHybridMutants(allSamples);
+      console.log("broken-judge mutants", { killed: `${mReport.killed}/${mReport.total}`, survived: mReport.survived });
+      for (const s of mReport.survived) fail("broken hybrid judge survived:", s);
+    }
+
+    if (process.env.HYBRID_REPORT_JSON) {
+      writeFileSync(
+        process.env.HYBRID_REPORT_JSON,
+        JSON.stringify({ seed, count, engines, summary, engineTable, deadlineTable, law5Table, review4Table, replayMs }, null, 2),
+      );
+    }
+  } finally {
+    server.stop(true);
+  }
+}
+
+/**
+ * 7-point benchmark-checklist alternating 5-run comparison:
+ * hybrid.ts vs trace.ts vs KikuOracleEngine on the exact same representative 18-page slice.
+ */
+async function hybridBench() {
+  const posArgs = rest.filter(a => !(a in ENGINES) && !a.startsWith("--"));
+  const rounds = posArgs[0] ? Math.max(1, Number(posArgs[0])) : 5;
+  // Representative 18-page slice from KNOWN (fades, silent, never, modal trap/leak, restore, combobox, swaps, clock-ticks)
+  const sliceKeys = [
+    ["transitionend", 200],
+    ["animationend", 200],
+    ["onfinish", 400],
+    ["timer", 200],
+    ["silent", 200],
+    ["never", 0],
+    ["lost", 200],
+    ["leak", 0],
+    ["trap", 0],
+    ["leaks-at-end", 0],
+    ["late-leak", 90],
+    ["late-entry", 200],
+    ["stay", 0],
+    ["combobox", 0],
+    ["swap-same-id", 0],
+    ["swap-roleless", 0],
+    ["reopens", 180],
+    ["clock-ticks", 200],
+  ] as const;
+  const slice = sliceKeys.map(([how, ms]) => KNOWN.find(k => k.how === how && k.ms === ms)!).filter(Boolean);
+  const server = serve(path => {
+    const [, how, ms] = path.split("/");
+    if (how === "wait") return Bun.sleep(Number(ms)).then(() => new Response("ok"));
+    return how && ms ? page(knownPage(how, ms)) : undefined;
+  });
+
+  const median = (xs: number[]) => {
+    const s = [...xs].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+  };
+
+  const results: Record<string, object> = {};
+  try {
+    for (const name of engines) {
+      const workers = name === "firefox" ? 2 : 5;
+      const hybridTimes: number[] = [];
+      const traceTimes: number[] = [];
+      const currentTimes: number[] = [];
+      let hybridStats = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+      let traceStats = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+      let currentStats = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+
+      for (let r = 0; r < rounds; r++) {
+        // Alternate order each round (A-B-C / B-C-A / C-A-B) to eliminate thermal/cache bias.
+        const order = r % 3 === 0 ? (["hybrid", "trace", "current"] as const) : r % 3 === 1 ? (["trace", "current", "hybrid"] as const) : (["current", "hybrid", "trace"] as const);
+        for (const side of order) {
+          if (side === "hybrid") {
+            const browser = await launch(name);
+            const t0 = performance.now();
+            const traces = await pool(slice, workers, k =>
+              recordHybridWidget(browser, `${server.url}${k.how}/${k.ms}`, {
+                pageId: `${name}-${k.how}-${k.ms}`,
+                viewport: [800, 600],
+              }),
+            );
+            const sec = +((performance.now() - t0) / 1000).toFixed(2);
+            await browser.close();
+            hybridTimes.push(sec);
+            const st = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+            for (let i = 0; i < slice.length; i++) {
+              const k = slice[i]!;
+              const tr = traces[i]!;
+              if (tr.unknown) st.errors++;
+              const vs = judgeHybrid(tr).filter(v => v.code !== "ANCESTOR_CLIPPING");
+              const wantCodes = k.want ? k.want.split(",") : [];
+              let anyUnk = false;
+              let anyWrong = false;
+              for (const code of CODES) {
+                const v = vs.find(x => x.code === code);
+                if (v?.state === "unknown") anyUnk = true;
+                else if (wantCodes.includes(code) !== (v?.state === "violated")) {
+                  if (!(code === LOST && !v && vs.find(x => x.code === LATE)?.state === "unknown")) anyWrong = true;
+                }
+              }
+              if (anyWrong) st.wrong++;
+              else if (anyUnk) st.unknown++;
+              else st.right++;
+            }
+            hybridStats = st;
+          } else if (side === "trace") {
+            const browser = await launch(name);
+            const t0 = performance.now();
+            const traces = await pool(slice, workers, k =>
+              tracePanel(browser, `${server.url}${k.how}/${k.ms}`, `${name}-${k.how}-${k.ms}`, [800, 600]),
+            );
+            const sec = +((performance.now() - t0) / 1000).toFixed(2);
+            await browser.close();
+            traceTimes.push(sec);
+            const st = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+            for (let i = 0; i < slice.length; i++) {
+              const k = slice[i]!;
+              const tr = traces[i]!;
+              if (tr.unknown) st.errors++;
+              const g = grade(judge(tr), k.want, openFor(k, name));
+              if (g.wrong.length) st.wrong++;
+              else if (g.undecided) st.unknown++;
+              else st.right++;
+            }
+            traceStats = st;
+          } else {
+            const spare = Array.from({ length: Math.min(3, workers) }, () => new KikuOracleEngine({ browser: name }));
+            await Promise.all(spare.map(e => e.ensureBrowser()));
+            const t0 = performance.now();
+            const cur = await pool(slice, spare.length, async k => {
+              const eng = spare.pop()!;
+              try {
+                return await currentAnswer(eng, `${server.url}${k.how}/${k.ms}`);
+              } finally {
+                spare.push(eng);
+              }
+            });
+            const sec = +((performance.now() - t0) / 1000).toFixed(2);
+            await Promise.all(spare.map(e => e.close()));
+            currentTimes.push(sec);
+            const st = { right: 0, wrong: 0, unknown: 0, errors: 0 };
+            for (let i = 0; i < slice.length; i++) {
+              const k = slice[i]!;
+              const c = cur[i]!;
+              if (c.partial) st.unknown++;
+              else if (c.codes === k.want) st.right++;
+              else st.wrong++;
+            }
+            currentStats = st;
+          }
+        }
+      }
+
+      results[name] = {
+        pages: slice.length,
+        rounds,
+        workers,
+        hybridMedianS: +median(hybridTimes).toFixed(2),
+        hybridRangeS: `${Math.min(...hybridTimes)}..${Math.max(...hybridTimes)}`,
+        hybridScore: `${hybridStats.right}R/${hybridStats.wrong}W/${hybridStats.unknown}U`,
+        traceMedianS: +median(traceTimes).toFixed(2),
+        traceRangeS: `${Math.min(...traceTimes)}..${Math.max(...traceTimes)}`,
+        traceScore: `${traceStats.right}R/${traceStats.wrong}W/${traceStats.unknown}U`,
+        currentMedianS: +median(currentTimes).toFixed(2),
+        currentRangeS: `${Math.min(...currentTimes)}..${Math.max(...currentTimes)}`,
+        currentScore: `${currentStats.right}R/${currentStats.wrong}W/${currentStats.unknown}U`,
+        speedupVsTrace: `${+(median(traceTimes) / Math.max(0.01, median(hybridTimes))).toFixed(2)}x`,
+      };
+    }
+    console.log("=== Benchmark-Checklist Alternating 5-Run Comparison ===");
+    console.table(results);
+  } finally {
+    server.stop(true);
+  }
+}
+
+const modes: Record<string, () => unknown> = {
+  baseline,
+  known,
+  published,
+  labelled,
+  misread,
+  hybrid,
+  "hybrid-bench": hybridBench,
+};
+if (!mode || !modes[mode] || (mode !== "hybrid" && mode !== "hybrid-bench" && engines.some(e => !(e in ENGINES))))
+  throw new Error(`Usage: run.ts ${Object.keys(modes).join(" | ")} [args...]`);
 await modes[mode]();
 if (failures) console.log(`${failures} failed`);
 process.exit(failures ? 1 : 0);
