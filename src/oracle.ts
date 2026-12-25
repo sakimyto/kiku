@@ -3911,10 +3911,30 @@ export class KikuOracleEngine {
         let openedViaKeyboard = false;
         let nonNativeKeyboardFailed: { tag: string; role: string } | null = null;
 
+        const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
+        const scrollTriggerIntoViewIfNeeded = async () => {
+          if (remaining() <= 0 || !(await onWidgetDocument())) return;
+          const scrolled = await trigger
+            .scrollIntoViewIfNeeded({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) })
+            .then(() => true, () => false);
+          if (scrolled || !(await onWidgetDocument())) return;
+          await page
+            .evaluate((sel) => {
+              const el = window.__kikuProbe.queryComposed(sel);
+              if (!(el instanceof HTMLElement)) return;
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 && r.height === 0) return;
+              if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) {
+                el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+              }
+            }, w.triggerSelector)
+            .catch(() => {});
+        };
+
         // Verify keyboard activation (Enter / Space) on non-native focusable overlay triggers
         // (e.g. <div role="button" tabindex="0">). Flagged ONLY if click() later opens the panel (0% FP).
         if (overlay && w.kind !== "combobox" && isPrimary && !before?.disabled && remaining() > 0) {
-          const nonNative = await page.evaluate((sel) => {
+          const nonNativeCandidate = await page.evaluate((sel) => {
             const el = window.__kikuProbe.queryComposed(sel);
             if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
             const tag = el.tagName;
@@ -3935,15 +3955,22 @@ export class KikuOracleEngine {
               el.hasAttribute("aria-controls") ||
               el.hasAttribute("popovertarget");
             if (role !== "button" && !hasPopup) return null;
-            el.focus();
-            if (!window.__kikuProbe.isDeepActive(sel)) return null;
-            return {
-              tag: tag.toLowerCase(),
-              role: role || tag.toLowerCase(),
-              scrollX: window.scrollX,
-              scrollY: window.scrollY,
-            };
+            return { tag: tag.toLowerCase(), role: role || tag.toLowerCase() };
           }, w.triggerSelector);
+
+          if (nonNativeCandidate) {
+            await scrollTriggerIntoViewIfNeeded();
+            if (!(await onWidgetDocument())) return;
+          }
+          const nonNative = nonNativeCandidate
+            ? await page.evaluate(({ sel, tag, role }) => {
+                const el = window.__kikuProbe.queryComposed(sel);
+                if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return null;
+                el.focus({ preventScroll: true });
+                if (!window.__kikuProbe.isDeepActive(sel)) return null;
+                return { tag, role, scrollX: window.scrollX, scrollY: window.scrollY };
+              }, { sel: w.triggerSelector, ...nonNativeCandidate })
+            : null;
 
           if (nonNative) {
             const checkOpen = () =>
@@ -3989,7 +4016,7 @@ export class KikuOracleEngine {
                 const refocused = await page.evaluate((sel) => {
                   const el = window.__kikuProbe.queryComposed(sel);
                   if (!(el instanceof HTMLElement)) return false;
-                  if (!window.__kikuProbe.isDeepActive(sel)) el.focus();
+                  if (!window.__kikuProbe.isDeepActive(sel)) el.focus({ preventScroll: true });
                   return window.__kikuProbe.isDeepActive(sel);
                 }, w.triggerSelector);
                 if (refocused) {
@@ -4054,29 +4081,39 @@ export class KikuOracleEngine {
             }
             // macOS WebKit blurs native buttons/links on mousedown, hiding Escape focus restoration; activate via keyboard instead.
             const target = { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind };
-            const focusedTrigger = await page.evaluate(({ sel, adapter, kind }) => {
+            const canKeyboardActivate = await page.evaluate((sel) => {
               const el = window.__kikuProbe.queryComposed(sel);
               if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
-              const isNativeClickable =
+              return (
                 el.tagName === "BUTTON" ||
                 el.matches("a[href]") ||
                 el.tagName === "SUMMARY" ||
-                (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type));
-              if (!isNativeClickable) return false;
-              el.focus();
-              if (!window.__kikuProbe.isDeepActive(sel)) return false;
-              const win = window as unknown as {
-                __kikuEnterClickSeen?: boolean;
-                __kikuEnterClickTarget?: HTMLElement;
-                __kikuEnterClickHandler?: () => void;
-              };
-              win.__kikuEnterClickSeen = false;
-              win.__kikuEnterClickTarget = el;
-              const onClick = () => { win.__kikuEnterClickSeen = true; };
-              win.__kikuEnterClickHandler = onClick;
-              el.addEventListener("click", onClick, { capture: true, once: true });
-              return { wasOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind) };
-            }, target);
+                (el.tagName === "INPUT" && /^(?:button|submit|reset|image)$/i.test((el as HTMLInputElement).type))
+              );
+            }, w.triggerSelector);
+            if (canKeyboardActivate) {
+              await scrollTriggerIntoViewIfNeeded();
+              if (!(await onWidgetDocument())) return;
+            }
+            const focusedTrigger = canKeyboardActivate
+              ? await page.evaluate(({ sel, adapter, kind }) => {
+                  const el = window.__kikuProbe.queryComposed(sel);
+                  if (!(el instanceof HTMLElement) || el.closest(':disabled, [inert], [aria-disabled="true"]')) return false;
+                  el.focus({ preventScroll: true });
+                  if (!window.__kikuProbe.isDeepActive(sel)) return false;
+                  const win = window as unknown as {
+                    __kikuEnterClickSeen?: boolean;
+                    __kikuEnterClickTarget?: HTMLElement;
+                    __kikuEnterClickHandler?: () => void;
+                  };
+                  win.__kikuEnterClickSeen = false;
+                  win.__kikuEnterClickTarget = el;
+                  const onClick = () => { win.__kikuEnterClickSeen = true; };
+                  win.__kikuEnterClickHandler = onClick;
+                  el.addEventListener("click", onClick, { capture: true, once: true });
+                  return { wasOpen: window.__kikuProbe.isStillOpen(sel, adapter, kind) };
+                }, target)
+              : false;
             if (focusedTrigger) {
               let enterClickSeen = false;
               try {
@@ -4106,7 +4143,7 @@ export class KikuOracleEngine {
                       const el = window.__kikuProbe.queryComposed(sel);
                       if (!(el instanceof HTMLElement) || el !== win.__kikuEnterClickTarget || win.__kikuEnterClickSeen ||
                           (!wasOpen && window.__kikuProbe.isStillOpen(sel, adapter, kind))) return false;
-                      el.focus();
+                      el.focus({ preventScroll: true });
                       return window.__kikuProbe.isDeepActive(sel);
                     }, activation).catch(() => false);
                     if (retry) {
@@ -4151,7 +4188,7 @@ export class KikuOracleEngine {
                   (el.form && el.type !== "button") ||
                   el.closest(':disabled, [inert], [aria-disabled="true"]')
                 ) return false;
-                el.focus();
+                el.focus({ preventScroll: true });
                 return window.__kikuProbe.isDeepActive(sel);
               }, w.triggerSelector).catch(() => false);
               if (!canUseSpace || !(await onWidgetDocument()) || remaining() <= 20) return;
@@ -4167,7 +4204,6 @@ export class KikuOracleEngine {
               return;
             }
           }
-          const clickTimeoutMs = Math.max(500, Math.min(1000, Math.floor(budgetMs * 0.1)));
           const retryWebKitClick = activeBrowser === "webkit" && process.platform === "darwin";
           const guardTimeout = (activeBrowser === "firefox" && (overlay || checkTabArrow)) ||
             (activeBrowser === "webkit" && (w.kind === "combobox" || checkTabArrow));

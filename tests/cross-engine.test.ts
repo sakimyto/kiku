@@ -1538,3 +1538,159 @@ test("macOS WebKit leaves focus in a menu opened by Enter without a click", asyn
     server.stop(true);
   }
 }, 20_000);
+
+for (const browser of engines) {
+  test(`${browser}: keyboard overlay activation scrolls offscreen triggers into view without hiding real viewport clipping`, async () => {
+    if (!existsSync(playwright[browser].executablePath())) {
+      if (process.env.CI_ALL_ENGINES === "1") throw new Error(`${browser} executable missing under CI_ALL_ENGINES=1`);
+      return;
+    }
+    const baseStyle = `
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+      button, [role="button"] { display: inline-flex; align-items: center; justify-content: center; min-width: 120px; min-height: 48px; padding: 10px 14px; background: #111; color: #fff; border: 1px solid #111; cursor: pointer; }
+      button:focus, button:focus-visible, [role="button"]:focus, [role="button"]:focus-visible { outline: 3px solid #005fcc; outline-offset: 2px; }
+      [role="menu"] { display: grid; gap: 6px; width: 220px; padding: 8px; border: 1px solid #111; background: #fff; color: #111; }
+      [role="menu"][hidden] { display: none; }
+      [role="menuitem"] { min-height: 44px; background: #fff; color: #111; }
+      [popover] { padding: 12px; border: 1px solid #111; background: #fff; color: #111; }
+    `;
+    const menuScript = `
+      for (const root of document.querySelectorAll("[data-menu-root]")) {
+        const trigger = root.querySelector("[aria-haspopup='menu']");
+        const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+        const items = [...menu.querySelectorAll("[role='menuitem']")];
+        const highlight = (idx) => {
+          items.forEach((it, i) => { it.tabIndex = i === idx ? 0 : -1; });
+          items[idx].focus({ preventScroll: true });
+        };
+        const toggle = () => {
+          const open = menu.hidden;
+          menu.hidden = !open;
+          trigger.setAttribute("aria-expanded", String(open));
+          if (open) highlight(0);
+        };
+        trigger.addEventListener("click", toggle);
+        if (trigger.tagName !== "BUTTON") {
+          trigger.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+          });
+        }
+        items.forEach((it, i) => it.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            menu.hidden = true;
+            trigger.setAttribute("aria-expanded", "false");
+            trigger.focus({ preventScroll: true });
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            highlight((i + 1) % items.length);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            highlight((i + items.length - 1) % items.length);
+          }
+        }));
+      }
+    `;
+    const makeScrolledMenuPage = (opts: { smooth?: boolean; nonNative?: boolean }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scrolled Menu</title><style>
+      ${opts.smooth ? "html { scroll-behavior: smooth; }" : ""}
+      ${baseStyle}
+      .wrap { padding: 24px; }
+      .top-band { margin-top: 180px; }
+      .spacer { height: 3200px; }
+      .lower-spacer { height: 420px; }
+    </style></head><body><main class="wrap">
+      <div class="top-band" data-menu-root>
+        ${opts.nonNative
+          ? `<div id="draft-trigger" role="button" tabindex="0" aria-haspopup="menu" aria-controls="draft-menu" aria-expanded="false">Draft actions</div>`
+          : `<button id="draft-trigger" type="button" aria-haspopup="menu" aria-controls="draft-menu" aria-expanded="false">Draft actions</button>`}
+        <div id="draft-menu" role="menu" aria-label="Draft actions" hidden>
+          <button type="button" role="menuitem" tabindex="-1">Duplicate</button>
+          <button type="button" role="menuitem" tabindex="-1">Archive</button>
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <button id="bottom-pop-trigger" type="button" popovertarget="bottom-pop" aria-controls="bottom-pop" aria-expanded="false">Choose topics</button>
+      <div id="bottom-pop" popover="auto"><input type="search" autofocus aria-label="Filter topics"><button type="button">Apply</button></div>
+      <div class="lower-spacer"></div>
+      <div data-menu-root>
+        <button id="lower-trigger" type="button" aria-haspopup="menu" aria-controls="lower-menu" aria-expanded="false">Release actions</button>
+        <div id="lower-menu" role="menu" aria-label="Release actions" hidden>
+          <button type="button" role="menuitem" tabindex="-1">Rename</button>
+          <button type="button" role="menuitem" tabindex="-1">Move</button>
+        </div>
+      </div>
+      <div class="lower-spacer"></div>
+    </main><script>${menuScript}</script></body></html>`;
+
+    const makeClippedMenuPage = (kind: "top" | "left" | "bottom-edge") => {
+      const containerCss = kind === "bottom-edge"
+        ? "position: relative; margin: 740px 24px 1200px;"
+        : kind === "left"
+          ? "position: relative; margin: 40px 4px;"
+          : "position: relative; margin: 12px 24px;";
+      const menuCss = kind === "bottom-edge"
+        ? "position: absolute; top: 56px; left: 0;"
+        : kind === "left"
+          ? "position: absolute; top: 56px; left: -24px;"
+          : "position: absolute; top: -40px; left: 0;";
+      const bottomPopover = kind === "top"
+        ? `<div style="height: 3200px;"></div>
+           <button id="bottom-pop-trigger" type="button" popovertarget="bottom-pop" aria-controls="bottom-pop" aria-expanded="false">Choose topics</button>
+           <div id="bottom-pop" popover="auto"><input type="search" autofocus aria-label="Filter topics"><button type="button">Apply</button></div>`
+        : "";
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Clipped Menu ${kind}</title><style>
+        ${baseStyle}
+        .anchor { ${containerCss} }
+        #clipped-menu { ${menuCss} }
+      </style></head><body><main>
+        <div class="anchor" data-menu-root>
+          <button id="clipped-trigger" type="button" aria-haspopup="menu" aria-controls="clipped-menu" aria-expanded="false">Actions</button>
+          <div id="clipped-menu" role="menu" aria-label="Actions" hidden>
+            <button type="button" role="menuitem" tabindex="-1">Edit</button>
+            <button type="button" role="menuitem" tabindex="-1">Delete</button>
+          </div>
+        </div>
+        ${bottomPopover}
+      </main><script>${menuScript}</script></body></html>`;
+    };
+
+    const engine = new KikuOracleEngine({ browser });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        const html = path === "/scrolled-native-plain" ? makeScrolledMenuPage({})
+          : path === "/scrolled-native-smooth" ? makeScrolledMenuPage({ smooth: true })
+            : path === "/scrolled-non-native-smooth" ? makeScrolledMenuPage({ smooth: true, nonNative: true })
+              : path === "/true-top-clip" ? makeClippedMenuPage("top")
+                : path === "/true-left-clip" ? makeClippedMenuPage("left")
+                  : makeClippedMenuPage("bottom-edge");
+        return new Response(html, { headers: { "Content-Type": "text/html" } });
+      },
+    });
+    try {
+      for (const path of ["/scrolled-native-plain", "/scrolled-native-smooth", "/scrolled-non-native-smooth"]) {
+        const report = await engine.verify({ url: server.url.origin + path, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
+        const detail = JSON.stringify({ browser, path, partial: report.partialReasons, violations: report.violations });
+        expect(report.partial, detail).toBe(false);
+        expect(report.violations, detail).toEqual([]);
+      }
+      for (const [path, edgeKey] of [
+        ["/true-top-clip", "overflowTopPx"],
+        ["/true-left-clip", "overflowLeftPx"],
+        ["/true-bottom-edge-clip", "overflowBottomPx"],
+      ] as const) {
+        const report = await engine.verify({ url: server.url.origin + path, browser, viewports: ["1280x800"], timeoutBudgetMs: 12_000 });
+        const detail = JSON.stringify({ browser, path, partial: report.partialReasons, violations: report.violations });
+        expect(report.partial, detail).toBe(false);
+        const clip = report.violations.find(v => v.code === "VIEWPORT_CLIPPING");
+        expect(clip, detail).toBeDefined();
+        expect(Number(clip?.measured[edgeKey] ?? 0), detail).toBeGreaterThan(0);
+      }
+    } finally {
+      await engine.close();
+      server.stop(true);
+    }
+  }, 60_000);
+}
