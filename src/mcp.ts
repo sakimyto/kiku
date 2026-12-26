@@ -439,12 +439,15 @@ type RuntimeReport = KikuOracleReport | MultiRouteVerifyReport;
 type RuntimeBaseline = RouteBaseline | FindingBaseline;
 type Baseline = RuntimeBaseline | { static: StaticBaseline; runtime?: RuntimeBaseline };
 type Prior = { handle: string; baseline: Baseline };
+type SingleReplay = NonNullable<Parameters<KikuOracleEngine["verify"]>[1]>;
+type RouteReplay = NonNullable<Parameters<KikuOracleEngine["verifyRoutes"]>[3]>;
 type RememberedVerification = {
   tool: string;
   cwd: string;
   args: Record<string, unknown>;
   baseline?: Baseline;
-  replay?: Parameters<KikuOracleEngine["verify"]>[1];
+  replay?: SingleReplay;
+  routeReplay?: RouteReplay;
 };
 const recentVerifications = new WeakMap<KikuOracleEngine, Map<string, RememberedVerification>>();
 const maxRechecks = 64;
@@ -452,9 +455,17 @@ const maxRechecks = 64;
 function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerification,
   report?: RuntimeReport, handle?: string) {
   // Another visit can replace the engine's URL baseline before this handle is used.
-  if (report && !("routes" in report)) {
-    const checks = reportChecks.get(report);
-    if (checks) entry.replay = { scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
+  if (report) {
+    if ("routes" in report) {
+      entry.routeReplay = report.routes.map(({ url, report }) => {
+        const checks = reportChecks.get(report);
+        if (!checks) throw new Error("Cannot save a recheck with missing route evidence");
+        return { url, scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
+      });
+    } else {
+      const checks = reportChecks.get(report);
+      if (checks) entry.replay = { scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
+    }
   }
   const recent = recentVerifications.get(engine) ?? new Map<string, RememberedVerification>();
   recentVerifications.set(engine, recent);
@@ -756,6 +767,7 @@ export async function handleMcpRequest(
       if (args.remember === true || args.format === "changes") args = structuredClone(args);
       let prior: Prior | undefined;
       let replay: RememberedVerification["replay"];
+      let routeReplay: RememberedVerification["routeReplay"];
       if (typeof args.recheck === "string") {
         const entries = recentVerifications.get(engine);
         const entry = entries?.get(args.recheck);
@@ -764,6 +776,7 @@ export async function handleMcpRequest(
         }
         if (entry.baseline) prior = { handle: args.recheck, baseline: entry.baseline };
         replay = entry.replay;
+        routeReplay = entry.routeReplay;
         entries.delete(args.recheck);
         entries.set(args.recheck, entry);
         args = entry.args;
@@ -802,9 +815,9 @@ export async function handleMcpRequest(
               ...commonOpts,
               maxRoutes,
               seedRoutes: routesArg,
-            })
+            }, routeReplay)
           : routesArg !== undefined
-            ? await engine.verifyRoutes(url, routesArg, commonOpts)
+            ? await engine.verifyRoutes(url, routesArg, commonOpts, routeReplay)
             : await engine.verify({ url, ...commonOpts }, replay);
         return verificationResult(engine, name, id, args, commonOpts.contract, report, prior);
       }
@@ -872,9 +885,9 @@ export async function handleMcpRequest(
           contract: resolved,
         };
         const runtime = args.crawl === true
-          ? await engine.crawlAndVerify(url, { ...commonOpts, maxRoutes, seedRoutes: routesArg })
+          ? await engine.crawlAndVerify(url, { ...commonOpts, maxRoutes, seedRoutes: routesArg }, routeReplay)
           : routesArg !== undefined
-            ? await engine.verifyRoutes(url, routesArg, commonOpts)
+            ? await engine.verifyRoutes(url, routesArg, commonOpts, routeReplay)
             : await engine.verify({ url, ...commonOpts }, replay);
         return auditResult(engine, id, args, resolved, staticReport, runtime, prior);
       }
