@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Check light and dark text on the initial page and in opened panels at every requested viewport. Keep a failed dynamic check open when the text cannot be measured again.
+- Accept explicit `--theme`, `--design`, `--tokens` and `--contract` inputs to `verify`. Resolve CSS aliases across local imports and refresh MCP evidence after a palette edit.
+- Include contrast repair candidates in compact and changes replies. Check each failing background and the local value of CSS variables. Reserve room for repeat verification IDs in dense reports.
+
 ## [0.1.18] - 2026-12-24
 
 - Publish all changes prepared for `0.1.17` on npm, GitHub Releases, and the Official MCP Registry (`v0.1.17` was tagged at `e931918` and deployed to `kiku.sakimyto.com`, but its release workflow hit the 45-minute job timeout before npm publication).

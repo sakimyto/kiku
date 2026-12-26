@@ -164,6 +164,16 @@ npx kiku verify http://localhost:5173 --cmd "npm run dev" --block-mutations alwa
 
 `--budget <ms>` は 1 ルートあたりの検査予算です。出力は JSON が既定で、端末向けの `--format pretty` とコードスキャン向けの `--format sarif` も使えます。操作可能な要素を実際に動かし、フォーカス、はみ出し、コントラスト、タップ領域などを測ります。
 
+### 既存の CSS でダークモードのカートを再検査する
+
+このソースからビルドした `KIKU_CLI` に、テーマを定義した CSS を渡します。`verify` でのデザイン入力は未リリースです。
+
+```sh
+node "$KIKU_CLI" verify http://127.0.0.1:5173/cart --theme src/app.css --viewports 1280x800,375x812 --manifest .kiku/manifest.json --block-mutations always --format compact
+```
+
+`steps` にクリックと `theme:dark` が並ぶ指摘を探します。`fix.token` が `var(--foreground)` なら、該当する文字の色にその値を指定し、同じコマンドを再実行します。`delta.fixed` に元の ID があるか、新たな指摘が出ていないかを確認してください。パネルが再び開かなければ修正の確認は保留です。[候補の選び方と再検査の手順](docs/migration-from-tailwind.md#recheck-contrast-across-themes)
+
 ## 動作環境と CI
 
 配布パッケージは Node.js 20 以上で動作します。CI では 8 脚マトリクス（Ubuntu Linux Node 20・22・24、macOS Node 20・24、Windows Node 20・22・24）で配布パッケージを検証し、Bun 1.4.5 で Ubuntu 全テストと macOS（macOS WebKit パリティ含む）・Windows 固有の回帰テストを実行、Ubuntu では Chromium・Firefox・WebKit の 3 エンジンも検証します。
