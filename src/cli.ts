@@ -691,7 +691,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
     "compare-url": value, "compare-html": value, "compare-report-html": value, viewports: value,
     browser: liveFlags.browser, "allow-redirects": bool },
   lift: { write: bool }, check: { ...staticFlags, ...reportFlags, fix: bool, "fix-dry-run": bool },
-  verify: { ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
+  verify: { ...contractFlags, ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
     "block-mutations": ["probe-only", "always"], routes: value,
     "before-url": value, "save-actions": value, "compare-actions": value },
   "probe-menu": { target: value, budget: value },
@@ -900,7 +900,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "      Use --confirm-consent only after explicit user consent to publish the exact post and GitHub username publicly and reuse the scenario in regression tests.",
         ...(await import("./ofp.ts")).betaDraftHelp,
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
-        "  kiku verify <url> [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
+        "  kiku verify <url> [--theme path] [--design path] [--tokens path] [--contract path] [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
         "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
         "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
@@ -1916,6 +1916,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
       const request = review?.prepareActionReview(url, beforeUrl, save, compare);
 
+      // A URL-only probe must never discover and execute a workspace contract.
+      const inputs = {
+        themeCssPath: getFlag(rest, "--theme"),
+        designMdPath: getFlag(rest, "--design"),
+        tokensJsonPath: getFlag(rest, "--tokens"),
+        contractPath: getFlag(rest, "--contract"),
+      };
+      const contract = Object.values(inputs).some(Boolean) ? await parseContractBoundary(inputs) : undefined;
+      const options = {
+        viewports: viewportsArg ? parseList(viewportsArg) : undefined,
+        manifestPath, storageStatePath, targetSelector, mode, blockMutations, acceptBaseline,
+        allowRedirects: hasFlag(rest, "--allow-redirects"),
+        timeoutBudgetMs, captureScreenshots, screenshotsDir, contract,
+      } satisfies Omit<import("./oracle.ts").VerifyOptions, "url">;
+
       return await withManagedServer(
         { url, command: cmdArg, cwd, timeoutMs: serverTimeoutMs },
         async () => {
@@ -1925,33 +1940,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             if (crawlMode || routesArg !== undefined) {
               const report = crawlMode
                 ? await engine.crawlAndVerify(url, {
-                    maxRoutes,
-                    seedRoutes: routesArg !== undefined ? parseList(routesArg) : undefined,
-                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-                    manifestPath,
-                    storageStatePath,
-                    targetSelector,
-                    mode,
-                    blockMutations,
-                    acceptBaseline,
-                    allowRedirects: hasFlag(rest, "--allow-redirects"),
-                    timeoutBudgetMs,
-                    captureScreenshots,
-                    screenshotsDir,
+                    ...options, maxRoutes, seedRoutes: routesArg !== undefined ? parseList(routesArg) : undefined,
                   })
-                : await engine.verifyRoutes(url, parseList(routesArg!), {
-                    viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-                    manifestPath,
-                    storageStatePath,
-                    targetSelector,
-                    mode,
-                    blockMutations,
-                    acceptBaseline,
-                    allowRedirects: hasFlag(rest, "--allow-redirects"),
-                    timeoutBudgetMs,
-                    captureScreenshots,
-                    screenshotsDir,
-                  });
+                : await engine.verifyRoutes(url, parseList(routesArg!), options);
               if (reportHtmlPath) {
                 const resolvedReport = resolve(reportHtmlPath);
                 const allIds = report.routes.flatMap((r) => r.report.violations.map((v) => v.id));
@@ -1974,23 +1965,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               return verificationExitCode(report.summary.passed, report.partial);
             }
 
-            const options: import("./oracle.ts").VerifyOptions = {
-              url,
-              viewports: viewportsArg ? parseList(viewportsArg) : undefined,
-              manifestPath,
-              storageStatePath,
-              targetSelector,
-              mode,
-              blockMutations,
-              acceptBaseline,
-              allowRedirects: hasFlag(rest, "--allow-redirects"),
-              timeoutBudgetMs,
-              captureScreenshots,
-              screenshotsDir,
-            };
             const report = request && review
-              ? await review.reviewActions(engine, options, request)
-              : await engine.verify(options);
+              ? await review.reviewActions(engine, { url, ...options }, request)
+              : await engine.verify({ url, ...options });
             if (reportHtmlPath) {
               const resolvedReport = resolve(reportHtmlPath);
               const rendered = generateAuditReportHtml({
