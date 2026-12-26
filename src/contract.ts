@@ -311,7 +311,7 @@ export function parseDesignMd(markdown: string): DesignMdTokens {
   return { colors, spacing, radius, typography };
 }
 
-type InkSource = Pick<ContractInk, "textToken" | "textVariable">;
+type InkSource = Pick<ContractInk, "textToken" | "textVariable" | "themeVariable">;
 
 export interface ThemeCssTokens {
   readonly lightColors: Record<string, string>;
@@ -324,6 +324,7 @@ export interface ThemeCssTokens {
   readonly textLineHeights: Record<string, number>;
   readonly detectedDefaultTheme?: "light" | "dark";
   readonly detectedThemeSwitchStrategy?: ThemeSwitchStrategy;
+  readonly detectedThemeClasses?: Readonly<Record<"light" | "dark", string>>;
   readonly textTokens?: Readonly<Record<string, Readonly<Record<string, InkSource>>>>;
 }
 
@@ -362,6 +363,7 @@ function cssThemeScopes(css: string) {
   const tailwind = new Map<string, string>();
   const overrides = new Map<string, Map<string, string>>();
   const strategies = new Set<ThemeSwitchStrategy>();
+  const classes = new Map<string, string>();
   const inline = new Set<string>();
   type Scope = { theme: string; inline?: boolean; strategy?: ThemeSwitchStrategy; vars: Map<string, string> };
   type Block = { media?: string; scopes: Scope[]; allowsRules: boolean };
@@ -426,13 +428,17 @@ function cssThemeScopes(css: string) {
       const theme = block.media ? (selector === ":root" ? block.media : undefined)
         : data?.[1] ?? data?.[2] ?? data?.[3] ?? cls?.[1] ?? cls?.[2];
       if (!theme || theme in Object.prototype) continue;
+      if (cls && (theme === "light" || theme === "dark")) classes.set(theme, cls[1] ? "theme-" + theme : theme);
       const vars = overrides.get(theme) ?? new Map<string, string>();
       overrides.set(theme, vars);
       block.scopes.push({ theme, vars, strategy: block.media ? "media" : data ? "data-theme" : "class" });
     }
   }
   const strategy = strategies.size === 1 ? [...strategies][0] : undefined;
-  return { root: new Map([...tailwind, ...root]), tailwind, inline, overrides, strategy };
+  const themeClasses = [...classes.values()].some(name => name.startsWith("theme-"))
+    ? { light: classes.get("light") ?? "theme-light", dark: classes.get("dark") ?? "theme-dark" }
+    : undefined;
+  return { root: new Map([...tailwind, ...root]), tailwind, inline, overrides, strategy, themeClasses };
 }
 
 function resolveCssValue(vars: ReadonlyMap<string, string>, value: string): string | undefined {
@@ -450,7 +456,7 @@ function resolveCssValue(vars: ReadonlyMap<string, string>, value: string): stri
 }
 
 export function parseTailwindThemeCss(css: string): ThemeCssTokens {
-  const { root, tailwind, inline, overrides, strategy } = cssThemeScopes(css);
+  const { root, tailwind, inline, overrides, strategy, themeClasses } = cssThemeScopes(css);
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
   const textSizes: Record<string, number> = Object.create(null);
@@ -485,16 +491,25 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       if (!prefixed && !/^(?:background|foreground|[\w-]+-foreground|ink-[\w-]+|surface(?:-[\w-]+)?|border)$/.test(name)) continue;
       const key = prefixed ? name.slice("color-".length) : name;
       if (!key || key in Object.prototype || (!prefixed && vars.has("color-" + name))) continue;
-      const value = resolveCssValue(vars, raw);
-      if (!value || !/^(?:white|black|transparent|#[\da-f]{3,8}|(?:rgba?|hsla?|oklch)\(.+\))$/i.test(value)) continue;
-      if (!prefixed) {
-        try { parseCssColor(value); } catch { continue; }
+      let value = resolveCssValue(vars, raw);
+      // A channel list is not a color until the surrounding function is applied.
+      const channels = value?.match(/^(rgba?|hsla?|oklch)\(\s*(var\(.+\))\s*\)$/i);
+      if (channels) {
+        const args = resolveCssValue(vars, channels[2]!);
+        if (!args) continue;
+        value = channels[1] + "(" + args + ")";
       }
+      if (!value || !/^(?:white|black|transparent|#[\da-f]{3,8}|(?:rgba?|hsla?|oklch)\(.+\))$/i.test(value)) continue;
+      try { parseCssColor(value); } catch { continue; }
       values[key] = value;
       if (classifyColorRole(key).bucket === "inks") {
         if (prefixed && tailwind.has(name)) {
           const alias = inline.has(name) && tailwind.get(name)?.match(/^var\(\s*(--[\w-]+)\s*\)$/);
-          tokens[key] = { textToken: `text-${key}`, ...(alias && { textVariable: alias[1] }) };
+          tokens[key] = {
+            textToken: `text-${key}`,
+            ...(!inline.has(name) && { themeVariable: "--" + name }),
+            ...(alias && { textVariable: alias[1] }),
+          };
         } else {
           tokens[key] = { textToken: `var(--${name})`, textVariable: "--" + name };
         }
@@ -530,6 +545,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     extraThemeColors, spacing, radius, textSizes, textSizeNames: [...textSizeNames], textLineHeights,
     detectedDefaultTheme: darkDefault ? "dark" : "light",
     detectedThemeSwitchStrategy: strategy,
+    detectedThemeClasses: themeClasses,
   };
 }
 
@@ -1587,6 +1603,8 @@ export async function parseContractBoundary(
   const themeSwitchStrategy: ThemeSwitchStrategy =
     contractInput.themeSwitchStrategy ?? themeCss.detectedThemeSwitchStrategy ?? "class";
 
+  const themeClasses = themeSwitchStrategy === "class" ? themeCss.detectedThemeClasses : undefined;
+
   const aesthetics: AestheticsContract = {
     enabled: contractInput.aesthetics?.enabled ?? true,
     maxSurfaceNestingDepth: contractInput.aesthetics?.maxSurfaceNestingDepth ?? 2,
@@ -1617,6 +1635,7 @@ export async function parseContractBoundary(
     themes,
     ...(defaultTheme === "dark" ? { defaultTheme } : {}),
     themeSwitchStrategy,
+    ...(themeClasses && { themeClasses }),
     surfaces,
     inks,
     borders,
@@ -1639,6 +1658,7 @@ export async function parseContractBoundary(
       themes,
       defaultTheme,
       themeSwitchStrategy,
+      ...(themeClasses && { themeClasses }),
       surfaces,
       inks,
       borders,

@@ -1756,7 +1756,8 @@ export class KikuOracleEngine {
     const activeBrowser = browser.browserType().name();
     // A finding belongs to the requested set of screens. The subset still
     // failing is evidence, and can shrink or grow without changing identity.
-    const screens = [...new Set(viewports.map(vp => vp.label))].sort().join(",");
+    const screenLabels = new Set(viewports.map(vp => vp.label));
+    const screens = [...screenLabels].sort().join(",");
     const deltaScope = createHash("sha256").update(JSON.stringify([
       activeBrowser, screens, new URL(options.url).hash, mode, blockMutations,
       !!options.allowRedirects, !!options.loopbackOnly, options.storageStatePath, options.contract?.contractHash, aesthetics,
@@ -2162,7 +2163,8 @@ export class KikuOracleEngine {
     const variableRatios = new WeakMap<OracleViolation["measured"], VariableRatios>();
     const inkVariables = new Set<string>();
     for (const themes of Object.values(options.contract?.visual.inks ?? {})) {
-      for (const { textVariable } of Object.values(themes)) {
+      for (const { textVariable, themeVariable } of Object.values(themes)) {
+        if (themeVariable) inkVariables.add(themeVariable);
         if (textVariable) inkVariables.add(textVariable);
       }
     }
@@ -3120,31 +3122,32 @@ export class KikuOracleEngine {
       const visual = options.contract?.visual;
       const defaultTheme = visual?.defaultTheme ?? "light";
       const canScanAltTheme = visual && visual.themes.some(t => t === "light") && visual.themes.some(t => t === "dark");
-      const baseTheme = canScanAltTheme ? await page.evaluate(({ strategy, fallback }) => {
+      const classes = visual?.themeClasses ?? { light: "light", dark: "dark" };
+      const baseTheme = canScanAltTheme ? await page.evaluate(({ strategy, fallback, classes }) => {
         const root = document.documentElement;
         if (strategy === "media") return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         if (strategy === "data-theme") {
           const active = root.getAttribute("data-theme");
           return active === "dark" || active === "light" ? active : fallback;
         }
-        if (root.classList.contains("dark") !== root.classList.contains("light")) {
-          return root.classList.contains("dark") ? "dark" : "light";
+        if (root.classList.contains(classes.dark) !== root.classList.contains(classes.light)) {
+          return root.classList.contains(classes.dark) ? "dark" : "light";
         }
         return fallback;
-      }, { strategy: visual.themeSwitchStrategy, fallback: defaultTheme }) : defaultTheme;
+      }, { strategy: visual.themeSwitchStrategy, fallback: defaultTheme, classes }) : defaultTheme;
       const altTheme = baseTheme === "dark" ? "light" : "dark";
 
       const initialColors = new Map<string, { key: string; signature: string }>();
       // A missing target, suppressed scan or unreadable background cannot prove a dynamic repair.
       const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
-        if (!canScanAltTheme && path[0] === "initial") return;
+        if (screenLabels.size === 1 && !canScanAltTheme && path[0] === "initial") return;
         if (!failed && !contrastRechecks.size) return;
         const theme = path.find(step => step.startsWith("theme:")) ?? "theme:" + baseTheme;
         const steps = path.filter(step => !step.startsWith("theme:"));
         const key = "contrast:" + createHash("sha256").update(JSON.stringify([vp.label, theme, steps, selector])).digest("hex");
-        if (measured && steps.length === 1 && steps[0] === "initial") {
-          // Identical initial text in both themes is a static finding. Removing
-          // that text is a valid edit. A revealed panel always needs its click.
+        if (screenLabels.size === 1 && measured && steps.length === 1 && steps[0] === "initial") {
+          // A single-screen static label can be deleted. On a responsive
+          // page matching colors in both themes tell us nothing about other widths.
           const signature = JSON.stringify([measured.color, measured.effectiveBg, measured.required]);
           const other = initialColors.get(selector);
           if (other && other.key !== key && other.signature === signature) {
@@ -3162,7 +3165,7 @@ export class KikuOracleEngine {
         candidates: readonly ComplexContrastCandidate[],
         statePath: readonly string[],
         emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void,
-        checks?: Map<string, boolean>
+        check?: (selector: string, failed: boolean) => void
       ) => {
         if (candidates.length === 0) return;
         const leftMs = remaining();
@@ -3196,7 +3199,7 @@ export class KikuOracleEngine {
         }
         for (const cand of candidates) {
           const result = evaluateComplexContrastCandidate(png, vp.width, vp.height, cand);
-          if (checks && result.status !== "skip") checkContrast(checks, statePath, cand.target.selector, result.status === "fail");
+          if (result.status !== "skip") check?.(cand.target.selector, result.status === "fail");
           if (result.status === "skip") {
             sample.totalSkippedComplexBg++;
           } else if (result.status === "fail") {
@@ -3225,16 +3228,20 @@ export class KikuOracleEngine {
       const recordContrastScan = async (
         scan: { findings: RawFinding[]; passedContrast?: string[]; complexCandidates: ComplexContrastCandidate[]; skippedComplexBackgroundCount: number },
         path: readonly string[], checks: Map<string, boolean>,
-        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void,
+        panels: readonly string[] = []
       ) => {
+        const evidencePath = [...path, ...panels];
+        const check = (selector: string, failed: boolean, measured?: RawFinding["measured"]) =>
+          checkContrast(checks, evidencePath, selector, failed, measured);
         sample.totalSkippedComplexBg += scan.skippedComplexBackgroundCount;
-        for (const selector of scan.passedContrast ?? []) checkContrast(checks, path, selector, false);
+        for (const selector of scan.passedContrast ?? []) check(selector, false);
         for (const f of scan.findings) {
-          if (f.code === "COMPUTED_CONTRAST_FAIL") checkContrast(checks, path, f.target.selector, true, f.measured);
+          if (f.code === "COMPUTED_CONTRAST_FAIL") check(f.target.selector, true, f.measured);
           emit(f, vp.label, path);
           await captureEvidence(f);
         }
-        await evaluateComplexCandidates(scan.complexCandidates, path, emit, checks);
+        await evaluateComplexCandidates(scan.complexCandidates, path, emit, check);
       };
       const contrastOpts = {
         normalTextMin: visual?.contrast.normalTextMin ?? 4.5,
@@ -3294,6 +3301,8 @@ export class KikuOracleEngine {
       const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
         if (!canScanAltTheme || !options.contract) return null;
         const strategy = options.contract.visual.themeSwitchStrategy;
+        const targetTheme = strategy === "class" ? classes[altTheme] : altTheme;
+        const curBaseTheme = strategy === "class" ? classes[baseTheme] : baseTheme;
         let hadAltClass = false;
         let hadBaseClass = false;
         let prevDataTheme: string | null = null;
@@ -3314,7 +3323,7 @@ export class KikuOracleEngine {
               root.classList.add(targetTheme);
               return { hadAlt, hadBase, old: null };
             },
-            { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme }
+            { strat: strategy, targetTheme, curBaseTheme }
           );
           hadAltClass = prev.hadAlt;
           hadBaseClass = prev.hadBase;
@@ -3337,7 +3346,7 @@ export class KikuOracleEngine {
                   if (hadBaseClass) root.classList.add(curBaseTheme);
                 }
               },
-              { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme, hadAltClass, hadBaseClass, prevDataTheme }
+              { strat: strategy, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }
             ).catch(() => {});
           }
         }
@@ -3870,7 +3879,8 @@ export class KikuOracleEngine {
         depth: number,
         observation: Observation,
         parentOverlay?: ParentOverlayContext,
-        activeTriggers: ReadonlySet<string> = new Set()
+        activeTriggers: ReadonlySet<string> = new Set(),
+        parentPanels: readonly string[] = []
       ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
         const speculative = !isDeclaredWidget(w);
@@ -4572,8 +4582,11 @@ export class KikuOracleEngine {
           }
         }
 
+        // Two different controls can occupy the same structural selector.
+        // Bind the evidence to the panels they actually opened, including parents.
+        const panels = [...parentPanels, JSON.stringify([w.kind, w.controls, inspection.panelSelector])];
         if (inspection.open) {
-          await recordContrastScan(inspection, statePath, observation.panelChecks, record);
+          await recordContrastScan(inspection, statePath, observation.panelChecks, record, panels);
 
           if (nonNativeKeyboardFailed) {
             const readableTriggerSel = await page.evaluate(
@@ -4613,7 +4626,7 @@ export class KikuOracleEngine {
                   window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
               );
-              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record);
+              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record, panels);
             });
           }
 
@@ -4637,7 +4650,7 @@ export class KikuOracleEngine {
             if (unseenRevealed.length > 0 && (await beforeAction("nested"))) {
               for (const child of unseenRevealed.slice(0, 3)) {
                 if (remaining() <= 250) break;
-                await probeWidget(child, statePath, depth + 1, observation, undefined, currentAncestors);
+                await probeWidget(child, statePath, depth + 1, observation, undefined, currentAncestors, panels);
                 if (!(await onWidgetDocument())) return;
                 visitedNestedWidgetIds.add(child.id);
               }
@@ -4972,7 +4985,7 @@ export class KikuOracleEngine {
                   role: panelRole,
                   adapter: w.adapter,
                   kind: w.kind,
-                }, currentAncestors);
+                }, currentAncestors, panels);
                 if (!(await onWidgetDocument())) return;
                 visitedNestedWidgetIds.add(child.id);
                 if (childRes?.parentClosed) {

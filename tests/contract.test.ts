@@ -102,3 +102,15 @@ test("nested selectors and conditional overrides never become the global theme",
   expect(visual.inks.primary?.dark?.raw).toBe("#eee");
   expect(visual.themeSwitchStrategy).toBe("media");
 });
+
+test("CSS color functions with channel variables do not discard the rest of the palette", async () => {
+  const { visual } = await parseContractBoundary({ themeCssContent: `:root {
+    --brand:220 20% 30%; --color-brand:hsl(var(--brand));
+    --rgb:1 2 3; --color-ink-subtle:rgb(var(--rgb));
+    --color-ink-missing:hsl(var(--missing)); --color-ink-main:#111;
+  }` });
+  expect(visual.inks.main?.light?.raw).toBe("#111");
+  expect(visual.inks.brand?.light?.raw).toBe("hsl(220 20% 30%)");
+  expect(visual.inks.subtle?.light?.rgba).toEqual({ r: 1, g: 2, b: 3, a: 1 });
+  expect(visual.inks.missing).toBeUndefined();
+});

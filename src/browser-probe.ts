@@ -3344,7 +3344,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const variableRatios = {};
               for (const name of opts?.inkVariables ?? []) {
                 const value = st.getPropertyValue(name).trim();
-                if (!value || !CSS.supports("color", value) || /^(?:currentcolor|inherit|initial|unset|revert)/i.test(value)) continue;
+                // An empty local value can mask a property present on the root.
+                if (!value && !getComputedStyle(document.documentElement).getPropertyValue(name)) continue;
+                variableRatios[name] = 0;
+                if (!CSS.supports("color", value) || /^(?:currentcolor|inherit|initial|unset|revert)/i.test(value)) continue;
                 const ink = parseRgba(value);
                 if (ink) variableRatios[name] = contrast(ink, bgRes.color);
               }

@@ -49,9 +49,12 @@ export function contrastRepair(
       if (!ink) continue;
       const token = ink.textToken ?? `text-ink-${key}`;
       const expected = contrastRatio(ink.rgba, bg.rgba);
-      const ratio = ink.textVariable
-        ? Math.min(expected, ratios.get(measured)?.[ink.textVariable] ?? 0)
-        : expected;
+      // Tailwind can omit an unused utility's property until the edit.
+      // A direct var() reference, by contrast, must already resolve.
+      const local = ratios.get(measured);
+      const actual = ink.textVariable ? local?.[ink.textVariable] ?? 0
+        : ink.themeVariable ? local?.[ink.themeVariable] ?? expected : expected;
+      const ratio = Math.min(expected, actual);
       if (ratio >= required) candidates.set(token, { token, ratio, distance: oklchDistance(fg.oklch, ink.oklch) });
     }
     const viable = intersect(byTheme.get(theme), candidates);
@@ -71,7 +74,7 @@ export function contrastRepair(
   }
   const light = byTheme.get("light");
   const dark = byTheme.get("dark");
-  if (byTheme.size !== 2 || !light || !dark || visual.themeSwitchStrategy !== "class") return;
+  if (byTheme.size !== 2 || !light || !dark || visual.themeSwitchStrategy !== "class" || visual.themeClasses) return;
   const a = rank(light)[0]!;
   const b = rank(dark)[0]!;
   if (!a.token.startsWith("text-ink-") || !b.token.startsWith("text-ink-")) return;

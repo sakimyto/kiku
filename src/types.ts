@@ -32,12 +32,15 @@ export interface ContractInk extends NormalizedColor {
   readonly textToken?: string;
   /** Custom property read at the element by a direct or inline color. */
   readonly textVariable?: string;
+  /** Tailwind emits this property when the utility is in use. */
+  readonly themeVariable?: string;
 }
 
 export interface VisualContract {
   readonly themes: readonly ThemeId[];
   readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy: ThemeSwitchStrategy;
+  readonly themeClasses?: Readonly<Record<"light" | "dark", string>>;
   readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly inks: Readonly<Record<string, Readonly<Record<string, ContractInk>>>>;
   readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;

@@ -93,6 +93,20 @@ test("hidden, disabled or unreachable text is not evidence of a theme repair", (
     expect((await verify()).delta?.fixed).toEqual(ids);
   }), 25000);
 
+async function changesClient(engine: KikuOracleEngine, design?: typeof contract) {
+  const { handleMcpRequest } = await import("../src/mcp.ts");
+  return async function call(args: Record<string, unknown>) {
+    const response = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "kiku_verify", arguments: args } }, design);
+    const result = response.result as { content: { text: string }[]; structuredContent: {
+      findings?: { id: string; occurrences: number; fix?: { token: string; ratio: number } }[];
+      recheck?: string; removed?: string[]; incomplete?: string[]; same?: boolean; errors?: number; warnings?: number;
+    } };
+    if (!result.structuredContent) throw Error(result.content[0]!.text);
+    return result.structuredContent;
+  };
+}
+
 test("one CSS variable clears the initial and revealed text in both themes through MCP", () =>
   withPage(async (engine, url, set) => {
     const css = `:root { --background:#fff; --foreground:#222; --muted-foreground:#767676 }
@@ -102,17 +116,7 @@ test("one CSS variable clears the initial and revealed text in both themes throu
     const design = await parseContractBoundary({ themeCssContent: css });
     const page = `<!doctype html><style>${css}</style><p id="summary">Order</p>${drawer}`;
     set(page);
-    const { handleMcpRequest } = await import("../src/mcp.ts");
-    async function call(args: Record<string, unknown>) {
-      const response = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name: "kiku_verify", arguments: args } }, design);
-      const result = response.result as { content: { text: string }[]; structuredContent: {
-        findings?: { id: string; occurrences: number; fix?: { token: string; ratio: number } }[];
-        recheck?: string; removed?: string[]; incomplete?: string[]; same?: boolean; errors?: number; warnings?: number;
-      } };
-      if (!result.structuredContent) throw Error(result.content[0]!.text);
-      return result.structuredContent;
-    }
+    const call = await changesClient(engine, design);
     const first = await call({ url, format: "changes", viewports: [desktop] });
     expect(first.findings).toHaveLength(2);
     const ids = first.findings!.map(f => f.id);
@@ -286,4 +290,89 @@ test("rechecks follow the same trigger across discovery order changes and reject
     const after = await verify();
     expect(after.delta?.fixed).toContain(issue.id);
     expect(issue.statePath).toContain("click(#show)");
+  }), 15000);
+
+test("a mobile-only failure in both themes needs a readable mobile recheck", () =>
+  withPage(async (engine, url, set) => {
+    const html = (rule: string) => `<!doctype html><style>
+      body { color:#111; background:white }
+      @media(max-width:600px){ #price { ${rule} } }
+    </style><p>Cart</p><p id="price">Order total</p>`;
+    for (const design of [contract, undefined]) {
+      const verify = () => engine.verify({ url, contract: design, viewports: [desktop, mobile] });
+      set(html("color:#ddd"));
+      const before = await verify();
+      const price = before.violations.find(v => v.target.selector === "#price")!;
+      expect(price.viewport).toBe(mobile);
+      set(html("display:none"));
+      const hidden = await verify();
+      expect(hidden.partialReasons).toContain("contrast-recheck-incomplete");
+      expect(hidden.delta).toBeUndefined();
+      set(html("color:#111"));
+      expect((await verify()).delta?.fixed).toContain(price.id);
+    }
+  }), 20000);
+
+test("an anonymous trigger at the same position cannot attest another panel's text", () =>
+  withPage(async (engine, url, set) => {
+    const page = (panel: string, color: string) => `<!doctype html>
+      <style>body {background:white} #price {color:${color}}</style>
+      <button aria-expanded="false" aria-controls="${panel}"
+        onclick="document.getElementById('${panel}').hidden=false;this.setAttribute('aria-expanded','true')">${panel}</button>
+      <section id="${panel}" hidden><p id="price">Total</p></section>`;
+    const call = await changesClient(engine);
+    set(page("order", "#ddd"));
+    const before = await call({ url, viewports: [desktop], format: "changes" });
+    expect(before.findings).toHaveLength(1);
+    set(page("shipping", "#111"));
+    const changed = await call({ recheck: before.recheck });
+    expect(changed.incomplete).toContain("contrast-recheck-incomplete");
+    expect(changed.removed).toBeUndefined();
+    expect(changed.recheck).toBeUndefined();
+    set(page("order", "#111"));
+    expect((await call({ recheck: before.recheck })).removed).toEqual([before.findings![0]!.id]);
+  }), 15000);
+
+test("prefixed theme classes drive the browser and start a separate comparison", () =>
+  withPage(async (engine, url, set) => {
+    const verify = async (name: string, initial: string) => {
+      const css = `:root { --foreground:#111 } .${name} { --foreground:#eee }
+        body { background:white; color:var(--foreground) }`;
+      set(`<!doctype html><html class="app ${initial}"><style>${css}</style><p id="price">Total</p></html>`);
+      const design = await parseContractBoundary({ themeCssContent: css });
+      return engine.verify({ url, contract: design, viewports: [desktop] });
+    };
+    const standard = await verify("dark", "");
+    const prefixed = await verify("theme-dark", "theme-light");
+    expect(standard.violations).toHaveLength(1);
+    expect(prefixed.violations).toHaveLength(1);
+    expect(prefixed.delta).toBeUndefined();
+    expect(prefixed.violations[0]!.statePath).toContain("theme:dark");
+    const fromDark = await verify("theme-dark", "theme-dark");
+    expect(fromDark.violations).toHaveLength(1);
+    expect(fromDark.violations[0]!.statePath).toContain("theme:dark");
+  }), 15000);
+
+test("ordinary Tailwind utilities reject a local override that leaves the label unreadable", () =>
+  withPage(async (engine, url, set) => {
+    const design = await parseContractBoundary({ themeCssContent: "@theme { --color-foreground:#111 }" });
+    const verify = () => engine.verify({ url, contract: design, viewports: [desktop] });
+    const page = (override: string, cls: string) => `<!doctype html><style>
+      :root { --color-foreground:#111 }
+      body { background:white;color:#eee }
+      #price { ${override} }
+      .text-foreground { color:var(--color-foreground) }
+    </style><p id="price" class="${cls}">Total</p>`;
+    for (const cls of ["", "text-foreground"]) {
+      set(page("--color-foreground:white", cls));
+      const issue = (await verify()).violations[0]!;
+      expect(issue.fixHint.contrast).toBeUndefined();
+    }
+    set(page("--color-foreground:initial", ""));
+    expect((await verify()).violations[0]!.fixHint.contrast).toBeUndefined();
+    set(page("", ""));
+    const candidate = (await verify()).violations[0]!.fixHint.contrast!;
+    expect(candidate.token).toBe("text-foreground");
+    set(page("", candidate.token));
+    expect((await verify()).violations).toEqual([]);
   }), 15000);
