@@ -6882,13 +6882,15 @@ export class KikuOracleEngine {
   async verifyRoutes(
     baseUrl: string,
     routes: readonly string[],
-    options?: Omit<VerifyOptions, "url">
+    options?: Omit<VerifyOptions, "url">,
+    replay?: ReadonlyMap<string, { scope: string; ids: readonly string[]; failed: readonly string[] }>
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
     const origin = requireHttpUrl(baseUrl).origin;
     const list = routes.length > 0 ? routes : ["/"];
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     const entries: MultiRouteVerifyEntry[] = [];
+    const freshReplay = { scope: "", ids: [] as readonly string[], failed: [] as readonly string[] };
     let routesFailed = 0;
     let totalErrors = 0;
     let totalWarnings = 0;
@@ -6904,7 +6906,7 @@ export class KikuOracleEngine {
       const routeStart = performance.now();
       let report: KikuOracleReport;
       try {
-        report = await this.verify({ ...options, url });
+        report = await this.verify({ ...options, url }, replay ? (replay.get(url) ?? freshReplay) : undefined);
         entries.push({ route, url, report });
       } catch (error) {
         // A failed visit is local to this route. Invalid configuration and internal errors still surface.
@@ -6964,7 +6966,8 @@ export class KikuOracleEngine {
     options?: Omit<VerifyOptions, "url"> & {
       readonly maxRoutes?: number;
       readonly seedRoutes?: readonly string[];
-    }
+    },
+    replay?: ReadonlyMap<string, { scope: string; ids: readonly string[]; failed: readonly string[] }>
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
     const parsedEntry = requireHttpUrl(entryUrl);
@@ -7000,6 +7003,7 @@ export class KikuOracleEngine {
     }
 
     const entries: MultiRouteVerifyEntry[] = [];
+    const freshReplay = { scope: "", ids: [] as readonly string[], failed: [] as readonly string[] };
     let routesFailed = 0;
     let totalErrors = 0;
     let totalWarnings = 0;
@@ -7010,7 +7014,7 @@ export class KikuOracleEngine {
       const routeStart = performance.now();
       let report: KikuOracleReport;
       try {
-        report = await this.verify({ ...verifyOpts, url });
+        report = await this.verify({ ...verifyOpts, url }, replay ? (replay.get(url) ?? freshReplay) : undefined);
         entries.push({ route, url, report });
       } catch (error) {
         if (!(error instanceof RouteNavigationError)) throw error;
