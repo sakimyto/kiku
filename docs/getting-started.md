@@ -36,7 +36,7 @@ Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--
 
 ### Verify theme changes from a source build
 
-Use `verify --theme src/app.css` to include the app's light and dark palettes. You can also pass `--design DESIGN.md`, `--tokens tokens.json` or `--contract kiku.contract.ts`. These `verify` flags are unreleased. Only pass trusted code to `--contract`. A URL alone does not load a contract file. Follow the [cart example](../README.md#recheck-a-dark-checkout-drawer-with-your-existing-css) to compare two runs.
+Use `verify --theme src/app.css` to include the app's light and dark palettes. You can also pass `--design DESIGN.md`, `--tokens tokens.json` or `--contract kiku.contract.ts`. These `verify` flags are unreleased. A missing file or a directory makes `verify` exit with code 2 before it starts a managed server. Only pass trusted code to `--contract`. A URL alone does not load a contract file. Follow the [cart example](../README.md#recheck-a-dark-checkout-drawer-with-your-existing-css) to compare two runs.
 
 ### Prepare optional beta feedback
 

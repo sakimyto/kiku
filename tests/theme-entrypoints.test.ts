@@ -59,6 +59,24 @@ test("verify takes explicit design inputs on one route, named routes and a crawl
     expect((await verify(["--theme", "theme.css", "--contract", "explicit.json"], 0)).passed).toBe(true);
   }), 30000);
 
+test("verify rejects every missing explicit input before starting a server or loading a contract", () =>
+  project(async (cwd, url) => {
+    const cli = join(import.meta.dir, "../src/cli.ts");
+    writeFileSync(join(cwd, "trap.ts"), 'throw new Error("unexpected execution")');
+    for (const [flag, path] of [["--theme", "missing.css"], ["--design", "absent.md"],
+      ["--tokens", "unknown.json"], ["--contract", "missing.ts"], ["--theme", "."]] as const) {
+      const args = flag === "--contract" ? [flag + "=" + path] : ["--contract", "trap.ts", flag, path];
+      const child = Bun.spawn([process.execPath, cli, "verify", url, "--cmd", "should-not-start", ...args],
+        { cwd, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      expect(code).toBe(2);
+      expect(out).toBe("");
+      expect(err).toContain(flag);
+      expect(err).toContain(path);
+      expect(err).not.toContain("unexpected execution");
+    }
+  }), 15000);
+
 test("MCP replays a changed nested CSS import without reusing stale evidence", () =>
   project(async (cwd, url) => {
     const engine = new KikuOracleEngine();

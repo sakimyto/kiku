@@ -9119,8 +9119,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     while (stack.length) {
       const node = stack.pop();
       if (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim()) return true;
-      if (!(node instanceof Element) || node.matches("script, style, template, [data-kiku-ignore]")) continue;
-      const children = node.localName === "slot" && node.assignedNodes
+      if (!(node instanceof Element) || node.matches("script, style, template, noscript, [data-kiku-ignore]")) continue;
+      if (node instanceof SVGElement && node.matches("title, desc, metadata, defs, symbol")) continue;
+      // Outside a shadow root a slot renders its ordinary children.
+      const children = node instanceof HTMLSlotElement && node.getRootNode() instanceof ShadowRoot
         ? node.assignedNodes({ flatten: true }) : (node.shadowRoot || node).childNodes;
       for (const child of children) stack.push(child);
     }
@@ -9138,25 +9140,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (!panel) return true;
     }
     const roots = collectShadowRoots(document);
-    const affectsText = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|font(?:-?size|-?weight|-?variation-?settings)?|(?:content-?)?visibility|display|opacity|--.+)$/i;
+    const textPaint = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|visibility|opacity)$/i;
+    const textLayout = /^(?:display|content-?visibility|--.+|font(?:-?size|-?weight|-?variation-?settings)?|(?:min-?|max-?)?(?:width|height|inline-?size|block-?size)|grid-?template-?(?:columns|rows))$/i;
     function pending(animation) {
       if (animation.playState !== "running" || !animation.playbackRate) return false;
       const effect = animation.effect;
       const target = effect?.target;
       if (!(target instanceof Element)) return false;
-      // Generated decorations animate independently of the label on their host.
-      if (effect.pseudoElement === "::before" || effect.pseudoElement === "::after") return false;
       if (panel && !composedContains(panel, target) && !composedContains(target, panel)) return false;
-      if (!containsContrastText(target)) return false;
+      // Fading a generated decoration leaves its label alone. Resizing the
+      // same box can change a container query that controls the label's ink.
+      const generated = effect.pseudoElement === "::before" || effect.pseudoElement === "::after";
+      const continuous = !Number.isFinite(effect.getComputedTiming().endTime);
+      function affectsText(key, value) {
+        if (textLayout.test(key)) return true;
+        if (generated) return false;
+        // A continuous pulse above zero never hides the label.
+        if (key === "opacity" && continuous) return Number(value) === 0;
+        return textPaint.test(key);
+      }
       const prop = animation.transitionProperty;
-      if (prop) return affectsText.test(prop);
-      const frames = effect.getKeyframes();
-      // A continuous pulse above zero never crosses the visibility boundary.
-      // The reduced-motion scan still checks it.
-      const continuous = !Number.isFinite(animation.effect.getComputedTiming().endTime);
-      return frames.some(frame => Object.keys(frame).some(key =>
-        key === "opacity" && continuous ? Number(frame.opacity) === 0 : affectsText.test(key)
-      ));
+      const relevant = prop ? affectsText(prop) : effect.getKeyframes().some(frame =>
+        Object.keys(frame).some(key => affectsText(key, frame[key]))
+      );
+      return relevant && containsContrastText(target);
     }
     while (roots.some(root => root.getAnimations().some(pending))) {
       const left = deadline - performance.now();

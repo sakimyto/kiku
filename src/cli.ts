@@ -12,6 +12,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -823,7 +824,11 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
   for (const flag of ["--design", "--theme", "--tokens", "--contract", "--storage-state", "--compare-css", "--compare-html"]) {
     if (!seen.has(flag)) continue;
     const path = getFlag(args, flag)!;
-    if (!existsSync(resolve(process.cwd(), path))) throw new Error(`${flag} path does not exist: ${path}`);
+    const absolute = resolve(process.cwd(), path);
+    if (!existsSync(absolute)) throw new Error(`${flag} path does not exist: ${path}`);
+    if (cmd === "verify" && Object.hasOwn(contractFlags, flag.slice(2)) && !statSync(absolute).isFile()) {
+      throw new Error(`${flag} expects a file: ${path}`);
+    }
   }
   const pathCommands = ["check", "compile", "audit", "fmt", "import", "bundle", "context", "typegen", "doctor", "analyze", "diff"];
   if (pathCommands.includes(cmd)) {

@@ -477,16 +477,19 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }
     }, browser), 30000);
 
-  for (const kind of ["aria-hidden", "slot"]) {
+  for (const kind of ["aria-hidden", "slot", "ordinary slot"]) {
     test(`${browser} color transitions on ${kind} ancestors still affect visible text`, () =>
       withPage(async (engine, url, set) => {
-        const label = (id: string) => `<div class="host" aria-hidden="${kind === "aria-hidden"}"><span id="${id}">Total</span></div>`;
+        const label = (id: string) => {
+          const text = `<span id="${id}">Total</span>`;
+          return `<div class="host" aria-hidden="${kind === "aria-hidden"}">${kind === "ordinary slot" ? "<slot>" + text + "</slot>" : text}</div>`;
+        };
         const page = (ms: number, color: string) => {
           const rule = `color:var(--ink); transition:color ${ms}ms steps(1,end)`;
           return `<!doctype html><style>
             body { color:#111; background:white; --ink:#111 }
             .dark body { --ink:${color} }
-            ${kind === "aria-hidden" ? ".host {" + rule + "}" : ""}
+            ${kind === "slot" ? "" : ".host {" + rule + "}"}
           </style>${label("summary")}${drawer.replace(/<p.*?<\/p>/, label("price"))}
           ${kind === "slot" ? `<script>for (const host of document.querySelectorAll(".host")) {
             host.attachShadow({mode:"open"}).innerHTML = '<style>div {${rule}}</style><div><slot></slot></div>';
@@ -502,6 +505,43 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
       }, browser), 18000);
   }
+
+  test(`${browser} a generated box can resize a container and change its text contrast`, () =>
+    withPage(async (engine, url, set) => {
+      const label = (id: string) => `<div class="host"><div class="box"><span id="${id}">Total</span></div></div>`;
+      const page = (ms: number, color: string) => `<!doctype html><style>
+        body { background:white; color:#111 }
+        .host { display:grid; width:260px; grid-template-columns:max-content 1fr }
+        .host::before { content:""; display:block; width:1em; font-size:20px;
+          transition:font-size ${ms}ms steps(1,end) }
+        .dark .host::before { font-size:160px }
+        .box { container-type:inline-size }
+        @container (max-width:150px) { span { color:${color} } }
+      </style>${label("summary")}${drawer.replace(/<p.*?<\/p>/, label("price"))}`;
+      const call = await changesClient(engine, contract);
+      set(page(0, "#ddd"));
+      const first = await call({ url, browser, viewports: [desktop], format: "changes" });
+      expect(first.findings).toHaveLength(2);
+      set(page(250, "#ddd"));
+      expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+      set(page(250, "#111"));
+      expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+    }, browser), 18000);
+
+  test(`${browser} SVG metadata does not turn a spinning icon into animated text`, () =>
+    withPage(async (engine, url, set) => {
+      set(`<!doctype html><style>
+        body { background:white; color:#111 }
+        .dark #summary { color:#ddd }
+        svg { animation:cycle 2s infinite }
+        @keyframes cycle { from { fill:gray } to { fill:lightgray } }
+      </style><svg aria-hidden="true" width="32" height="32">
+        <title>Loading</title><desc>Progress</desc><metadata>Status</metadata>
+        <circle cx="16" cy="16" r="14"/></svg><span id="summary">Cart</span>`);
+      const report = await engine.verify({ url, contract, viewports: [desktop] });
+      expect(report.partialReasons).toBeUndefined();
+      expect(report.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.target.selector)).toEqual(["#summary"]);
+    }, browser), 12000);
 
   test(`${browser} a panel entrance finishing just before the wait cannot supply a stale pass`, () =>
     withPage(async (engine, url, set) => {
@@ -536,6 +576,9 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         .loader::before { content:""; display:block; width:60px; height:12px;
           background:grey; animation:pulse 2s alternate 4 }
         @keyframes pulse { from { opacity:0.4 } to { opacity:1 } }
+        .loader::after { content:""; display:block; width:8px; height:8px;
+          background:grey; animation:blink 2s infinite alternate }
+        @keyframes blink { to { background-color:navy } }
       </style><div class="loader" role="status"><span>Loading projects</span></div>`);
       const report = await engine.verify({ url, contract, viewports: [desktop] });
       expect(report.partialReasons).toBeUndefined();
