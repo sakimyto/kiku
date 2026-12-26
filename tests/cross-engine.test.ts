@@ -1701,3 +1701,29 @@ for (const browser of engines) {
     }
   }, 60_000);
 }
+
+test("a dismissed preview ignores pending interest until a new interaction", async () => {
+  const browser = await playwright.chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+    const html = readFileSync(join(starterDir, "patterns.html"), "utf8");
+    await page.setContent(html.match(/<section [^>]*id="example-hover-card">[\s\S]*?<\/section>/)![0]);
+    await page.addScriptTag({ path: join(starterDir, "patterns.js") });
+    const trigger = page.locator("button");
+    const open = page.locator("#editor-preview:popover-open");
+    await trigger.click();
+    expect(await open.count()).toBe(1);
+    await page.keyboard.press("Escape");
+    expect(await open.count()).toBe(0);
+    const allowed = () => page.evaluate(() => document.getElementById("editor-preview")!
+      .dispatchEvent(new Event("interest", { cancelable: true })));
+    expect(await allowed()).toBe(false);
+    await page.mouse.move(1, 1);
+    await trigger.hover();
+    expect(await allowed()).toBe(true);
+    await trigger.click();
+    expect(await open.count()).toBe(1);
+  } finally {
+    await browser.close();
+  }
+}, 15000);
