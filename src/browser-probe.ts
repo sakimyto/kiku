@@ -9148,6 +9148,21 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
+  // An important position can still use an animated variable omitted by
+  // getKeyframes(). For a long decoration, check its actual final placement
+  // in this task and restore the same timeline anchor before yielding.
+  function sameFinalPlacement(animation, position) {
+    const start = animation.startTime;
+    if (!Number.isFinite(start) || animation.pending || animation.timeline !== document.timeline) return false;
+    const effect = animation.effect;
+    try {
+      animation.currentTime = animation.playbackRate > 0 ? effect.getComputedTiming().endTime : 0;
+      return getComputedStyle(effect.target, effect.pseudoElement).position === position;
+    } finally {
+      animation.startTime = start;
+    }
+  }
+
   // Include visibility and the font metrics that select the AA threshold.
   // A panel may already be animating when the click handler returns.
   async function waitForContrast(limit, scope) {
@@ -9170,7 +9185,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // Fading a generated decoration leaves its label alone. Resizing the
       // same box can change a container query that controls the label's ink.
       const generated = effect.pseudoElement === "::before" || effect.pseudoElement === "::after";
-      const continuous = !Number.isFinite(effect.getComputedTiming().endTime);
+      const { endTime } = effect.getComputedTiming();
+      const continuous = !Number.isFinite(endTime);
       function affectsText(key, value) {
         if (textLayout.test(key)) return true;
         if (generated) return false;
@@ -9191,7 +9207,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
             positions.at(-1)?.computedOffset !== 1 ||
             positions.some(frame => outOfFlow(frame.position) !== outOfFlow(positions[0].position));
           if (changesFlow) {
-            if (!prop && outOfFlow(position) && positionLockedOutOfFlow(target, effect.pseudoElement, position)) return false;
+            // Let short animations settle normally, including steps(1, end).
+            const remaining = animation.playbackRate > 0 ? endTime - animation.currentTime : animation.currentTime;
+            if (!prop && outOfFlow(position) && (continuous || remaining > limit * Math.abs(animation.playbackRate)) &&
+                positionLockedOutOfFlow(target, effect.pseudoElement, position) &&
+                (continuous || sameFinalPlacement(animation, position))) return false;
             return containsContrastText(target);
           }
         }

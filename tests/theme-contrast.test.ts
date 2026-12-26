@@ -528,7 +528,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
     }, browser), 18000);
 
-  for (const mode of ["transition", "keyframes"]) {
+  for (const mode of ["transition", "keyframes", "animated CSS variable"]) {
     test(`${browser} wait for text when a generated box re-enters the grid via ${mode}`, () =>
       withPage(async (engine, url, set) => {
         const label = (id: string) => `<div class="host"><div class="box"><span id="${id}">Total</span></div></div>`;
@@ -540,7 +540,13 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
           ${mode === "transition" ? `
             .host::before { transition:width ${ms}ms steps(1,end), position ${ms}ms steps(1,end) allow-discrete }` : `
             .dark .host::before { animation:enter ${ms}ms steps(1,end) }
-            @keyframes enter { from { position:absolute; width:20px } to { position:static; width:160px } }`}
+            @keyframes enter {
+              from { position:absolute; width:20px; ${mode === "animated CSS variable" ? "--placement:absolute" : ""} }
+              to { position:static; width:160px; ${mode === "animated CSS variable" ? "--placement:static" : ""} }
+            }`}
+          ${mode === "animated CSS variable" ? `
+            .host::before { position:var(--placement, fixed) !important }
+            .dark .host::before { --placement:static }` : ""}
           .box { grid-column:2; container-type:inline-size }
           @container (max-width:150px) { span { color:${color} } }
         </style>${label("summary")}${drawer.replace(/<p.*?<\/p>/, label("price"))}`;
@@ -655,6 +661,24 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect(locked.removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
       expect(locked).toMatchObject({ errors: 0, warnings: 1 });
     }, browser), 18000);
+
+  test(`${browser} a long progress animation with a fixed placement leaves theme checks available`, () =>
+    withPage(async (engine, url, set) => {
+      set(`<!doctype html><style>
+        body { color:#111; background:white }
+        .dark p { color:#ddd }
+        p::after { content:""; height:3px; position:absolute !important;
+          background:navy; animation:progress 4s linear }
+        @keyframes progress {
+          from { width:10%; position:relative }
+          to { width:90%; position:absolute }
+        }
+      </style><p id="summary">Loading</p>${drawer}`);
+      const report = await engine.verify({ url, contract, viewports: [desktop], timeoutBudgetMs: 6500 });
+      expect(report.partialReasons).toBeUndefined();
+      expect(report.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL")
+        .map(v => v.target.selector).sort()).toEqual(["#price", "#summary"]);
+    }, browser), 12000);
 
   test(`${browser} paused decorations cannot prevent checking the alternate theme`, () =>
     withPage(async (engine, url, set) => {
