@@ -6,6 +6,7 @@ import { encode } from "gpt-tokenizer/encoding/o200k_base";
 import { assertRuntime, assertStatic, call, measure, withProject } from "../scripts/bench-audit-tokens.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { reportChecks } from "../src/oracle-delta.ts";
 import type { KikuOracleReport } from "../src/types.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { runStaticCheck } from "../src/static-check.ts";
@@ -80,12 +81,16 @@ function auditFixture(url: string) {
     override async verifyRoutes() {
       const report = await this.verify();
       const other = new URL("/other", url).href;
-      return { schemaVersion: "1.0" as const, baseUrl: url, durationMs: 1, partial: this.partial, delta: report.delta,
+      const routes = [
+        { route: "/", url, report: { ...report, delta: this.partial ? undefined : unchanged } },
+        { route: "/other", url: other, report: { ...report, url: other, delta: this.partial ? undefined : this.routeDelta } },
+      ];
+      if (!this.partial) for (const visit of routes) {
+        reportChecks.set(visit.report, { scope: visit.url, failed: [], observed: new Map(), actions: new Map(), omitted: new Set() });
+      }
+      return { schemaVersion: "1.0" as const, baseUrl: url, durationMs: 1, partial: this.partial, delta: report.delta, routes,
         summary: { passed: true, partial: this.partial, routesChecked: 2, routesFailed: 0, totalErrors: 0,
-          totalWarnings: 0, totalWidgetsDiscovered: 0 }, routes: [
-          { route: "/", url, report: { ...report, delta: this.partial ? undefined : unchanged } },
-          { route: "/other", url: other, report: { ...report, url: other, delta: this.partial ? undefined : this.routeDelta } },
-        ] };
+          totalWarnings: 0, totalWidgetsDiscovered: 0 } };
     }
     override async crawlAndVerify() { return this.verifyRoutes(); }
   }();

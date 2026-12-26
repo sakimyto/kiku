@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { parseContractBoundary } from "../src/contract.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { reportChecks } from "../src/oracle-delta.ts";
 import type { CompiledContract, KikuOracleReport, OracleViolation } from "../src/types.ts";
 
 const url = "http://localhost/menu";
@@ -93,6 +94,23 @@ test("crawl and explicit routes require complete evidence for every entry", asyn
   expect(incomplete.incomplete).toBeDefined();
   expect(incomplete.routes[0].error).toBe("unavailable");
   expect(incomplete.receipt).toBeUndefined();
+});
+
+test("a multi-route handle requires action evidence for every visit", async () => {
+  const { engine } = changeSession();
+  const complete = await engine.crawlAndVerify();
+  const second = complete.routes[1]!;
+  second.report = { ...second.report };
+  engine.crawlAndVerify = async () => complete;
+  for (const format of ["changes", "compact"]) {
+    const args = { url, crawl: true, format, ...(format === "compact" && { remember: true }) };
+    const reply = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "kiku_verify", arguments: args } });
+    const result = reply.result as { isError?: boolean; content: { text: string }[]; structuredContent?: Changes };
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("missing route evidence");
+    expect(result.structuredContent?.recheck).toBeUndefined();
+  }
 });
 
 test("receipt-only rechecks replay the original inputs in the issuing session and tool", async () => {
@@ -287,6 +305,60 @@ for (const [label, name, modeArgs] of [
   }, 45_000);
 }
 
+for (const name of ["kiku_verify", "kiku_audit"]) {
+  for (const format of ["compact", "changes"]) {
+    test(`${name} ${format} keeps separate evidence for repeated visits to one URL`, async () => {
+      const menu = await Bun.file(new URL("../fixtures/menu-repair/index.html", import.meta.url)).text();
+      const broken = menu.replace('data-return="account"', 'data-return="files"');
+      const missing = menu.replaceAll("account-menu", "other-menu");
+      let html = menu;
+      const server = Bun.serve({
+        hostname: "127.0.0.1", port: 0,
+        fetch: () => new Response(html, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+      });
+      const visits: string[] = [];
+      const engine = new class extends KikuOracleEngine {
+        override verify(...args: Parameters<KikuOracleEngine["verify"]>) {
+          html = visits.shift()!;
+          return super.verify(...args);
+        }
+      }();
+      async function check(pages: string[], request: string[] | string) {
+        visits.push(...pages);
+        const args = typeof request === "string" ? { recheck: request } : {
+          url: server.url.origin, routes: request, format, budgetMs: 6000, viewports: ["1280x800"],
+          ...(format === "compact" && { remember: true }),
+          ...(name === "kiku_audit" && { target: "fixtures/clean-app/CleanPage.tsx" }),
+        };
+        const reply = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+        const result = reply.result as { isError?: boolean; structuredContent: Changes & { runtime?: Changes; receipt?: string } };
+        expect(result.isError).toBeUndefined();
+        expect(visits).toHaveLength(0);
+        return result.structuredContent;
+      }
+      try {
+        const routes = ["/a", "/a"];
+        const first = await check([broken, menu], routes);
+        expect((first.runtime ?? first).routes![0]!.findings?.map(f => f.code)).toEqual(["FOCUS_NOT_RESTORED"]);
+        expect(first.recheck).toBeDefined();
+        await check([broken], ["/a"]);
+        const retry = await check([missing, menu], first.recheck!);
+        expect(retry.incomplete).toEqual(["overlay-recheck-incomplete"]);
+        expect(retry.receipt).toBeUndefined();
+        expect(retry.recheck).toBeUndefined();
+
+        const aliases = ["/a", "a"];
+        const reversed = await check([menu, broken], aliases);
+        expect(reversed.recheck).toBeDefined();
+        expect(await check([menu, broken], reversed.recheck!)).toEqual({ same: true });
+      } finally {
+        await engine.close();
+        await server.stop(true);
+      }
+    }, 45_000);
+  }
+}
+
 test("multi-route changes rechecks enforce post-paint focus confirmation and isolate clean handles from discarded branches", async () => {
   const engine = new KikuOracleEngine();
   let state: "broken" | "fixed" | "late" | "clean" | "extra" = "broken";
@@ -326,6 +398,7 @@ test("multi-route changes rechecks enforce post-paint focus confirmation and iso
   }
   try {
     const first = await verify();
+    expect(first.routes![0]!.findings?.map(f => f.code)).toEqual(["FOCUS_OBSCURED"]);
     const id = first.routes![0]!.findings![0]!.id;
     expect(first.routes![1]!.findings).toBeUndefined();
 
@@ -336,8 +409,16 @@ test("multi-route changes rechecks enforce post-paint focus confirmation and iso
 
     state = "late";
     const unstable = await verify(first.recheck);
-    expect(unstable.changedRoutes).toBeUndefined();
-    expect(Boolean(unstable.incomplete?.length || unstable.same || unstable.totalErrors)).toBe(true);
+    if (unstable.same) {
+      expect(unstable).toEqual({ same: true });
+    } else {
+      expect(unstable.incomplete).toEqual(["focus-recheck-incomplete"]);
+      expect(unstable.partial).toBe(true);
+      expect(unstable.passed).toBe(false);
+      expect(unstable.changedRoutes).toBeUndefined();
+      expect(unstable.recheck).toBeUndefined();
+      expect(unstable.base).toBeUndefined();
+    }
 
     state = "clean";
     const clean = await verify();
@@ -363,7 +444,7 @@ type RouteView = {
 type Changes = {
   routes?: RouteView[]; changedRoutes?: RouteView[]; base?: string; recheck?: string;
   restored?: number[]; errors?: number; warnings?: number;
-  same?: boolean; incomplete?: string[]; totalErrors?: number; passed?: boolean;
+  same?: boolean; incomplete?: string[]; totalErrors?: number; passed?: boolean; partial?: boolean;
 };
 
 function changeSession() {
@@ -379,10 +460,12 @@ function changeSession() {
         // The session-wide delta may reflect an unrelated verification on the same URL.
         const delta = { newlyIntroduced: [], remaining: [], fixed: ["unrelated"] };
         const partial = this.partial && i === 0;
-        return { route, url: url + route, report: { ...report, url: url + route, violations, partial,
+        const visit = { ...report, url: url + route, violations, partial,
           summary: { ...report.summary, statesExplored: this.statesExplored, passed: state <= 0,
             errorCount: Number(state > 0), warningCount: Number(state < 0) }, delta,
-          partialReasons: partial ? ["budget-exhausted"] : undefined } };
+          partialReasons: partial ? ["budget-exhausted"] : undefined };
+        if (!partial) reportChecks.set(visit, { scope: route, failed: [], observed: new Map(), actions: new Map(), omitted: new Set() });
+        return { route, url: url + route, report: visit };
       });
       const errors = this.states.filter(value => value > 0).length;
       const warnings = this.states.filter(value => value < 0).length;
