@@ -434,6 +434,88 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect(after.delta?.fixed).toEqual([]);
     }, browser), 15000);
 
+  test(`${browser} contrast rechecks use settled font metrics and visibility`, () =>
+    withPage(async (engine, url, set) => {
+      const render = (duration: number, hide = false) => `<!doctype html><style>
+        body { background:white; color:#111 }
+        p { color:#888; font-size:32px; transition:font-size ${duration}ms, visibility ${duration}ms }
+        .dark p { ${hide ? "visibility:hidden" : "font-size:16px"} }
+        </style><p id="summary">Cart</p>${drawer}`;
+      const call = await changesClient(engine, contract);
+      set(render(0));
+      const first = await call({ url, browser, viewports: [desktop], format: "changes" });
+      expect(first.findings).toHaveLength(2);
+      set(render(150));
+      expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+      set(render(150, true));
+      const hidden = await call({ recheck: first.recheck });
+      expect(hidden.incomplete).toContain("contrast-recheck-incomplete");
+      expect(hidden.removed).toBeUndefined();
+      set(render(150).replace("#888", "#111"));
+      expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+    }, browser), 22000);
+
+  test(`${browser} the starting theme and newly opened panels settle before contrast measurements`, () =>
+    withPage(async (engine, url, set) => {
+      for (const design of [contract, undefined]) {
+        const render = (duration: number) => `<!doctype html><html class="dark"><style>
+          body { color:#111; background:white }
+          .dark p { color:#ddd; animation: reveal ${duration}ms steps(1,end) }
+          @keyframes reveal { from {color:#111} to {color:#ddd} }
+          </style>${design ? '<p id="summary">Order</p>' : ""}${drawer}</html>`;
+        const verify = () => engine.verify({ url, contract: design, viewports: [desktop], timeoutBudgetMs: 6500 });
+        set(render(0));
+        const first = await verify();
+        const ids = first.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.id).sort();
+        expect(ids).toHaveLength(design ? 2 : 1);
+        set(render(400));
+        const pending = await verify();
+        expect(pending.delta?.fixed).toEqual([]);
+        expect(pending.delta?.remaining.slice().sort()).toEqual(ids);
+        set(render(400).replaceAll("#ddd", "#111"));
+        expect((await verify()).delta?.fixed.slice().sort()).toEqual(ids);
+      }
+    }, browser), 30000);
+
+  test(`${browser} paused decorations cannot prevent checking the alternate theme`, () =>
+    withPage(async (engine, url, set) => {
+      set(`<!doctype html><style>
+        body { background:white; color:#111 }
+        .dark p { color:#ddd }
+        .dot { width:12px; height:12px; animation: pulse 800ms paused infinite }
+        @keyframes pulse { to { background-color:navy } }
+      </style><div aria-hidden="true" class="dot"></div><p id="summary">Order</p>${drawer}`);
+      const report = await engine.verify({ url, contract, viewports: [desktop] });
+      expect(report.partialReasons).toBeUndefined();
+      expect(report.violations.map(v => v.target.selector).sort()).toEqual(["#price", "#summary"]);
+    }, browser), 12000);
+
+  test(`${browser} inline RGB candidates use the rendered byte channels at the AA threshold`, () =>
+    withPage(async (engine, url, set) => {
+      const source = "@theme inline { --color-foreground:rgb(var(--brand)) } :root { --brand:1 2 3 }";
+      const design = await parseContractBoundary({ themeCssContent: source });
+      const render = (n: number, cls: string) => `<!doctype html><style>
+        body { background:white; color:#ddd }
+        #price { --brand:${n} ${n} ${n} }
+        .text-foreground { color:rgb(var(--brand)) }
+      </style><p id="price" class="${cls}">Total</p>`;
+      const verify = () => engine.verify({ url, contract: design, viewports: [mobile] });
+      for (const n of [118.6, 600]) {
+        set(render(n, ""));
+        const before = (await verify()).violations[0]!;
+        set(render(n, "text-foreground"));
+        const after = (await verify()).violations[0]!;
+        expect(after.measured.ratio).toBe(n === 600 ? 1 : 4.47);
+        expect(before.fixHint.contrast).toBeUndefined();
+        expect(after.fixHint.contrast).toBeUndefined();
+      }
+      set(render(118.4, ""));
+      const valid = (await verify()).violations[0]!;
+      expect(valid.fixHint.contrast?.token).toBe("text-foreground");
+      set(render(118.4, "text-foreground"));
+      expect((await verify()).delta?.fixed).toEqual([valid.id]);
+    }, browser), 15000);
+
   test(`${browser} theme switches cannot credit a replacement panel with the original panel's repair`, () =>
     withPage(async (engine, url, set) => {
       const page = (change: boolean, fixed = false) => `<!doctype html><style>

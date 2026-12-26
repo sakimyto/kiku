@@ -44,3 +44,13 @@ test("every pair of 8-bit grey inks meets the strictest light and dark backgroun
   }
   expect(eligible).toBe(104 * 127); // light 0..103, dark 129..255
 }, 15000);
+
+test("a literal RGB candidate must pass after conversion to browser byte channels", async () => {
+  for (const [n, expected] of [[118.4, "text-foreground"], [118.6, undefined]] as const) {
+    const { visual } = await parseContractBoundary({
+      themeCssContent: `@theme inline { --color-foreground:rgb(${n} ${n} ${n}) }`,
+    });
+    const repair = contrastRepair([sample(false, 255, 4.5)], visual, new WeakMap());
+    expect(repair?.contrast?.token).toBe(expected);
+  }
+});

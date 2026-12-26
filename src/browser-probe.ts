@@ -48,7 +48,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (m[4] !== undefined) {
         a = m[4].endsWith("%") ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
       }
-      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Math.min(1, Math.max(0, a)) };
+      // A raw var() channel may be fractional or out of gamut. The computed
+      // legacy rgb() used to verify the edit has clamped sRGB byte channels.
+      const byte = value => Math.round(Math.min(255, Math.max(0, Number(value))));
+      return { r: byte(m[1]), g: byte(m[2]), b: byte(m[3]), a: Math.min(1, Math.max(0, a)) };
     }
     const srgb = str.match(/^color\\(\\s*srgb\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)(?:\\s*\\/\\s*([\\d.]+%?))?\\s*\\)$/);
     if (srgb) {
@@ -9108,24 +9111,39 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return withScanCache(scanReducedMotionPage);
   }
 
-  // A theme change can briefly leave the old theme's passing color on
-  // screen. Document.getAnimations() excludes animations in shadow trees.
-  async function waitForThemeColors(limit) {
+  // Inspect the finished contrast, including whether the text is visible
+  // and which font size/weight threshold applies. Open shadow trees have
+  // separate animation lists. Paused decorations cannot change the result.
+  async function waitForContrast(limit, panelSelector) {
     const deadline = performance.now() + limit;
+    const panel = panelSelector && queryComposedSelector(panelSelector);
     const roots = collectShadowRoots(document);
-    const paint = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|--.+)$/i;
+    const affectsText = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|font(?:-?size|-?weight|-?variation-?settings)?|(?:content-?)?visibility|display|opacity|--.+)$/i;
     function pending(animation) {
-      if (animation.playState === "finished" || animation.playState === "idle") return false;
+      if (animation.playState !== "running" || !animation.playbackRate) return false;
+      const target = animation.effect?.target;
+      if (!(target instanceof Element) || hasComposedAncestor(target, '[aria-hidden="true" i]')) return false;
+      if (panel && !composedContains(panel, target) && !composedContains(target, panel)) return false;
+      if (target.localName !== "slot" && !target.textContent.trim() &&
+          !roots.some(root => root.host && composedContains(target, root.host))) return false;
       const prop = animation.transitionProperty;
-      if (prop) return prop === "opacity" || paint.test(prop);
-      return animation.effect?.getKeyframes?.().some(frame => Object.keys(frame).some(key => paint.test(key)));
+      if (prop) return affectsText.test(prop);
+      const frames = animation.effect.getKeyframes();
+      // A continuous pulse above zero never crosses the visibility boundary.
+      // The reduced-motion scan still checks it.
+      const continuous = !Number.isFinite(animation.effect.getComputedTiming().endTime);
+      return frames.some(frame => Object.keys(frame).some(key =>
+        key === "opacity" && continuous ? Number(frame.opacity) === 0 : affectsText.test(key)
+      ));
     }
+    let waited = false;
     while (roots.some(root => root.getAnimations().some(pending))) {
       const left = deadline - performance.now();
-      if (left <= 0) return false;
+      if (left <= 0) return "timeout";
+      waited = true;
       await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
     }
-    return true;
+    return waited ? "settled" : "idle";
   }
 
   // Each changed longhand gets its own transition, even for transition: all.
@@ -14588,7 +14606,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     readLoadState,
     hasNewLoad,
     waitForNewLoad,
-    waitForThemeColors,
+    waitForContrast,
     scanGeometry,
     setComplexTextMask,
     clearComplexTextMask,

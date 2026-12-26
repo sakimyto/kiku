@@ -3251,6 +3251,15 @@ export class KikuOracleEngine {
         inkVariables: [...inkVariables],
       };
 
+      const waitForContrast = async (panelSelector?: string) => {
+        const result = await page.evaluate(
+          ({ limit, panelSelector }) => window.__kikuProbe.waitForContrast(limit, panelSelector),
+          { limit: Math.max(0, Math.min(600, remaining())), panelSelector }
+        );
+        if (result === "timeout") partialReasons.add("theme-transition-incomplete");
+        return result;
+      };
+
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
@@ -3273,6 +3282,7 @@ export class KikuOracleEngine {
             }
           }, waitMs);
         }
+        await waitForContrast();
         const baseline = await page.evaluate(
           opts => window.__kikuProbe.scanGeometry(opts),
           { isMobile, ...contrastOpts, mode, aesthetics, collectComplexCandidates: true }
@@ -3298,15 +3308,6 @@ export class KikuOracleEngine {
         }
         await recordContrastScan(baseline, ["initial"], sample.checks, addFinding);
       }
-
-      const waitForThemeColors = async () => {
-        const settled = await page.evaluate(
-          limit => window.__kikuProbe.waitForThemeColors(limit),
-          Math.max(0, Math.min(600, remaining()))
-        );
-        if (!settled) partialReasons.add("theme-transition-incomplete");
-        return settled;
-      };
 
       const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
         if (!canScanAltTheme || !options.contract) return null;
@@ -3340,7 +3341,7 @@ export class KikuOracleEngine {
           prevDataTheme = prev.old;
         }
         try {
-          if (!(await waitForThemeColors())) return null;
+          if (await waitForContrast() === "timeout") return null;
           return await fn(altTheme);
         } finally {
           if (strategy === "media") {
@@ -3360,7 +3361,7 @@ export class KikuOracleEngine {
               { strat: strategy, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }
             ).catch(() => partialReasons.add("theme-transition-incomplete"));
           }
-          await waitForThemeColors();
+          await waitForContrast();
         }
       };
 
@@ -4536,11 +4537,12 @@ export class KikuOracleEngine {
           sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile,
           contrastOpts: { ...contrastOpts, parentPanels },
         };
-        let inspection = await page.evaluate(
+        const inspect = () => page.evaluate(
           ({ sel, adapter, kind, isMobile, contrastOpts }) =>
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
           panelOptions
         );
+        let inspection = await inspect();
 
         // Wait for the clicked toggle's own panel, even if it is linked only
         // after activation. A running transition must not cause a second click.
@@ -4573,11 +4575,7 @@ export class KikuOracleEngine {
             await page.keyboard.press("ArrowDown");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
             if (await onWidgetDocument()) {
-              inspection = await page.evaluate(
-                ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-                  window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-                panelOptions
-              );
+              inspection = await inspect();
             }
           }
         }
@@ -4589,14 +4587,16 @@ export class KikuOracleEngine {
             () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
           );
           if (await onWidgetDocument()) {
-            inspection = await page.evaluate(
-              ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-                window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-              panelOptions
-            );
+            inspection = await inspect();
           }
         }
 
+        // Opening the panel can start its own entrance animation even without
+        // a theme contract. Re-read it without repeating the activation.
+        if (inspection.open && inspection.panelSelector && await waitForContrast(inspection.panelSelector) !== "idle") {
+          if (!(await onWidgetDocument())) return;
+          inspection = await inspect();
+        }
         const panels = [...parentPanels, { triggerSelector: w.triggerSelector, adapter: w.adapter, kind: w.kind }];
         if (inspection.open) {
           await recordContrastScan(inspection, statePath, observation.panelChecks, record);
@@ -7124,7 +7124,7 @@ declare global {
       readLoadState: (seal?: boolean) => PageLoadState;
       hasNewLoad: (baseline: PageLoadState) => boolean;
       waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
-      waitForThemeColors: (limit: number) => Promise<boolean>;
+      waitForContrast: (limit: number, panelSelector?: string) => Promise<"idle" | "settled" | "timeout">;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;

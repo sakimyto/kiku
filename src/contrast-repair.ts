@@ -48,7 +48,8 @@ export function contrastRepair(
       const ink = inks[theme];
       if (!ink) continue;
       const token = ink.textToken ?? `text-ink-${key}`;
-      const expected = contrastRatio(ink.rgba, bg.rgba);
+      const { r, g, b, a } = ink.rgba;
+      const expected = contrastRatio({ r: Math.round(r), g: Math.round(g), b: Math.round(b), a }, bg.rgba);
       // Tailwind can omit an unused utility's property until the edit.
       // A direct var() reference, by contrast, must already resolve.
       const actual = ratios.get(measured)?.[token];
