@@ -3030,6 +3030,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
     }
     const reflowOnly = Boolean(opts?.reflowOnly);
+    const passedContrast = opts?.recheckContrast ? [] : undefined;
     const collectComplex = !reflowOnly && Boolean(opts?.collectComplexCandidates);
     if (collectComplex) {
       clearComplexTextMask();
@@ -3351,6 +3352,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 },
                 cause: "Rendered text contrast ratio " + ratio + ":1 is below WCAG AA " + req + ":1",
               });
+            } else if (passedContrast && ratio >= req) {
+              passedContrast.push(buildSelector(el));
             }
           }
         }
@@ -4530,6 +4533,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       suppressedCount,
       skippedComplexBackgroundCount,
       complexCandidates,
+      passedContrast,
       antiHackCounts: {
         ignore: document.querySelectorAll("[data-kiku-ignore]").length,
         allowOverflow: document.querySelectorAll("[data-allow-overflow]").length,
@@ -12424,6 +12428,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      recheckContrast: contrastOpts?.recheckContrast,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
@@ -12453,6 +12458,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       open: true,
       findings,
       complexCandidates: innerScan.complexCandidates,
+      passedContrast: innerScan.passedContrast,
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       panelRole: panel.getAttribute("role"),
@@ -12480,6 +12486,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      recheckContrast: contrastOpts?.recheckContrast,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
@@ -12490,6 +12497,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return {
       findings: innerScan.findings,
       complexCandidates: innerScan.complexCandidates,
+      passedContrast: innerScan.passedContrast,
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
     };
   }

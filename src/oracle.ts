@@ -34,7 +34,6 @@ import {
   type MultiRouteVerifyReport,
   type OracleViolation,
   type RootCauseGroup,
-  type ThemeId,
   type ViolationCode,
 } from "./types.ts";
 
@@ -1845,6 +1844,7 @@ export class KikuOracleEngine {
       }
     }
     const requiredChecks = baseline?.checks;
+    const contrastRechecks = new Set(requiredChecks?.filter(key => key.startsWith("contrast:")));
     const sequentialViewports = (activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1;
     // Bringing parallel Chromium pages to the front can steal focus during a sibling's Escape check.
     const restoreForeground = process.platform === "darwin" && (activeBrowser === "webkit" || (activeBrowser === "chromium" && viewports.length <= 1));
@@ -3049,6 +3049,8 @@ export class KikuOracleEngine {
       const addFinding = (finding: RawFinding, viewport: string, path: readonly string[]) => {
         const key = tabFailures.get(finding);
         if (key) sample.checks.set(key, true);
+        if (finding.code === "COMPUTED_CONTRAST_FAIL" && baseTheme !== defaultTheme &&
+            !path.some(step => step.startsWith("theme:"))) path = [...path, `theme:${baseTheme}`];
         recordFinding(sample.findings, finding, viewport, path);
       };
       const remaining = () => probeStart + budgetMs - performance.now();
@@ -3164,10 +3166,37 @@ export class KikuOracleEngine {
         }
       };
 
+      const visual = options.contract?.visual;
+      const defaultTheme = visual?.defaultTheme ?? "light";
+      const canScanAltTheme = visual && visual.themes.some(t => t === "light") && visual.themes.some(t => t === "dark");
+      const baseTheme = canScanAltTheme ? await page.evaluate(({ strategy, fallback }) => {
+        const root = document.documentElement;
+        if (strategy === "media") return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        if (strategy === "data-theme") {
+          const active = root.getAttribute("data-theme");
+          return active === "dark" || active === "light" ? active : fallback;
+        }
+        if (root.classList.contains("dark") !== root.classList.contains("light")) {
+          return root.classList.contains("dark") ? "dark" : "light";
+        }
+        return fallback;
+      }, { strategy: visual.themeSwitchStrategy, fallback: defaultTheme }) : defaultTheme;
+      const altTheme = baseTheme === "dark" ? "light" : "dark";
+
+      // A missing target, suppressed scan or unreadable background cannot prove a repair.
+      const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean) => {
+        if (!canScanAltTheme || (!failed && !contrastRechecks.size)) return;
+        const theme = path.find(step => step.startsWith("theme:")) ?? "theme:" + baseTheme;
+        const steps = path.filter(step => !step.startsWith("theme:"));
+        const key = "contrast:" + createHash("sha256").update(JSON.stringify([vp.label, theme, steps, selector])).digest("hex");
+        if (failed || contrastRechecks.has(key)) checks.set(key, failed || checks.get(key) === true);
+      };
+
       const evaluateComplexCandidates = async (
         candidates: readonly ComplexContrastCandidate[],
         statePath: readonly string[],
-        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void,
+        checks?: Map<string, boolean>
       ) => {
         if (candidates.length === 0) return;
         const leftMs = remaining();
@@ -3201,6 +3230,7 @@ export class KikuOracleEngine {
         }
         for (const cand of candidates) {
           const result = evaluateComplexContrastCandidate(png, vp.width, vp.height, cand);
+          if (checks && result.status !== "skip") checkContrast(checks, statePath, cand.target.selector, result.status === "fail");
           if (result.status === "skip") {
             sample.totalSkippedComplexBg++;
           } else if (result.status === "fail") {
@@ -3226,6 +3256,26 @@ export class KikuOracleEngine {
         }
       };
 
+      const recordContrastScan = async (
+        scan: { findings: RawFinding[]; passedContrast?: string[]; complexCandidates: ComplexContrastCandidate[]; skippedComplexBackgroundCount: number },
+        path: readonly string[], checks: Map<string, boolean>,
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+      ) => {
+        sample.totalSkippedComplexBg += scan.skippedComplexBackgroundCount;
+        for (const selector of scan.passedContrast ?? []) checkContrast(checks, path, selector, false);
+        for (const f of scan.findings) {
+          if (f.code === "COMPUTED_CONTRAST_FAIL") checkContrast(checks, path, f.target.selector, true);
+          emit(f, vp.label, path);
+          await captureEvidence(f);
+        }
+        await evaluateComplexCandidates(scan.complexCandidates, path, emit, checks);
+      };
+      const contrastOpts = {
+        normalTextMin: visual?.contrast.normalTextMin ?? 4.5,
+        largeTextMin: visual?.contrast.largeTextMin ?? 3,
+        recheckContrast: contrastRechecks.size > 0,
+      };
+
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
@@ -3249,28 +3299,12 @@ export class KikuOracleEngine {
           }, waitMs);
         }
         const baseline = await page.evaluate(
-          ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
-            return window.__kikuProbe.scanGeometry({
-              isMobile,
-              normalTextMin,
-              largeTextMin,
-              mode,
-              aesthetics,
-              collectComplexCandidates: true,
-            });
-          },
-          {
-            isMobile,
-            normalTextMin: options.contract?.visual.contrast.normalTextMin ?? 4.5,
-            largeTextMin: options.contract?.visual.contrast.largeTextMin ?? 3.0,
-            mode,
-            aesthetics,
-          }
+          opts => window.__kikuProbe.scanGeometry(opts),
+          { isMobile, ...contrastOpts, mode, aesthetics, collectComplexCandidates: true }
         );
 
         sample.totalStatesExplored++;
         sample.totalSuppressed += baseline.suppressedCount;
-        sample.totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
         if (isPrimary) {
           sample.observedIgnoreCount = baseline.antiHackCounts.ignore;
           sample.observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
@@ -3286,25 +3320,10 @@ export class KikuOracleEngine {
           if (f.code === "HORIZONTAL_SCROLL" || f.code === "TEXT_OVERFLOW_CLIP") {
             baselineReflowKeys.add(`${f.code}|${f.target.selector}`);
           }
-          addFinding(f, vp.label, ["initial"]);
-          await captureEvidence(f);
         }
-        await evaluateComplexCandidates(baseline.complexCandidates, ["initial"], addFinding);
+        await recordContrastScan(baseline, ["initial"], sample.checks, addFinding);
       }
 
-      const baseTheme: "light" | "dark" = options.contract?.visual.defaultTheme ?? "light";
-      const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
-      const canScanAltTheme = Boolean(
-        isPrimary &&
-        options.contract &&
-        options.contract.visual.themes.includes(altTheme as ThemeId)
-      );
-      const contrastOpts = options.contract
-        ? {
-            normalTextMin: options.contract.visual.contrast.normalTextMin,
-            largeTextMin: options.contract.visual.contrast.largeTextMin,
-          }
-        : undefined;
       const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
         if (!canScanAltTheme || !options.contract) return null;
         const strategy = options.contract.visual.themeSwitchStrategy;
@@ -3323,7 +3342,7 @@ export class KikuOracleEngine {
                 return { hadAlt: false, hadBase: false, old };
               }
               const hadAlt = root.classList.contains(targetTheme);
-              const hadBase = curBaseTheme === "dark" && root.classList.contains(curBaseTheme);
+              const hadBase = root.classList.contains(curBaseTheme);
               if (hadBase) root.classList.remove(curBaseTheme);
               root.classList.add(targetTheme);
               return { hadAlt, hadBase, old: null };
@@ -3358,30 +3377,13 @@ export class KikuOracleEngine {
       };
 
       // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (!options.targetSelector && canScanAltTheme && contrastOpts) {
+      if (!options.targetSelector && canScanAltTheme) {
         await runInAlternateTheme(async (theme) => {
           const altScan = await page.evaluate(
-            ({ isMobile, normalTextMin, largeTextMin }) => {
-              return window.__kikuProbe.scanGeometry({
-                isMobile,
-                normalTextMin,
-                largeTextMin,
-                contrastOnly: true,
-                collectComplexCandidates: true,
-              });
-            },
-            {
-              isMobile,
-              normalTextMin: contrastOpts.normalTextMin,
-              largeTextMin: contrastOpts.largeTextMin,
-            }
+            opts => window.__kikuProbe.scanGeometry(opts),
+            { isMobile, ...contrastOpts, contrastOnly: true, collectComplexCandidates: true }
           );
-
-          for (const f of altScan.findings as RawFinding[]) {
-            addFinding(f, vp.label, ["initial", `theme:${theme}`]);
-            await captureEvidence(f);
-          }
-          await evaluateComplexCandidates(altScan.complexCandidates, ["initial", `theme:${theme}`], addFinding);
+          await recordContrastScan(altScan, ["initial", `theme:${theme}`], sample.checks, addFinding);
         });
       }
 
@@ -4606,12 +4608,7 @@ export class KikuOracleEngine {
         }
 
         if (inspection.open) {
-          for (const f of inspection.findings) {
-            record(f, vp.label, statePath);
-            await captureEvidence(f);
-          }
-          sample.totalSkippedComplexBg += inspection.skippedComplexBackgroundCount;
-          await evaluateComplexCandidates(inspection.complexCandidates, statePath, record);
+          await recordContrastScan(inspection, statePath, observation.panelChecks, record);
 
           if (nonNativeKeyboardFailed) {
             const readableTriggerSel = await page.evaluate(
@@ -4644,22 +4641,14 @@ export class KikuOracleEngine {
           }
 
           // Alternate-theme (e.g. dark mode) contrast scan inside opened panel (catches white-on-white dark modals/popovers)
-          if (canScanAltTheme && contrastOpts && performance.now() - probeStart < budgetMs) {
+          if (canScanAltTheme && performance.now() - probeStart < budgetMs) {
             await runInAlternateTheme(async (theme) => {
               const altPanelScan = await page.evaluate(
                 ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                   window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
                 { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
               );
-              for (const f of altPanelScan.findings as RawFinding[]) {
-                record(f, vp.label, [...statePath, `theme:${theme}`]);
-                await captureEvidence(f);
-              }
-              await evaluateComplexCandidates(
-                altPanelScan.complexCandidates,
-                [...statePath, `theme:${theme}`],
-                record
-              );
+              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record);
             });
           }
 
@@ -7122,6 +7111,7 @@ declare global {
         isMobile?: boolean;
         normalTextMin?: number;
         largeTextMin?: number;
+        recheckContrast?: boolean;
         contrastOnly?: boolean;
         reflowOnly?: boolean;
         collectComplexCandidates?: boolean;
@@ -7131,6 +7121,7 @@ declare global {
         findings: RawFinding[];
         suppressedCount: number;
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
         complexCandidates: ComplexContrastCandidate[];
         antiHackCounts: { ignore: number; allowOverflow: number };
       };
@@ -7151,12 +7142,13 @@ declare global {
         adapter: string,
         kind: string,
         isMobile: boolean,
-        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number; recheckContrast?: boolean }
       ) => {
         open: boolean;
         findings: RawFinding[];
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
@@ -7173,11 +7165,12 @@ declare global {
         adapter: string,
         kind: string,
         isMobile: boolean,
-        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number; recheckContrast?: boolean }
       ) => {
         findings: RawFinding[];
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
       };
       getMenuHighlightState: (
         triggerSelector: string,
