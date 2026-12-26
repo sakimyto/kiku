@@ -504,6 +504,47 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect((await verify()).delta?.fixed).toEqual(ids);
     }, browser), 18000);
 
+  for (const change of ["replacement panel", "new shadow root"]) {
+    test(`${browser} a recheck follows a second animation in a ${change}`, () =>
+      withPage(async (engine, url, set) => {
+        const verify = (duration: number, ink = "#ddd") => {
+          set(`<!doctype html><style>body { background:white; color:#111 }</style>${drawer}<script>
+            document.querySelector("#show").addEventListener("click", () => {
+              const panel = document.querySelector("#details");
+              const label = panel.querySelector("#price");
+              function mount() {
+                let price = label;
+                if (${change === "replacement panel"}) {
+                  const next = panel.cloneNode(true);
+                  panel.replaceWith(next);
+                  price = next.querySelector("#price");
+                } else {
+                  panel.attachShadow({mode:"open"}).append(label);
+                }
+                price.style.color = "${ink}";
+                if (${duration}) price.animate([{color:"#111"}, {color:"${ink}"}],
+                  {duration:${duration}, easing:"steps(1,end)"});
+              }
+              if (!${duration}) return mount();
+              const entrance = label.animate([{color:"#000"}, {color:"#111"}], 200);
+              entrance.onfinish = () => requestAnimationFrame(() => requestAnimationFrame(mount));
+            });
+          </script>`);
+          return engine.verify({ url, viewports: [desktop], timeoutBudgetMs: 6500 });
+        };
+        const before = await verify(0);
+        const ids = before.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.id);
+        expect(ids).toHaveLength(1);
+        const unchanged = await verify(120);
+        expect(unchanged.delta?.fixed).toEqual([]);
+        expect(unchanged.delta?.remaining).toEqual(ids);
+        const slow = await verify(2000);
+        expect(slow.partialReasons).toContain("theme-transition-incomplete");
+        expect(slow.delta).toBeUndefined();
+        expect((await verify(120, "#111")).delta?.fixed).toEqual(ids);
+      }, browser), 22000);
+  }
+
   test(`${browser} a stalled frame after a panel animation cannot confirm a repair`, () =>
     withPage(async (engine, url, set) => {
       const verify = () => engine.verify({ url, viewports: [desktop], timeoutBudgetMs: 6500 });

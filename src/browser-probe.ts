@@ -9187,16 +9187,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   // A panel may already be animating when the click handler returns.
   async function waitForContrast(limit, scope) {
     const deadline = performance.now() + limit;
-    let panel;
-    if (scope) {
-      const trigger = queryComposedSelector(scope.sel);
-      panel = trigger && resolvePanelAndPositioner(trigger, scope.adapter, scope.kind).panel;
-      if (!panel) return true;
-    }
-    const roots = collectShadowRoots(document);
     const textPaint = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|visibility|opacity)$/i;
     const textLayout = /^(?:display|content-?visibility|--.+|font(?:-?size|-?weight|-?variation-?settings)?|(?:min-?|max-?)?(?:width|height|inline-?size|block-?size)|grid-?template-?(?:columns|rows))$/i;
-    function pending(animation) {
+    function pending(animation, panel) {
       if (animation.playState !== "running" || !animation.playbackRate) return false;
       const effect = animation.effect;
       const target = effect?.target;
@@ -9244,19 +9237,27 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       );
       return relevant && containsContrastText(target);
     }
-    const moving = () => roots.some(root => root.getAnimations().some(pending));
-    while (moving()) {
+    while (true) {
+      // A finish handler can replace the panel or mount text in a new shadow root.
+      // Refresh the scope after each paint, keeping one deadline across animations.
+      let panel;
+      if (scope) {
+        const trigger = queryComposedSelector(scope.sel);
+        panel = trigger && resolvePanelAndPositioner(trigger, scope.adapter, scope.kind).panel;
+        if (!panel) return true;
+      }
+      const roots = collectShadowRoots(document);
+      const moving = () => roots.some(root => root.getAnimations().some(animation => pending(animation, panel)));
+      if (!moving()) return true;
       do {
         const left = deadline - performance.now();
         if (left <= 0) return false;
         await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
       } while (moving());
 
-      // Recheck for transitions started by the final paint, within the same budget.
       const left = deadline - performance.now();
       if (left <= 0 || !(await waitForContrastPaint(left))) return false;
     }
-    return true;
   }
 
   // Each changed longhand gets its own transition, even for transition: all.
