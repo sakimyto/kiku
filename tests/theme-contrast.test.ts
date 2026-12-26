@@ -477,6 +477,71 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }
     }, browser), 30000);
 
+  for (const kind of ["aria-hidden", "slot"]) {
+    test(`${browser} color transitions on ${kind} ancestors still affect visible text`, () =>
+      withPage(async (engine, url, set) => {
+        const label = (id: string) => `<div class="host" aria-hidden="${kind === "aria-hidden"}"><span id="${id}">Total</span></div>`;
+        const page = (ms: number, color: string) => {
+          const rule = `color:var(--ink); transition:color ${ms}ms steps(1,end)`;
+          return `<!doctype html><style>
+            body { color:#111; background:white; --ink:#111 }
+            .dark body { --ink:${color} }
+            ${kind === "aria-hidden" ? ".host {" + rule + "}" : ""}
+          </style>${label("summary")}${drawer.replace(/<p.*?<\/p>/, label("price"))}
+          ${kind === "slot" ? `<script>for (const host of document.querySelectorAll(".host")) {
+            host.attachShadow({mode:"open"}).innerHTML = '<style>div {${rule}}</style><div><slot></slot></div>';
+          }</script>` : ""}`;
+        };
+        const call = await changesClient(engine, contract);
+        set(page(0, "#ddd"));
+        const first = await call({ url, browser, viewports: [desktop], format: "changes" });
+        expect(first.findings).toHaveLength(2);
+        set(page(200, "#ddd"));
+        expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+        set(page(200, "#111"));
+        expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+      }, browser), 18000);
+  }
+
+  test(`${browser} a panel entrance finishing just before the wait cannot supply a stale pass`, () =>
+    withPage(async (engine, url, set) => {
+      const base = `<!doctype html><style>body{background:white} #price{color:#ddd}</style>${drawer}`;
+      const verify = () => engine.verify({ url, viewports: [desktop] });
+      set(base);
+      const before = await verify();
+      const id = before.violations.find(v => v.target.selector === "#price")!.id;
+      // Finish the animation between activation and the wait, independent of driver latency.
+      set(base + `<script>
+        document.querySelector("#show").addEventListener("click", () => {
+          const ink = document.querySelector("#price").animate([{color:"#111"}, {color:"#ddd"}],
+            { duration:10000, easing:"steps(1,end)", fill:"forwards" });
+          const probe = window.__kikuProbe;
+          const wait = probe.waitForContrast;
+          probe.waitForContrast = (...args) => {
+            ink.finish();
+            return wait(...args);
+          };
+        });
+      </script>`);
+      const after = await verify();
+      expect(after.delta?.remaining).toContain(id);
+      expect(after.delta?.fixed).toEqual([]);
+    }, browser), 12000);
+
+  test(`${browser} a loading decoration does not delay contrast checks on its label`, () =>
+    withPage(async (engine, url, set) => {
+      set(`<!doctype html><style>
+        body { background:white; color:#111 }
+        .dark span { color:#ddd }
+        .loader::before { content:""; display:block; width:60px; height:12px;
+          background:grey; animation:pulse 2s alternate 4 }
+        @keyframes pulse { from { opacity:0.4 } to { opacity:1 } }
+      </style><div class="loader" role="status"><span>Loading projects</span></div>`);
+      const report = await engine.verify({ url, contract, viewports: [desktop] });
+      expect(report.partialReasons).toBeUndefined();
+      expect(report.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL")).toHaveLength(1);
+    }, browser), 12000);
+
   test(`${browser} paused decorations cannot prevent checking the alternate theme`, () =>
     withPage(async (engine, url, set) => {
       set(`<!doctype html><style>

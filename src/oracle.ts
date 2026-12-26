@@ -3251,13 +3251,13 @@ export class KikuOracleEngine {
         inkVariables: [...inkVariables],
       };
 
-      const waitForContrast = async (panelSelector?: string) => {
-        const result = await page.evaluate(
-          ({ limit, panelSelector }) => window.__kikuProbe.waitForContrast(limit, panelSelector),
-          { limit: Math.max(0, Math.min(600, remaining())), panelSelector }
+      const waitForContrast = async () => {
+        const settled = await page.evaluate(
+          limit => window.__kikuProbe.waitForContrast(limit),
+          Math.max(0, Math.min(600, remaining()))
         );
-        if (result === "timeout") partialReasons.add("theme-transition-incomplete");
-        return result;
+        if (!settled) partialReasons.add("theme-transition-incomplete");
+        return settled;
       };
 
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
@@ -3341,7 +3341,7 @@ export class KikuOracleEngine {
           prevDataTheme = prev.old;
         }
         try {
-          if (await waitForContrast() === "timeout") return null;
+          if (!(await waitForContrast())) return null;
           return await fn(altTheme);
         } finally {
           if (strategy === "media") {
@@ -4537,30 +4537,30 @@ export class KikuOracleEngine {
           sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile,
           contrastOpts: { ...contrastOpts, parentPanels },
         };
-        const inspect = () => page.evaluate(
-          ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-          panelOptions
-        );
-        let inspection = await inspect();
-
-        // Wait for the clicked toggle's own panel, even if it is linked only
-        // after activation. A running transition must not cause a second click.
-        if (!inspection.open && w.kind === "popover" && w.adapter === "aria-generic" && remaining() > 0) {
-          inspection = await page.evaluate(async ({ sel, adapter, kind, isMobile, contrastOpts, limit }) => {
+        // Wait first, then read the live panel in the same browser task. An
+        // idle animation list cannot validate a sample taken before the wait.
+        const inspect = async (retry = false) => {
+          const result = await page.evaluate(async ({ sel, adapter, kind, isMobile, contrastOpts, retry, budget }) => {
             const probe = window.__kikuProbe;
-            const deadline = performance.now() + limit;
+            const start = performance.now();
+            const deadline = start + Math.min(500, budget);
             const el = probe.queryComposed(sel);
-            let panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
-            while (!panel.open && el?.hasAttribute("aria-expanded") && el.isConnected && performance.now() < deadline) {
+            while (true) {
+              const limit = Math.max(0, Math.min(600, start + budget - performance.now()));
+              const settled = await probe.waitForContrast(limit, { sel, adapter, kind });
+              const panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
+              // A toggle can be linked only after activation. Do not click twice.
+              if (!retry || panel.open || !settled || !el?.isConnected || !el.hasAttribute("aria-expanded") ||
+                  performance.now() >= deadline) return { panel, settled };
               await new Promise(resolve => setTimeout(resolve, Math.min(16, deadline - performance.now())));
-              panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
             }
-            return panel;
-          }, { ...panelOptions, limit: Math.min(500, remaining()) });
-          if (!(await onWidgetDocument())) return;
-          if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
-        }
+          }, { ...panelOptions, retry, budget: remaining() });
+          if (!result.settled) partialReasons.add("theme-transition-incomplete");
+          return result.panel;
+        };
+        let inspection = await inspect(w.kind === "popover" && w.adapter === "aria-generic");
+        if (!(await onWidgetDocument())) return;
+        if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
 
         // Some comboboxes only open their popup listbox on ArrowDown rather than click alone.
         if (!inspection.open && w.kind === "combobox" && isPrimary && remaining() > 150) {
@@ -4591,12 +4591,6 @@ export class KikuOracleEngine {
           }
         }
 
-        // Opening the panel can start its own entrance animation even without
-        // a theme contract. Re-read it without repeating the activation.
-        if (inspection.open && inspection.panelSelector && await waitForContrast(inspection.panelSelector) !== "idle") {
-          if (!(await onWidgetDocument())) return;
-          inspection = await inspect();
-        }
         const panels = [...parentPanels, { triggerSelector: w.triggerSelector, adapter: w.adapter, kind: w.kind }];
         if (inspection.open) {
           await recordContrastScan(inspection, statePath, observation.panelChecks, record);
@@ -7124,7 +7118,7 @@ declare global {
       readLoadState: (seal?: boolean) => PageLoadState;
       hasNewLoad: (baseline: PageLoadState) => boolean;
       waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
-      waitForContrast: (limit: number, panelSelector?: string) => Promise<"idle" | "settled" | "timeout">;
+      waitForContrast: (limit: number, scope?: { sel: string; adapter: string; kind: string }) => Promise<boolean>;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;

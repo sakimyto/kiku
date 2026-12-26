@@ -9111,24 +9111,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return withScanCache(scanReducedMotionPage);
   }
 
-  // Inspect the finished contrast, including whether the text is visible
-  // and which font size/weight threshold applies. Open shadow trees have
-  // separate animation lists. Paused decorations cannot change the result.
-  async function waitForContrast(limit, panelSelector) {
+  // Match the rendered text tree used by the contrast scan. aria-hidden
+  // changes accessibility exposure, and assigned text can live outside
+  // the DOM subtree of an animated shadow wrapper.
+  function containsContrastText(target) {
+    const stack = [target];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim()) return true;
+      if (!(node instanceof Element) || node.matches("script, style, template, [data-kiku-ignore]")) continue;
+      const children = node.localName === "slot" && node.assignedNodes
+        ? node.assignedNodes({ flatten: true }) : (node.shadowRoot || node).childNodes;
+      for (const child of children) stack.push(child);
+    }
+    return false;
+  }
+
+  // Include visibility and the font metrics that select the AA threshold.
+  // A panel may already be animating when the click handler returns.
+  async function waitForContrast(limit, scope) {
     const deadline = performance.now() + limit;
-    const panel = panelSelector && queryComposedSelector(panelSelector);
+    let panel;
+    if (scope) {
+      const trigger = queryComposedSelector(scope.sel);
+      panel = trigger && resolvePanelAndPositioner(trigger, scope.adapter, scope.kind).panel;
+      if (!panel) return true;
+    }
     const roots = collectShadowRoots(document);
     const affectsText = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|font(?:-?size|-?weight|-?variation-?settings)?|(?:content-?)?visibility|display|opacity|--.+)$/i;
     function pending(animation) {
       if (animation.playState !== "running" || !animation.playbackRate) return false;
-      const target = animation.effect?.target;
-      if (!(target instanceof Element) || hasComposedAncestor(target, '[aria-hidden="true" i]')) return false;
+      const effect = animation.effect;
+      const target = effect?.target;
+      if (!(target instanceof Element)) return false;
+      // Generated decorations animate independently of the label on their host.
+      if (effect.pseudoElement === "::before" || effect.pseudoElement === "::after") return false;
       if (panel && !composedContains(panel, target) && !composedContains(target, panel)) return false;
-      if (target.localName !== "slot" && !target.textContent.trim() &&
-          !roots.some(root => root.host && composedContains(target, root.host))) return false;
+      if (!containsContrastText(target)) return false;
       const prop = animation.transitionProperty;
       if (prop) return affectsText.test(prop);
-      const frames = animation.effect.getKeyframes();
+      const frames = effect.getKeyframes();
       // A continuous pulse above zero never crosses the visibility boundary.
       // The reduced-motion scan still checks it.
       const continuous = !Number.isFinite(animation.effect.getComputedTiming().endTime);
@@ -9136,14 +9158,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         key === "opacity" && continuous ? Number(frame.opacity) === 0 : affectsText.test(key)
       ));
     }
-    let waited = false;
     while (roots.some(root => root.getAnimations().some(pending))) {
       const left = deadline - performance.now();
-      if (left <= 0) return "timeout";
-      waited = true;
+      if (left <= 0) return false;
       await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
     }
-    return waited ? "settled" : "idle";
+    return true;
   }
 
   // Each changed longhand gets its own transition, even for transition: all.
