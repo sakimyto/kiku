@@ -27,12 +27,17 @@ export interface NormalizedColor {
   readonly relativeLuminance: number;
 }
 
+export interface ContractInk extends NormalizedColor {
+  /** The text utility or CSS variable declared by the project, when known. */
+  readonly textToken?: string;
+}
+
 export interface VisualContract {
   readonly themes: readonly ThemeId[];
   readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy: ThemeSwitchStrategy;
   readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
-  readonly inks: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
+  readonly inks: Readonly<Record<string, Readonly<Record<string, ContractInk>>>>;
   readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly space: Readonly<Record<string, number>>;
   readonly radius: Readonly<Record<string, number>>;
