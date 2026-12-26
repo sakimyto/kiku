@@ -396,6 +396,13 @@ export interface OracleViolation {
   readonly occurrences: number;
   readonly fixHint: {
     readonly cause: string;
+    /** Lowest predicted ratio across failing states. A split repair also needs darkToken. */
+    readonly contrast?: {
+      readonly token: string;
+      readonly ratio: number;
+      readonly theme?: string;
+      readonly darkToken?: string;
+    };
     readonly suggestedActions: readonly string[];
   };
   readonly screenshotPath?: string;

@@ -9,7 +9,7 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
-function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
+export function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
   const explicit = statePath.find((step) => step.startsWith("theme:"));
   if (explicit) {
     const name = explicit.slice("theme:".length).trim();

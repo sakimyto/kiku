@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
-import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import { contrastRepair } from "./contrast-repair.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
@@ -414,50 +414,11 @@ export function routeChanged(requested: string, final: string): boolean {
   return differentRoute(requested, final);
 }
 
-function findRuntimeContrastSuggestions(
-  measured: Record<string, number | string> | undefined,
-  contract: CompiledContract | undefined,
-  theme: string
-): string[] {
-  if (!contract || !measured) return [];
-  const bgRaw = measured["effectiveBg"];
-  const fgRaw = measured["color"];
-  const req = Number(measured["required"] ?? contract.visual.contrast.normalTextMin);
-  if (typeof bgRaw !== "string") return [];
-
-  try {
-    const bgColor = parseCssColor(bgRaw);
-    const fgColor = typeof fgRaw === "string" ? parseCssColor(fgRaw) : null;
-    const candidates: { label: string; delta: number }[] = [];
-
-    for (const [inkKey, themeMap] of Object.entries(contract.visual.inks)) {
-      const c = themeMap[theme] ?? themeMap["light"];
-      if (!c) continue;
-      const ratio = contrastRatio(c.rgba, bgColor.rgba);
-      if (ratio >= req) {
-        const delta = fgColor ? oklchDistance(fgColor.oklch, c.oklch) : 0;
-        candidates.push({
-          label: `text-ink-${inkKey} (${ratio}:1)`,
-          delta,
-        });
-      }
-    }
-
-    return candidates
-      .sort((a, b) => a.delta - b.delta)
-      .slice(0, 3)
-      .map((c) => c.label);
-  } catch {
-    return [];
-  }
-}
-
 function buildFixHints(
   code: ViolationCode,
   cause: string,
   contract?: CompiledContract,
-  measured?: Record<string, number | string>,
-  statePath?: readonly string[]
+  measured?: Record<string, number | string>
 ): { cause: string; suggestedActions: string[] } {
   const layerHint = contract
     ? `Use contract layer token: ${contract.layers.order.map((l) => `layer-${l}`).join(", ")}`
@@ -557,27 +518,8 @@ function buildFixHints(
           "Increase interactive hit area to at least 44x44px (minimum 24x24px) on mobile",
         ],
       };
-    case "COMPUTED_CONTRAST_FAIL": {
-      const explicitTheme = statePath?.find((step) => step.startsWith("theme:"))?.slice("theme:".length).trim();
-      const theme = explicitTheme || contract?.visual.defaultTheme || "light";
-      const ranked = findRuntimeContrastSuggestions(measured, contract, theme);
-      if (ranked.length > 0) {
-        return {
-          cause,
-          suggestedActions: [`Switch text color to: ${ranked.join(", ")}`],
-        };
-      }
-      const inkTokens = contract
-        ? Object.keys(contract.visual.inks)
-            .slice(0, 3)
-            .map((k) => `text-ink-${k}`)
-            .join(", ")
-        : "text-ink-primary";
-      return {
-        cause,
-        suggestedActions: [`Switch text color to a higher-contrast contract ink token (${inkTokens})`],
-      };
-    }
+    case "COMPUTED_CONTRAST_FAIL":
+      return { cause, suggestedActions: ["Increase text contrast and recheck every affected theme and width"] };
     case "ELEMENT_OVERLAP":
       return {
         cause,
@@ -2238,7 +2180,7 @@ export class KikuOracleEngine {
         target: normalizedTarget,
         measured: f.measured,
         occurrences: 1,
-        fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),
+        fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured),
       };
       if (rawHint && rawHint.trim().startsWith("stack:")) {
         pendingStackHints.set(v, rawHint);
@@ -3183,12 +3125,26 @@ export class KikuOracleEngine {
       }, { strategy: visual.themeSwitchStrategy, fallback: defaultTheme }) : defaultTheme;
       const altTheme = baseTheme === "dark" ? "light" : "dark";
 
-      // A missing target, suppressed scan or unreadable background cannot prove a repair.
-      const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean) => {
+      const initialColors = new Map<string, { key: string; signature: string }>();
+      // A missing target, suppressed scan or unreadable background cannot prove a dynamic repair.
+      const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
         if (!canScanAltTheme || (!failed && !contrastRechecks.size)) return;
         const theme = path.find(step => step.startsWith("theme:")) ?? "theme:" + baseTheme;
         const steps = path.filter(step => !step.startsWith("theme:"));
         const key = "contrast:" + createHash("sha256").update(JSON.stringify([vp.label, theme, steps, selector])).digest("hex");
+        if (measured && steps.length === 1 && steps[0] === "initial") {
+          // Identical initial text in both themes is a static finding. Removing
+          // that text is a valid edit. A revealed panel always needs its click.
+          const signature = JSON.stringify([measured.color, measured.effectiveBg, measured.required]);
+          const other = initialColors.get(selector);
+          if (other && other.key !== key && other.signature === signature) {
+            if (contrastRechecks.has(other.key)) checks.set(other.key, false);
+            else checks.delete(other.key);
+            if (contrastRechecks.has(key)) checks.set(key, false);
+            return;
+          }
+          initialColors.set(selector, { key, signature });
+        }
         if (failed || contrastRechecks.has(key)) checks.set(key, failed || checks.get(key) === true);
       };
 
@@ -3264,7 +3220,7 @@ export class KikuOracleEngine {
         sample.totalSkippedComplexBg += scan.skippedComplexBackgroundCount;
         for (const selector of scan.passedContrast ?? []) checkContrast(checks, path, selector, false);
         for (const f of scan.findings) {
-          if (f.code === "COMPUTED_CONTRAST_FAIL") checkContrast(checks, path, f.target.selector, true);
+          if (f.code === "COMPUTED_CONTRAST_FAIL") checkContrast(checks, path, f.target.selector, true, f.measured);
           emit(f, vp.label, path);
           await captureEvidence(f);
         }
@@ -6579,6 +6535,7 @@ export class KikuOracleEngine {
 
     // Deduplicate identical violations across viewports
     const deduped = new Map<string, OracleViolation>();
+    const contrastGroups = new Map<string, OracleViolation[]>();
     const vpOrder = new Map(viewports.map((vp, idx) => [vp.label, idx]));
     const orderedRawViolations = [...rawViolations].sort((a, b) => {
       const oa = vpOrder.get(a.viewport) ?? Number.MAX_SAFE_INTEGER;
@@ -6588,6 +6545,11 @@ export class KikuOracleEngine {
     for (const v of orderedRawViolations) {
       const subKey = violationSubKey(v.code, v.measured);
       const dedupKey = `${subKey}|${v.target.selector}`;
+      if (v.code === "COMPUTED_CONTRAST_FAIL" && options.contract) {
+        const group = contrastGroups.get(dedupKey) ?? [];
+        group.push(v);
+        contrastGroups.set(dedupKey, group);
+      }
       const existing = deduped.get(dedupKey);
       if (existing) {
         const vpSet = new Set(existing.viewport.split(","));
@@ -6605,22 +6567,29 @@ export class KikuOracleEngine {
       }
     }
 
-      for (const [dedupKey, v] of deduped.entries()) {
-        const pngBuf = capturedEvidenceByDedupKey.get(dedupKey);
-        if (!pngBuf) continue;
-        this.lastViolationScreenshotsById.set(v.id, `data:image/png;base64,${pngBuf.toString("base64")}`);
-        if (options.screenshotsDir) {
-          try {
-            const outDir = resolve(options.screenshotsDir);
-            mkdirSync(outDir, { recursive: true });
-            const outFile = join(outDir, `${v.id}-${v.code.toLowerCase()}.png`);
-            writeFileSync(outFile, pngBuf);
-            deduped.set(dedupKey, { ...v, screenshotPath: outFile });
-          } catch {
-            // non-fatal screenshot disk write failure
-          }
+    if (options.contract) {
+      for (const [key, failures] of contrastGroups) {
+        const fixHint = contrastRepair(failures, options.contract.visual);
+        if (fixHint) deduped.set(key, { ...deduped.get(key)!, fixHint });
+      }
+    }
+
+    for (const [dedupKey, v] of deduped.entries()) {
+      const pngBuf = capturedEvidenceByDedupKey.get(dedupKey);
+      if (!pngBuf) continue;
+      this.lastViolationScreenshotsById.set(v.id, `data:image/png;base64,${pngBuf.toString("base64")}`);
+      if (options.screenshotsDir) {
+        try {
+          const outDir = resolve(options.screenshotsDir);
+          mkdirSync(outDir, { recursive: true });
+          const outFile = join(outDir, `${v.id}-${v.code.toLowerCase()}.png`);
+          writeFileSync(outFile, pngBuf);
+          deduped.set(dedupKey, { ...v, screenshotPath: outFile });
+        } catch {
+          // non-fatal screenshot disk write failure
         }
       }
+    }
 
     // Prioritize distinct violation codes and distinct root causes first (errors before warns),
     // enforcing <= 2,000 token budget so high-frequency duplicates never starve distinct causes.
@@ -6642,6 +6611,7 @@ export class KikuOracleEngine {
         classes: v.target.classes.slice(0, 3),
       },
       fixHint: {
+        ...v.fixHint,
         cause: truncateWords(v.fixHint.cause, causeLimit),
         suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map(action => truncateWords(action, actionLimit)),
       },

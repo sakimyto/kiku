@@ -92,3 +92,110 @@ test("hidden, disabled or unreachable text is not evidence of a theme repair", (
     set(page.replace("#ddd", "#111"));
     expect((await verify()).delta?.fixed).toEqual(ids);
   }), 25000);
+
+test("one CSS variable clears the initial and revealed text in both themes through MCP", () =>
+  withPage(async (engine, url, set) => {
+    const css = `:root { --background:#fff; --foreground:#222; --muted-foreground:#767676 }
+      [data-theme="dark"] { --background:#111; --foreground:#eee; --muted-foreground:#333 }
+      body { color:var(--foreground); background:var(--background) }
+      p { color:var(--background) }`;
+    const design = await parseContractBoundary({ themeCssContent: css });
+    const page = `<!doctype html><style>${css}</style><p id="summary">Order</p>${drawer}`;
+    set(page);
+    const { handleMcpRequest } = await import("../src/mcp.ts");
+    async function call(args: Record<string, unknown>) {
+      const response = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "kiku_verify", arguments: args } }, design);
+      const result = response.result as { content: { text: string }[]; structuredContent: {
+        findings?: { id: string; occurrences: number; fix?: { token: string; ratio: number } }[];
+        recheck?: string; removed?: string[]; incomplete?: string[]; same?: boolean; errors?: number; warnings?: number;
+      } };
+      if (!result.structuredContent) throw Error(result.content[0]!.text);
+      return result.structuredContent;
+    }
+    const first = await call({ url, format: "changes", viewports: [desktop] });
+    expect(first.findings).toHaveLength(2);
+    const ids = first.findings!.map(f => f.id);
+    for (const f of first.findings!) {
+      expect(f.occurrences).toBe(2);
+      expect(f.fix?.token).toBe("var(--foreground)");
+      expect(f.fix?.ratio).toBeGreaterThan(15);
+    }
+    expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+    const repaired = page.replace("p { color:var(--background)", "p { color:" + first.findings![0]!.fix!.token);
+    set(repaired);
+    const fixed = await call({ recheck: first.recheck });
+    expect(fixed.removed?.slice().sort()).toEqual(ids.sort());
+    expect(fixed.errors).toBe(0);
+    expect(fixed.warnings).toBe(0);
+    expect(await call({ recheck: fixed.recheck })).toEqual({ same: true });
+    set(repaired.replace('id="price"', 'id="price" hidden'));
+    const missing = await call({ recheck: first.recheck });
+    expect(missing.incomplete).toContain("contrast-recheck-incomplete");
+    expect(missing.removed).toBeUndefined();
+  }), 30000);
+
+test("incompatible backgrounds, transparent tokens and absent contracts cannot supply a patch", () =>
+  withPage(async (engine, url, set) => {
+    const { proposeRuntimeFixFromText } = await import("../src/propose-fix.ts");
+    const palettes: (Record<string, string> | undefined)[] = [
+      undefined,
+      { primary: "transparent" },
+      { day: "#111", night: "#eee" },
+    ];
+    for (const inks of palettes) {
+      const design = inks && await parseContractBoundary({ contractInput: { inks } });
+      set(`<!doctype html><style>body { background:white; color:#ccc }
+        @media (max-width:600px) { body { background:black; color:#222 } }</style>
+        <p id="label" class="text-slate-300">Cart total</p>`);
+      const report = await engine.verify({ url, contract: design, viewports: [desktop, mobile] });
+      const issue = report.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")!;
+      expect(issue.viewport).toBe([desktop, mobile].join(","));
+      expect(issue.fixHint.suggestedActions.join(" ")).not.toContain("text-ink-");
+      const proposed = proposeRuntimeFixFromText({ violation: issue, filePath: "cart.html", line: 1,
+        sourceText: '<p id="label" class="text-slate-300">Cart total</p>' });
+      expect(proposed.proposal.patchAvailable).toBe(false);
+    }
+  }), 15000);
+
+test("a common token wins even when it is outside the first three choices for one theme", () =>
+  withPage(async (engine, url, set) => {
+    const design = await parseContractBoundary({ contractInput: { inks: {
+      near1: { light: "#707070", dark: "#333" },
+      near2: { light: "#666", dark: "#444" },
+      near3: { light: "#555", dark: "#555" },
+      joint: { light: "#222", dark: "#eee" },
+    } } });
+    set(`<!doctype html><style>body {background:white;color:#aaa} .dark body {background:black;color:#444}</style>
+      <p id="copy">Pay now</p>`);
+    const report = await engine.verify({ url, contract: design, viewports: [desktop] });
+    const issue = report.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")!;
+    expect(issue.occurrences).toBe(2);
+    expect(issue.fixHint.contrast?.token).toBe("text-ink-joint");
+    expect(issue.fixHint.suggestedActions.join(" ")).not.toContain("near");
+  }), 15000);
+
+test("a split Tailwind repair uses a measured token for each theme", () =>
+  withPage(async (engine, url, set) => {
+    const design = await parseContractBoundary({ contractInput: { inks: {
+      body: { light: "#111", dark: "#eee" }, muted: { light: "#aaa", dark: "#222" }
+    } } });
+    const tag = '<p id="copy" class="text-ink-faint text-sm">Pay now</p>';
+    const style = String.raw`<!doctype html><style>
+      body { background:white }
+      .text-ink-faint { color:#aaa }
+      .text-ink-body { color:#111 }
+      .dark .text-ink-body { color:#eee }
+      .dark .dark\:text-ink-muted { color:#222 }
+    </style>`;
+    set(style + tag);
+    const verify = () => engine.verify({ url, contract: design, viewports: [desktop] });
+    const report = await verify();
+    const issue = report.violations.find(v => v.code === "COMPUTED_CONTRAST_FAIL")!;
+    const { proposeRuntimeFixFromText } = await import("../src/propose-fix.ts");
+    const fix = proposeRuntimeFixFromText({ violation: issue, filePath: "cart.html", line: 1, sourceText: tag });
+    expect(fix.updatedSource).toBe(tag.replace("text-ink-faint", "text-ink-body dark:text-ink-muted"));
+    set(style + fix.updatedSource);
+    const fixed = await verify();
+    expect(fixed.delta).toEqual({ fixed: [issue.id], remaining: [], newlyIntroduced: [] });
+  }), 15000);

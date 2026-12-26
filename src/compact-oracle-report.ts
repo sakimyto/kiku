@@ -21,6 +21,7 @@ export function compact(scope: string | undefined, r: KikuOracleReport) {
         ? v.target.textPreview : v.target.selector,
       steps: v.statePath.map(step => step === `click(${v.target.selector})` ? "click" : step),
       measured: v.measured, source: v.target.sourceHint,
+      ...(v.fixHint.contrast && { fix: v.fixHint.contrast }),
     })) }),
     ...(r.delta && { delta: {
       ...(r.delta.fixed.length && { fixed: r.delta.fixed }),
