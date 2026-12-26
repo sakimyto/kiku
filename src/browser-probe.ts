@@ -9163,7 +9163,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const relevant = prop ? affectsText(prop) : effect.getKeyframes().some(frame =>
         Object.keys(frame).some(key => affectsText(key, frame[key]))
       );
-      return relevant && containsContrastText(target);
+      if (!relevant) return false;
+      if (generated) {
+        // An out-of-flow progress bar does not resize the label's grid track.
+        const position = getComputedStyle(target, effect.pseudoElement).position;
+        if (position === "absolute" || position === "fixed") return false;
+      }
+      return containsContrastText(target);
     }
     while (roots.some(root => root.getAnimations().some(pending))) {
       const left = deadline - performance.now();
