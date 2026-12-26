@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Keep observing a pending Escape handler when fast Firefox or WebKit frames finish before a short close timer. The 120 ms observation deadline stays in place.
 - Check light and dark text on the initial page and in opened panels at every requested viewport. Keep a failed dynamic check open when the text cannot be measured again.
 - Accept explicit `--theme`, `--design`, `--tokens` and `--contract` inputs to `verify`. Resolve CSS aliases across local imports and refresh MCP evidence after a palette edit.
 - Include contrast repair candidates in compact and changes replies. Check each failing background and the local value of CSS variables. Reserve room for repeat verification IDs in dense reports.

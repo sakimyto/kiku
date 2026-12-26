@@ -12764,8 +12764,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const leaving = expanded && state.focusRestored && trigger.getAttribute("aria-expanded") === "false" &&
             panel?.isConnected && panel.hasAttribute("data-transition") &&
             panel.getAnimations({ subtree: true }).length === 0;
-          if (!leaving && !recheckFrames) { finish(state); return; }
-          frames = leaving ? 1 : recheckFrames;
+          // At 120 Hz the three paints can finish in 19 ms, before the
+          // handler's 20 ms timer. Give pending key work the equivalent of
+          // the extra frames at 60 Hz, still bounded by the original deadline.
+          const pending = extraFrames > 0 && performance.now() - pressedAt < extraFrames * (1000 / 60) &&
+            window.__kikuKeyProbeControl?.("read").pending > 0;
+          if (!leaving && !recheckFrames && !pending) { finish(state); return; }
+          frames = leaving || !recheckFrames ? 1 : recheckFrames;
           recheckFrames = 0;
         }
         frame = requestAnimationFrame(tick);
