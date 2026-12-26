@@ -270,3 +270,20 @@ test("Tailwind inline utilities check the variable used by the generated class o
     set(render(issue.fixHint.contrast!.token));
     expect((await verify()).delta).toEqual({ fixed: [issue.id], remaining: [], newlyIntroduced: [] });
   }), 15000);
+
+test("rechecks follow the same trigger across discovery order changes and reject a replacement trigger", () =>
+  withPage(async (engine, url, set) => {
+    const broken = '<!doctype html><style>body{background:white} #price{color:#ddd}</style>' + drawer;
+    const fixed = broken.replace("#ddd", "#111");
+    const verify = () => engine.verify({ url, viewports: [desktop], timeoutBudgetMs: 5000 });
+    set(broken);
+    const issue = (await verify()).violations.find(v => v.target.selector === "#price")!;
+    set(fixed.replace('id="show"', 'id="other"'));
+    const replaced = await verify();
+    expect(replaced.partialReasons).toContain("contrast-recheck-incomplete");
+    expect(replaced.delta).toBeUndefined();
+    set(fixed.replace("<button", '<details><summary>Shipping</summary><p>Express</p></details><button'));
+    const after = await verify();
+    expect(after.delta?.fixed).toContain(issue.id);
+    expect(issue.statePath).toContain("click(#show)");
+  }), 15000);

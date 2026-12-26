@@ -3881,12 +3881,10 @@ export class KikuOracleEngine {
         const currentAncestors = new Set(activeTriggers);
         currentAncestors.add(w.triggerSelector);
 
-        const stepLabel = `click(${w.triggerSelector})`;
-        const statePath = [...prefixPath, stepLabel];
-
-        const reviewTarget = options.trackActions && (w.kind === "combobox" || w.kind === "tabs")
-          ? await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector)
-          : w.triggerSelector;
+        // Generated widget IDs reflect discovery order and can refer to a
+        // different control after an edit. Record the path before the click.
+        const reviewTarget = await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector);
+        const statePath = [...prefixPath, `click(${reviewTarget})`];
 
         // Capture pre-click tab state when widget is a tab
         const preTabState =
