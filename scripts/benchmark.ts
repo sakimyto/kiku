@@ -253,7 +253,7 @@ async function main() {
           runtimeExpectedCount: expectedRuntimeBugs.length,
           runtimeDetectedCodes: runtimeDetected,
           staticDetectedCodes: staticBrokenCodes,
-          pass: runtimeDetected.length >= 9,
+          pass: runtimeDetected.length === expectedRuntimeBugs.length && !lastBrokenReport.partial,
         },
         falsePositiveRate: {
           cleanErrorCount: cleanErrors,
@@ -319,6 +319,8 @@ async function main() {
     };
 
     console.log(JSON.stringify(summary, null, 2));
+    if (!summary.metrics.bugDetection.pass || !summary.metrics.falsePositiveRate.pass ||
+        !summary.metrics.payloadAndSafety.withinTokenBudget) process.exitCode = 1;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
     await engine.close();

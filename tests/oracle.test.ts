@@ -189,6 +189,15 @@ describe("kiku verify (runtime state-crawl oracle)", () => {
     // Reverse lookup suggestion from effectiveBg should recommend concrete contract ink token
     const contrastV = report.violations.find((v) => v.code === "COMPUTED_CONTRAST_FAIL");
     expect(contrastV?.fixHint.suggestedActions[0]).toContain("text-ink-");
+
+    // The second report also has to fit the ID list for delta.remaining.
+    const repeat = await engine.verify({
+      url: `${baseUrl}/broken`, viewports: ["1280x800", "375x812"], contract,
+    });
+    expect(repeat.partial).toBe(false);
+    expect(repeat.delta?.remaining).toEqual(report.violations.map(v => v.id));
+    expect(repeat.violations.map(v => v.code)).toEqual(report.violations.map(v => v.code));
+    expect(JSON.stringify(repeat).length).toBeLessThanOrEqual(7880);
   });
 
   test("achieves 0 false positives on clean realistic app while preserving initial GraphQL POST and blocking probe mutations", async () => {

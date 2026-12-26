@@ -6672,6 +6672,15 @@ export class KikuOracleEngine {
       };
     };
 
+    // Size the first visit with the IDs an unchanged recheck will need.
+    // Otherwise the recheck can evict a finding solely to describe its own delta.
+    const reportSize = (report: KikuOracleReport) => {
+      const delta = report.delta ?? (report.partial || !report.violations.length ? undefined : {
+        fixed: [], remaining: report.violations.map(v => v.id), newlyIntroduced: [],
+      });
+      return JSON.stringify({ ...report, delta, durationMs: 999999.99 }).length;
+    };
+
     let boundedPageErrors = formatPageErrors(400, 10);
     let boundedRootCauses = buildRootCauseGroups(allDeduped, {
       maxGroups: 8,
@@ -6681,7 +6690,7 @@ export class KikuOracleEngine {
       truncate: truncateWords,
     });
     let report = makeReport(selectViolations(160, 180), boundedPageErrors, boundedRootCauses);
-    if (JSON.stringify(report).length > MAX_REPORT_CHARS) {
+    if (reportSize(report) > MAX_REPORT_CHARS) {
       boundedPageErrors = formatPageErrors(160, 5);
       boundedRootCauses = buildRootCauseGroups(allDeduped, {
         maxGroups: 4,
@@ -6690,37 +6699,42 @@ export class KikuOracleEngine {
         defaultTheme,
         truncate: truncateWords,
       });
-      const compact = selectViolations(42, 56);
+      let compact = selectViolations(42, 56);
       report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       // Drop overflow duplicates first while retaining rootCauses and all unique root-cause representatives.
-      while (compact.length > Math.max(1, uniqueRootCount) && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      while (compact.length > Math.max(1, uniqueRootCount) && reportSize(report) > MAX_REPORT_CHARS) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
       // Drop rootCauses summary before sacrificing any unique root-cause violation.
-      while (boundedRootCauses.length > 0 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      while (boundedRootCauses.length > 0 && reportSize(report) > MAX_REPORT_CHARS) {
         boundedRootCauses.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
-      while (compact.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      // Leave room for delta IDs and structured repairs before dropping a distinct cause.
+      if (reportSize(report) > MAX_REPORT_CHARS) {
+        compact = selectViolations(32, 44).slice(0, compact.length);
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
+      }
+      while (compact.length > 1 && reportSize(report) > MAX_REPORT_CHARS) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
-      if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length) {
+      if (reportSize(report) > MAX_REPORT_CHARS && boundedPageErrors.length) {
         boundedPageErrors = formatPageErrors(80, 3);
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
-        while (boundedPageErrors.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+        while (boundedPageErrors.length > 1 && reportSize(report) > MAX_REPORT_CHARS) {
           boundedPageErrors.pop();
           report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
-        if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
-          const over = JSON.stringify(report).length - MAX_REPORT_CHARS;
+        if (reportSize(report) > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
+          const over = reportSize(report) - MAX_REPORT_CHARS;
           const nextLen = boundedPageErrors[0]!.length - over - 4;
           boundedPageErrors = nextLen >= 8 ? [truncateWords(boundedPageErrors[0]!, nextLen)] : [];
           report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
       }
-      if (JSON.stringify(report).length > MAX_REPORT_CHARS && compact.length > 0) {
+      if (reportSize(report) > MAX_REPORT_CHARS && compact.length > 0) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
