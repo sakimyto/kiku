@@ -615,7 +615,7 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
 
   test(`${browser} out-of-flow progress bars do not block initial or panel contrast checks`, () =>
     withPage(async (engine, url, set) => {
-      const page = (animated: boolean, ink: string) => `<!doctype html><style>
+      const page = (animated: boolean, ink: string, locked = false) => `<!doctype html><style>
         body { background:white; color:#111 }
         .dark p { color:${ink} }
         p { position:relative; width:320px; height:40px }
@@ -623,9 +623,12 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
           content:""; left:0; bottom:0; height:3px; background:navy;
           animation:${animated ? "progress 2s infinite alternate" : "none"}
         }
-        #summary::after { position:absolute }
-        #price::before { position:fixed }
-        @keyframes progress { from { width:10% } to { width:90% } }
+        #summary::after { position:absolute ${locked ? "!important" : ""} }
+        #price::before { position:fixed ${locked ? "!important" : ""} }
+        @keyframes progress {
+          from { width:10%; ${locked ? "position:relative" : ""} }
+          to { width:90%; ${locked ? "position:absolute" : ""} }
+        }
       </style><p id="summary">Loading projects</p>${drawer}`;
       const call = await changesClient(engine, contract);
       set(page(false, "#ddd"));
@@ -644,6 +647,13 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       const fixed = await call({ recheck: moving.recheck });
       expect(fixed.removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
       expect(fixed).toMatchObject({ errors: 0, warnings: 1 });
+      // The cascade can keep a bar out of flow even when its keyframes say otherwise.
+      set(page(true, "#ddd", true));
+      expect(await call({ recheck: moving.recheck })).toEqual({ same: true });
+      set(page(true, "#111", true));
+      const locked = await call({ recheck: moving.recheck });
+      expect(locked.removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+      expect(locked).toMatchObject({ errors: 0, warnings: 1 });
     }, browser), 18000);
 
   test(`${browser} paused decorations cannot prevent checking the alternate theme`, () =>

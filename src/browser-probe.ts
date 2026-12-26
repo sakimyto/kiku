@@ -9129,6 +9129,25 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return false;
   }
 
+  // An important declaration can override position in CSS keyframes. Test
+  // the animation cascade without moving the box into normal flow or
+  // advancing the page's own animation. A transition has higher priority.
+  function positionLockedOutOfFlow(target, pseudo, position) {
+    const other = position === "absolute" ? "fixed" : "absolute";
+    let probe;
+    try {
+      probe = target.animate({ position: [other, other] }, { pseudoElement: pseudo, duration: 1, fill: "both" });
+      if (probe.effect?.pseudoElement !== pseudo) return false;
+      probe.pause();
+      probe.currentTime = 0;
+      return getComputedStyle(target, pseudo).position === position;
+    } catch {
+      return false;
+    } finally {
+      probe?.cancel();
+    }
+  }
+
   // Include visibility and the font metrics that select the AA threshold.
   // A panel may already be animating when the click handler returns.
   async function waitForContrast(limit, scope) {
@@ -9165,14 +9184,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         // A discrete position transition can run separately from width.
         // A box that joins the grid can resize text even while still absolute.
         const outOfFlow = position => position === "absolute" || position === "fixed";
+        const position = getComputedStyle(target, effect.pseudoElement).position;
         const positions = frames.filter(frame => frame.position !== undefined);
         if (positions.length || prop === "position") {
           const changesFlow = positions[0]?.computedOffset !== 0 ||
             positions.at(-1)?.computedOffset !== 1 ||
             positions.some(frame => outOfFlow(frame.position) !== outOfFlow(positions[0].position));
-          if (changesFlow) return containsContrastText(target);
+          if (changesFlow) {
+            if (!prop && outOfFlow(position) && positionLockedOutOfFlow(target, effect.pseudoElement, position)) return false;
+            return containsContrastText(target);
+          }
         }
-        if (outOfFlow(getComputedStyle(target, effect.pseudoElement).position)) return false;
+        if (outOfFlow(position)) return false;
       }
       const relevant = prop ? affectsText(prop) : frames.some(frame =>
         Object.keys(frame).some(key => affectsText(key, frame[key]))
