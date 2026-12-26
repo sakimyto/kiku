@@ -1212,6 +1212,10 @@ function classicWorkerPrefix(body: Buffer, guard: string): string {
   return `${strict ? '"use strict";' : ""}${guard};\n`;
 }
 
+type VerificationReplay = { scope: string; ids: readonly string[]; failed: readonly string[] };
+type RouteReplay = readonly (VerificationReplay & { url: string })[];
+const freshReplay: VerificationReplay = { scope: "", ids: [], failed: [] };
+
 export class KikuOracleEngine {
   private browser: Browser | null = null;
   private browserLaunch: { engine: BrowserEngine; promise: Promise<Browser> } | null = null;
@@ -1781,7 +1785,7 @@ export class KikuOracleEngine {
     return out;
   }
 
-  async verify(options: VerifyOptions, replay?: { scope: string; ids: readonly string[]; failed: readonly string[] }): Promise<KikuOracleReport> {
+  async verify(options: VerifyOptions, replay?: VerificationReplay): Promise<KikuOracleReport> {
     const start = performance.now();
     const budgetMs = options.timeoutBudgetMs ?? 2000;
     const mode = options.mode ?? "route";
@@ -6883,14 +6887,13 @@ export class KikuOracleEngine {
     baseUrl: string,
     routes: readonly string[],
     options?: Omit<VerifyOptions, "url">,
-    replay?: ReadonlyMap<string, { scope: string; ids: readonly string[]; failed: readonly string[] }>
+    replay?: RouteReplay
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
     const origin = requireHttpUrl(baseUrl).origin;
     const list = routes.length > 0 ? routes : ["/"];
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     const entries: MultiRouteVerifyEntry[] = [];
-    const freshReplay = { scope: "", ids: [] as readonly string[], failed: [] as readonly string[] };
     let routesFailed = 0;
     let totalErrors = 0;
     let totalWarnings = 0;
@@ -6902,11 +6905,12 @@ export class KikuOracleEngine {
       if (new URL(url).origin !== origin) throw new Error(`Route must stay on ${origin}: ${route}`);
       return { route, url };
     });
-    for (const { route, url } of targets) {
+    for (const [index, { route, url }] of targets.entries()) {
       const routeStart = performance.now();
       let report: KikuOracleReport;
       try {
-        report = await this.verify({ ...options, url }, replay ? (replay.get(url) ?? freshReplay) : undefined);
+        const saved = replay?.[index];
+        report = await this.verify({ ...options, url }, saved?.url === url ? saved : replay && freshReplay);
         entries.push({ route, url, report });
       } catch (error) {
         // A failed visit is local to this route. Invalid configuration and internal errors still surface.
@@ -6967,7 +6971,7 @@ export class KikuOracleEngine {
       readonly maxRoutes?: number;
       readonly seedRoutes?: readonly string[];
     },
-    replay?: ReadonlyMap<string, { scope: string; ids: readonly string[]; failed: readonly string[] }>
+    replay?: RouteReplay
   ): Promise<MultiRouteVerifyReport> {
     const start = performance.now();
     const parsedEntry = requireHttpUrl(entryUrl);
@@ -7003,7 +7007,7 @@ export class KikuOracleEngine {
     }
 
     const entries: MultiRouteVerifyEntry[] = [];
-    const freshReplay = { scope: "", ids: [] as readonly string[], failed: [] as readonly string[] };
+    const byUrl = replay && new Map(replay.map(visit => [visit.url, visit]));
     let routesFailed = 0;
     let totalErrors = 0;
     let totalWarnings = 0;
@@ -7014,7 +7018,7 @@ export class KikuOracleEngine {
       const routeStart = performance.now();
       let report: KikuOracleReport;
       try {
-        report = await this.verify({ ...verifyOpts, url }, replay ? (replay.get(url) ?? freshReplay) : undefined);
+        report = await this.verify({ ...verifyOpts, url }, byUrl && (byUrl.get(url) ?? freshReplay));
         entries.push({ route, url, report });
       } catch (error) {
         if (!(error instanceof RouteNavigationError)) throw error;

@@ -457,13 +457,11 @@ function rememberVerification(engine: KikuOracleEngine, entry: RememberedVerific
   // Another visit can replace the engine's URL baseline before this handle is used.
   if (report) {
     if ("routes" in report) {
-      const byUrl = new Map<string, SingleReplay>();
-      if (report.routes.every(r => {
-        const checks = reportChecks.get(r.report);
-        if (!checks) return false;
-        byUrl.set(r.url, { scope: checks.scope, failed: checks.failed, ids: r.report.violations.map(v => v.id) });
-        return true;
-      })) entry.routeReplay = byUrl;
+      entry.routeReplay = report.routes.map(({ url, report }) => {
+        const checks = reportChecks.get(report);
+        if (!checks) throw new Error("Cannot save a recheck with missing route evidence");
+        return { url, scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
+      });
     } else {
       const checks = reportChecks.get(report);
       if (checks) entry.replay = { scope: checks.scope, failed: checks.failed, ids: report.violations.map(v => v.id) };
