@@ -24,8 +24,11 @@ function rank(candidates: Candidates) {
   );
 }
 
+export type VariableRatios = Readonly<Record<string, number>>;
+
 export function contrastRepair(
-  failures: readonly OracleViolation[], visual: VisualContract,
+  failures: readonly Pick<OracleViolation, "measured" | "statePath" | "fixHint">[], visual: VisualContract,
+  ratios: WeakMap<OracleViolation["measured"], VariableRatios>,
 ): OracleViolation["fixHint"] | undefined {
   const byTheme = new Map<string, Candidates>();
   for (const { measured, statePath } of failures) {
@@ -45,7 +48,10 @@ export function contrastRepair(
       const ink = inks[theme];
       if (!ink) continue;
       const token = ink.textToken ?? `text-ink-${key}`;
-      const ratio = contrastRatio(ink.rgba, bg.rgba);
+      const expected = contrastRatio(ink.rgba, bg.rgba);
+      const ratio = ink.textVariable
+        ? Math.min(expected, ratios.get(measured)?.[ink.textVariable] ?? 0)
+        : expected;
       if (ratio >= required) candidates.set(token, { token, ratio, distance: oklchDistance(fg.oklch, ink.oklch) });
     }
     const viable = intersect(byTheme.get(theme), candidates);

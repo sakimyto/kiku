@@ -199,3 +199,74 @@ test("a split Tailwind repair uses a measured token for each theme", () =>
     const fixed = await verify();
     expect(fixed.delta).toEqual({ fixed: [issue.id], remaining: [], newlyIntroduced: [] });
   }), 15000);
+
+test("a CSS repair must work where the variable is consumed, including a mobile panel override", () =>
+  withPage(async (engine, url, set) => {
+    const css = `:root { --foreground:#555; --alt-foreground:#111 }
+      .dark { --foreground:#444 }
+      body { background:white; color:#111 } p { color:#eee }
+      @media (max-width:600px) {
+        .dark #price { --foreground:white }
+        .dark #copy { --foreground:initial; --alt-foreground:white }
+      }`;
+    const design = await parseContractBoundary({ themeCssContent: css });
+    const page = `<!doctype html><style>${css}</style><p id="copy">Cart</p>${drawer}`;
+    const verify = () => engine.verify({ url, contract: design, viewports: [desktop, mobile] });
+    set(page);
+    const broken = await verify();
+    const copy = broken.violations.find(v => v.target.selector === "#copy")!;
+    const price = broken.violations.find(v => v.target.selector === "#price")!;
+    expect(copy.occurrences).toBe(4);
+    expect(copy.fixHint.contrast).toBeUndefined();
+    expect(price.occurrences).toBe(4);
+    expect(price.fixHint.contrast?.token).toBe("var(--alt-foreground)");
+    expect(JSON.stringify(broken)).not.toContain("variableRatios");
+    set(page + `<style>#price { color:${price.fixHint.contrast!.token} }</style>`);
+    const after = await verify();
+    expect(after.delta?.fixed).toEqual([price.id]);
+    expect(after.delta?.remaining).toContain(copy.id);
+  }), 20000);
+
+test("a zero-config check must reopen the drawer before it can confirm a contrast repair", () =>
+  withPage(async (engine, url, set) => {
+    const page = '<!doctype html><style>body{background:white} #price{color:#ddd}</style>' + drawer;
+    for (const targetSelector of [undefined, "#show"]) {
+      const verify = () => engine.verify({ url, targetSelector, viewports: [mobile] });
+      set(page);
+      const first = await verify();
+      const id = first.violations.find(v => v.target.selector === "#price")!.id;
+      expect(first.partial).toBe(false);
+      set(page.replace("onclick=", "data-no-click="));
+      const missing = await verify();
+      expect(missing.partialReasons).toContain("contrast-recheck-incomplete");
+      expect(missing.delta).toBeUndefined();
+      set(page.replace("#ddd", "#111"));
+      expect((await verify()).delta?.fixed).toEqual([id]);
+    }
+  }), 15000);
+
+test("Tailwind inline utilities check the variable used by the generated class on a narrow screen", () =>
+  withPage(async (engine, url, set) => {
+    const css = `:root { --foreground:#555; --card-foreground:#111; --hint:#eee }
+      .dark { --foreground:#444 }
+      body { background:white; color:#111 }
+      @media (max-width:600px) { .dark #price { --foreground:#fff } }`;
+    const design = await parseContractBoundary({ themeCssContent: `@theme inline {
+      --color-foreground:var(--foreground);
+      --color-card-foreground:var(--card-foreground);
+    } ${css}` });
+    // Output of Tailwind 4.1.17 for these inline aliases.
+    const render = (token: string) => `<!doctype html><style>${css}
+      .text-hint { color:var(--hint) }
+      .text-foreground { color:var(--foreground) }
+      .text-card-foreground { color:var(--card-foreground) }
+      </style>${drawer.replace('id="price"', 'id="price" class="' + token + '"')}`;
+    const verify = () => engine.verify({ url, contract: design, viewports: [desktop, mobile] });
+    set(render("text-hint"));
+    const broken = await verify();
+    const issue = broken.violations.find(v => v.target.selector === "#price")!;
+    expect(issue.occurrences).toBe(4);
+    expect(issue.fixHint.contrast?.token).toBe("text-card-foreground");
+    set(render(issue.fixHint.contrast!.token));
+    expect((await verify()).delta).toEqual({ fixed: [issue.id], remaining: [], newlyIntroduced: [] });
+  }), 15000);

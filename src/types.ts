@@ -30,6 +30,8 @@ export interface NormalizedColor {
 export interface ContractInk extends NormalizedColor {
   /** The text utility or CSS variable declared by the project, when known. */
   readonly textToken?: string;
+  /** Custom property read at the element by a direct or inline color. */
+  readonly textVariable?: string;
 }
 
 export interface VisualContract {

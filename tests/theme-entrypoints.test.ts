@@ -7,35 +7,40 @@ import { KikuOracleEngine } from "../src/oracle.ts";
 
 const palette = ":root{--foreground:#111;--background:white} [data-theme=dark]{--foreground:white;--background:black}";
 
-async function project(run: (cwd: string, url: string) => Promise<void>) {
+async function project(run: (cwd: string, url: string, color: (value: string) => void) => Promise<void>) {
   const cwd = mkdtempSync(join(tmpdir(), "kiku-theme-"));
+  let color = "#111";
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch: () => new Response(`<!doctype html><style>${palette}
-      body { background:var(--background); color:#111 }</style><p id="copy">Cart</p>`,
+      body { background:var(--background); color:${color} }</style><p id="copy">Cart</p>`,
       { headers: { "Content-Type": "text/html" } }),
   });
   try {
     writeFileSync(join(cwd, "theme.css"), '@import "./colors.css";');
     writeFileSync(join(cwd, "colors.css"), palette);
-    await run(cwd, server.url.href);
+    await run(cwd, server.url.href, value => { color = value; });
   } finally {
     server.stop(true);
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
+function command(cwd: string, url: string) {
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  return async (args: string[], exit: number) => {
+    const child = Bun.spawn([process.execPath, cli, "verify", url, "--viewports=800x600",
+      "--format=compact", "--block-mutations=always", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(code, err || out).toBe(exit);
+    return JSON.parse(out);
+  };
+}
+
 test("verify takes explicit design inputs on one route, named routes and a crawl without loading unrequested code", () =>
   project(async (cwd, url) => {
     writeFileSync(join(cwd, "kiku.contract.ts"), 'throw new Error("unexpected execution")');
-    const cli = join(import.meta.dir, "../src/cli.ts");
-    const verify = async (args: string[], exit: number) => {
-      const child = Bun.spawn([process.execPath, cli, "verify", url, "--viewports=800x600",
-        "--format=compact", "--block-mutations=always", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      expect(code, err || out).toBe(exit);
-      return JSON.parse(out);
-    };
+    const verify = command(cwd, url);
     expect((await verify([], 0)).passed).toBe(true);
     for (const extra of [[], ["--routes", "/,/cart"], ["--crawl"]]) {
       const result = await verify(["--theme", "theme.css", ...extra], 1);
@@ -85,3 +90,30 @@ test("MCP replays a changed nested CSS import without reusing stale evidence", (
       await engine.close();
     }
   }), 20000);
+
+test("independent CLI processes retain the last complete check and start fresh after a palette edit", () =>
+  project(async (cwd, url, color) => {
+    const verify = command(cwd, url);
+    const args = ["--theme", "theme.css", "--manifest", ".kiku/manifest.json"];
+    const broken = await verify(args, 1);
+    const [issue] = broken.findings;
+    expect((await verify(args, 1)).delta.remaining).toEqual([issue.id]);
+    color(issue.fix.token);
+    expect((await verify(args, 0)).delta.fixed).toEqual([issue.id]);
+    writeFileSync(join(cwd, "colors.css"), palette.replace("#111", "#222"));
+    expect((await verify(args, 0)).delta).toBeUndefined();
+  }), 30000);
+
+test("verify takes both DESIGN.md and DTCG foreground colors as explicit inputs", () =>
+  project(async (cwd, url, color) => {
+    color("#eee");
+    const verify = command(cwd, url);
+    writeFileSync(join(cwd, "DESIGN.md"), '---\ncolors:\n  ink-heading: "#111"\n---\n');
+    writeFileSync(join(cwd, "tokens.json"), JSON.stringify({
+      color: { ink: { caption: { $type: "color", $value: "#222" } } },
+    }));
+    const design = await verify(["--design", "DESIGN.md"], 1);
+    expect(design.findings[0].fix.token).toBe("text-ink-heading");
+    const dtcg = await verify(["--tokens", "tokens.json"], 1);
+    expect(dtcg.findings[0].fix.token).toBe("text-ink-caption");
+  }), 15000);

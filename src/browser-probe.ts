@@ -3339,8 +3339,18 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const bgR = Math.round(bgRes.color.r);
               const bgG = Math.round(bgRes.color.g);
               const bgB = Math.round(bgRes.color.b);
+              // Custom properties can change on a component or at a breakpoint.
+              // Return ratios only, never the contents of the page's variables.
+              const variableRatios = {};
+              for (const name of opts?.inkVariables ?? []) {
+                const value = st.getPropertyValue(name).trim();
+                if (!value || !CSS.supports("color", value) || /^(?:currentcolor|inherit|initial|unset|revert)/i.test(value)) continue;
+                const ink = parseRgba(value);
+                if (ink) variableRatios[name] = contrast(ink, bgRes.color);
+              }
               findings.push({
                 code: "COMPUTED_CONTRAST_FAIL",
+                variableRatios,
                 severity: "error",
                 target: targetMeta(el),
                 measured: {
@@ -12429,6 +12439,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
       recheckContrast: contrastOpts?.recheckContrast,
+      inkVariables: contrastOpts?.inkVariables,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
@@ -12487,6 +12498,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
       recheckContrast: contrastOpts?.recheckContrast,
+      inkVariables: contrastOpts?.inkVariables,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,

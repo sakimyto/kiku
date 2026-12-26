@@ -86,3 +86,19 @@ test("the same color retains its CSS or Tailwind spelling and participates in re
   expect(tw.visual.inks.primary?.light?.textToken).toBe("text-foreground");
   expect(tw.contractHash).not.toBe(css.contractHash);
 });
+
+test("nested selectors and conditional overrides never become the global theme", async () => {
+  const { visual } = await parseContractBoundary({ themeCssContent: `
+    @layer base {
+      :root { --foreground:#123 }
+      @media (prefers-color-scheme: dark) { :root { --foreground:#eee } }
+    }
+    @media (min-width:2000px) { :root { --foreground:#f00 } }
+    @media print and (prefers-color-scheme: dark) { :root { --foreground:#222 } }
+    @container sidebar (max-width:500px) { .dark { --foreground:#333 } }
+    .preview { .dark { --foreground:#444 } }
+  ` });
+  expect(visual.inks.primary?.light?.raw).toBe("#123");
+  expect(visual.inks.primary?.dark?.raw).toBe("#eee");
+  expect(visual.themeSwitchStrategy).toBe("media");
+});

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
-import { contrastRepair } from "./contrast-repair.ts";
+import { contrastRepair, type VariableRatios } from "./contrast-repair.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
@@ -51,6 +51,7 @@ interface RawFinding {
   };
   measured: Record<string, number | string>;
   cause: string;
+  variableRatios?: VariableRatios;
 }
 
 interface StartupTimers {
@@ -2158,6 +2159,13 @@ export class KikuOracleEngine {
 
     const sourceRootCtx = createSourceRootContext(process.cwd());
     const pendingStackHints = new WeakMap<OracleViolation, string>();
+    const variableRatios = new WeakMap<OracleViolation["measured"], VariableRatios>();
+    const inkVariables = new Set<string>();
+    for (const themes of Object.values(options.contract?.visual.inks ?? {})) {
+      for (const { textVariable } of Object.values(themes)) {
+        if (textVariable) inkVariables.add(textVariable);
+      }
+    }
     const recordFinding = (
       destination: OracleViolation[],
       f: RawFinding,
@@ -2185,6 +2193,7 @@ export class KikuOracleEngine {
       if (rawHint && rawHint.trim().startsWith("stack:")) {
         pendingStackHints.set(v, rawHint);
       }
+      if (f.variableRatios) variableRatios.set(f.measured, f.variableRatios);
       destination.push(v);
     };
 
@@ -3128,7 +3137,8 @@ export class KikuOracleEngine {
       const initialColors = new Map<string, { key: string; signature: string }>();
       // A missing target, suppressed scan or unreadable background cannot prove a dynamic repair.
       const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
-        if (!canScanAltTheme || (!failed && !contrastRechecks.size)) return;
+        if (!canScanAltTheme && path[0] === "initial") return;
+        if (!failed && !contrastRechecks.size) return;
         const theme = path.find(step => step.startsWith("theme:")) ?? "theme:" + baseTheme;
         const steps = path.filter(step => !step.startsWith("theme:"));
         const key = "contrast:" + createHash("sha256").update(JSON.stringify([vp.label, theme, steps, selector])).digest("hex");
@@ -3230,6 +3240,7 @@ export class KikuOracleEngine {
         normalTextMin: visual?.contrast.normalTextMin ?? 4.5,
         largeTextMin: visual?.contrast.largeTextMin ?? 3,
         recheckContrast: contrastRechecks.size > 0,
+        inkVariables: [...inkVariables],
       };
 
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
@@ -6569,7 +6580,7 @@ export class KikuOracleEngine {
 
     if (options.contract) {
       for (const [key, failures] of contrastGroups) {
-        const fixHint = contrastRepair(failures, options.contract.visual);
+        const fixHint = contrastRepair(failures, options.contract.visual, variableRatios);
         if (fixHint) deduped.set(key, { ...deduped.get(key)!, fixHint });
       }
     }
