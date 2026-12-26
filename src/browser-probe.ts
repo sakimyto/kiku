@@ -3342,14 +3342,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               // Custom properties can change on a component or at a breakpoint.
               // Return ratios only, never the contents of the page's variables.
               const variableRatios = {};
-              for (const name of opts?.inkVariables ?? []) {
-                const value = st.getPropertyValue(name).trim();
+              for (const [token, { name, fn }] of opts?.inkVariables ?? []) {
+                const raw = st.getPropertyValue(name).trim();
                 // An empty local value can mask a property present on the root.
-                if (!value && !getComputedStyle(document.documentElement).getPropertyValue(name)) continue;
-                variableRatios[name] = 0;
+                if (!raw && !getComputedStyle(document.documentElement).getPropertyValue(name)) continue;
+                variableRatios[token] = 0;
+                const value = fn ? fn + "(" + raw + ")" : raw;
                 if (!CSS.supports("color", value) || /^(?:currentcolor|inherit|initial|unset|revert)/i.test(value)) continue;
                 const ink = parseRgba(value);
-                if (ink) variableRatios[name] = contrast(ink, bgRes.color);
+                if (ink) variableRatios[token] = contrast(ink, bgRes.color);
               }
               findings.push({
                 code: "COMPUTED_CONTRAST_FAIL",
@@ -9107,6 +9108,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return withScanCache(scanReducedMotionPage);
   }
 
+  // A theme change can briefly leave the old theme's passing color on
+  // screen. Document.getAnimations() excludes animations in shadow trees.
+  async function waitForThemeColors(limit) {
+    const deadline = performance.now() + limit;
+    const roots = collectShadowRoots(document);
+    const paint = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|--.+)$/i;
+    function pending(animation) {
+      if (animation.playState === "finished" || animation.playState === "idle") return false;
+      const prop = animation.transitionProperty;
+      if (prop) return prop === "opacity" || paint.test(prop);
+      return animation.effect?.getKeyframes?.().some(frame => Object.keys(frame).some(key => paint.test(key)));
+    }
+    while (roots.some(root => root.getAnimations().some(pending))) {
+      const left = deadline - performance.now();
+      if (left <= 0) return false;
+      await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
+    }
+    return true;
+  }
+
   // Each changed longhand gets its own transition, even for transition: all.
   const paintOnlyTransitions = new Set([
     "color", "background-color", "border-color", "border-top-color", "border-right-color",
@@ -12473,6 +12494,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       findings,
       complexCandidates: innerScan.complexCandidates,
       passedContrast: innerScan.passedContrast,
+      panelPath: contrastPanelPath(trigger, panel, kind, contrastOpts?.parentPanels),
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       panelRole: panel.getAttribute("role"),
@@ -12489,6 +12511,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
     };
+  }
+
+  // Resolve the whole chain at measurement time. Switching a theme can
+  // replace an ancestor or redirect a control while reusing the text ID.
+  function contrastPanelPath(trigger, panel, kind, parents) {
+    const path = [];
+    const add = (control, target, role) => path.push(JSON.stringify([
+      role, buildSelector(control), control.getAttribute("aria-controls") || control.getAttribute("aria-owns"), buildSelector(target)
+    ]));
+    for (const parent of parents || []) {
+      const control = queryComposedSelector(parent.triggerSelector);
+      if (!control) return null;
+      const target = resolvePanelAndPositioner(control, parent.adapter, parent.kind).panel;
+      if (!target) return null;
+      add(control, target, parent.kind);
+    }
+    add(trigger, panel, kind);
+    return path;
   }
 
   function scanPanelContrast(triggerSelector, adapter, kind, isMobile, contrastOpts) {
@@ -12513,6 +12553,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       findings: innerScan.findings,
       complexCandidates: innerScan.complexCandidates,
       passedContrast: innerScan.passedContrast,
+      panelPath: contrastPanelPath(trigger, panel, kind, contrastOpts?.parentPanels),
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
     };
   }
@@ -14547,6 +14588,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     readLoadState,
     hasNewLoad,
     waitForNewLoad,
+    waitForThemeColors,
     scanGeometry,
     setComplexTextMask,
     clearComplexTextMask,

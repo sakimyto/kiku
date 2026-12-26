@@ -311,7 +311,7 @@ export function parseDesignMd(markdown: string): DesignMdTokens {
   return { colors, spacing, radius, typography };
 }
 
-type InkSource = Pick<ContractInk, "textToken" | "textVariable" | "themeVariable">;
+type InkSource = Pick<ContractInk, "textToken" | "textVariable" | "textFunction" | "themeVariable">;
 
 export interface ThemeCssTokens {
   readonly lightColors: Record<string, string>;
@@ -483,6 +483,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
     }
   }
 
+  const channelFunction = /^(rgba?|hsla?|oklch)\(\s*(var\(.+\))\s*\)$/i;
   const colors = (vars: Map<string, string>) => {
     const values: Record<string, string> = Object.create(null);
     const tokens: Record<string, InkSource> = Object.create(null);
@@ -493,7 +494,7 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       if (!key || key in Object.prototype || (!prefixed && vars.has("color-" + name))) continue;
       let value = resolveCssValue(vars, raw);
       // A channel list is not a color until the surrounding function is applied.
-      const channels = value?.match(/^(rgba?|hsla?|oklch)\(\s*(var\(.+\))\s*\)$/i);
+      const channels = value?.match(channelFunction);
       if (channels) {
         const args = resolveCssValue(vars, channels[2]!);
         if (!args) continue;
@@ -504,11 +505,14 @@ export function parseTailwindThemeCss(css: string): ThemeCssTokens {
       values[key] = value;
       if (classifyColorRole(key).bucket === "inks") {
         if (prefixed && tailwind.has(name)) {
-          const alias = inline.has(name) && tailwind.get(name)?.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+          const source = inline.has(name) ? tailwind.get(name) : undefined;
+          const wrapper = source?.match(channelFunction);
+          const alias = (wrapper?.[2] ?? source)?.match(/^var\(\s*(--[\w-]+)\s*(?:,[\s\S]+)?\)$/);
           tokens[key] = {
             textToken: `text-${key}`,
             ...(!inline.has(name) && { themeVariable: "--" + name }),
             ...(alias && { textVariable: alias[1] }),
+            ...(wrapper && { textFunction: wrapper[1] }),
           };
         } else {
           tokens[key] = { textToken: `var(--${name})`, textVariable: "--" + name };

@@ -32,6 +32,8 @@ export interface ContractInk extends NormalizedColor {
   readonly textToken?: string;
   /** Custom property read at the element by a direct or inline color. */
   readonly textVariable?: string;
+  /** Function wrapping a channel variable in an inline utility. */
+  readonly textFunction?: string;
   /** Tailwind emits this property when the utility is in use. */
   readonly themeVariable?: string;
 }

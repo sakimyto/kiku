@@ -51,10 +51,8 @@ export function contrastRepair(
       const expected = contrastRatio(ink.rgba, bg.rgba);
       // Tailwind can omit an unused utility's property until the edit.
       // A direct var() reference, by contrast, must already resolve.
-      const local = ratios.get(measured);
-      const actual = ink.textVariable ? local?.[ink.textVariable] ?? 0
-        : ink.themeVariable ? local?.[ink.themeVariable] ?? expected : expected;
-      const ratio = Math.min(expected, actual);
+      const actual = ratios.get(measured)?.[token];
+      const ratio = Math.min(expected, actual ?? (ink.textVariable ? 0 : expected));
       if (ratio >= required) candidates.set(token, { token, ratio, distance: oklchDistance(fg.oklch, ink.oklch) });
     }
     const viable = intersect(byTheme.get(theme), candidates);

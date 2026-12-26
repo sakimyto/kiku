@@ -8,13 +8,16 @@ const contract = await parseContractBoundary({
   contractInput: { inks: { body: { light: "#111", dark: "#eee" } } },
 });
 
-async function withPage(run: (engine: KikuOracleEngine, url: string, set: (html: string) => void) => Promise<void>) {
+async function withPage(
+  run: (engine: KikuOracleEngine, url: string, set: (html: string) => void) => Promise<void>,
+  browser: "chromium" | "webkit" | "firefox" = "chromium"
+) {
   let html = "";
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }),
   });
-  const engine = new KikuOracleEngine();
+  const engine = new KikuOracleEngine({ browser });
   try {
     await run(engine, server.url.href, value => { html = value; });
   } finally {
@@ -376,3 +379,140 @@ test("ordinary Tailwind utilities reject a local override that leaves the label 
     set(page("", candidate.token));
     expect((await verify()).violations).toEqual([]);
   }), 15000);
+
+for (const browser of ["chromium", "firefox", "webkit"] as const) {
+  if (browser !== "chromium" && process.env.CI_ALL_ENGINES !== "1") continue;
+
+  test(`${browser} theme rechecks wait for text and background transitions on the page and in the panel`, () =>
+    withPage(async (engine, url, set) => {
+      const css = `:root { --foreground:#111 } .theme-dark { --foreground:#ddd }
+        body { background:white; color:#111 }
+        p { color:var(--foreground) }
+        #summary { color:#111; background:white }
+        .theme-dark #summary { background:#222 }`;
+      const design = await parseContractBoundary({ themeCssContent: css });
+      const render = (start: string, ms: number) => `<!doctype html><html class="${start}"><style>
+        ${css} p { transition:color ${ms}ms, background-color ${ms}ms }
+        </style><p id="summary">Cart</p>${drawer}</html>`;
+      const verify = () => engine.verify({ url, contract: design, viewports: [mobile], timeoutBudgetMs: 6000 });
+      set(render("theme-dark", 150));
+      const initial = await verify();
+      const ids = initial.violations.map(v => v.id).sort();
+      expect(ids).toHaveLength(2);
+      set(render("", 150));
+      const unchanged = await verify();
+      expect(unchanged.delta?.fixed).toEqual([]);
+      expect(unchanged.delta?.remaining.slice().sort()).toEqual(ids);
+      expect(unchanged.violations.every(v => v.statePath.includes("theme:dark"))).toBe(true);
+      set(render("", 20000));
+      const slow = await verify();
+      expect(slow.partialReasons).toContain("theme-transition-incomplete");
+      expect(slow.delta).toBeUndefined();
+      set(render("", 150).replace("#ddd", "#111").replace("#222", "white"));
+      expect((await verify()).delta?.fixed.slice().sort()).toEqual(ids);
+    }, browser), 25000);
+
+  test(`${browser} theme colors settle in keyframes and open shadow roots`, () =>
+    withPage(async (engine, url, set) => {
+      const render = (moving: boolean) => `<!doctype html><style>
+        body { color:#111; background:white }
+        .dark { --fg:#ddd }
+        #summary { color:var(--fg, #111) }
+        ${moving ? ".dark #summary { animation: fade 150ms linear } @keyframes fade { from {color:#111} to {color:#ddd} }" : ""}
+        </style><p id="summary">Order</p><div id="host"></div>
+        <script>
+          document.querySelector("#host").attachShadow({mode:"open"}).innerHTML =
+            '<style>p { color:var(--fg, #111); transition:color ${moving ? 150 : 0}ms }</style><p id="price">Total</p>';
+        </script>`;
+      const verify = () => engine.verify({ url, contract, viewports: [desktop] });
+      set(render(false));
+      const ids = (await verify()).violations.map(v => v.id).sort();
+      expect(ids).toHaveLength(2);
+      set(render(true));
+      const after = await verify();
+      expect(after.delta?.remaining.slice().sort()).toEqual(ids);
+      expect(after.delta?.fixed).toEqual([]);
+    }, browser), 15000);
+
+  test(`${browser} theme switches cannot credit a replacement panel with the original panel's repair`, () =>
+    withPage(async (engine, url, set) => {
+      const page = (change: boolean, fixed = false) => `<!doctype html><style>
+        body { color:#111; background:white }
+        .dark #details #price { color:${fixed ? "#111" : "#ddd"} }
+        </style>${drawer}
+        ${change ? `<script>
+          new MutationObserver(() => {
+            const open = document.querySelector('#details:not([hidden])');
+            if (open && document.documentElement.classList.contains("dark")) {
+              open.id = 'shipping';
+              document.getElementById('show').setAttribute('aria-controls','shipping');
+            }
+          }).observe(document.documentElement, { attributes:true, attributeFilter:['class'] });
+        </script>` : ""}`;
+      const call = await changesClient(engine, contract);
+      set(page(false));
+      const first = await call({ url, browser, viewports: [mobile], format: "changes" });
+      expect(first.findings).toHaveLength(1);
+      set(page(true));
+      const switched = await call({ recheck: first.recheck });
+      expect(switched.incomplete).toContain("contrast-recheck-incomplete");
+      expect(switched.removed).toBeUndefined();
+      set(page(false, true));
+      expect((await call({ recheck: first.recheck })).removed).toEqual([first.findings![0]!.id]);
+    }, browser), 15000);
+}
+
+test("replacing the parent drawer invalidates the nested panel's contrast evidence", () =>
+  withPage(async (engine, url, set) => {
+    const markup = (swap: boolean, color: string) => `<!doctype html>
+      <style>body { color:#111; background:white } .dark #order #price {color:${color}}</style>
+      <button id="outer" aria-controls="order" aria-expanded="false"
+        onclick="document.getElementById('order').hidden=false;this.setAttribute('aria-expanded','true')">Cart</button>
+      <section id="order" hidden>${drawer}</section>
+      ${swap ? `<script>
+        new MutationObserver(() => {
+          const order = document.getElementById("order");
+          if (order && !document.getElementById("details").hidden && document.documentElement.classList.contains("dark")) {
+            order.id = "shipping";
+            document.getElementById("outer").setAttribute("aria-controls", "shipping");
+          }
+        }).observe(document.documentElement, {attributes:true, attributeFilter:["class"]});
+      </script>` : ""}`;
+    const verify = () => engine.verify({ url, contract, viewports: [desktop], timeoutBudgetMs: 6000 });
+    set(markup(false, "#ddd"));
+    const before = await verify();
+    const price = before.violations.find(v => v.target.selector === "#price")!;
+    expect(price.statePath).toEqual(["click(#outer)", "click(#show)", "theme:dark"]);
+    set(markup(true, "#ddd"));
+    const swapped = await verify();
+    expect(swapped.partialReasons).toContain("contrast-recheck-incomplete");
+    expect(swapped.delta).toBeUndefined();
+    set(markup(false, "#111"));
+    expect((await verify()).delta?.fixed).toContain(price.id);
+  }), 15000);
+
+test("inline Tailwind colors evaluate channel variables on the failing element", () =>
+  withPage(async (engine, url, set) => {
+    for (const [fn, dark, white] of [["hsl", "0 0% 10%", "0 0% 100%"], ["rgb", "1 2 3", "255 255 255"]]) {
+      const css = `:root { --brand:${dark} } body { background:white;color:#ddd }`;
+      const expression = `${fn}(var(--brand))`;
+      const design = await parseContractBoundary({ themeCssContent:
+        `@theme inline { --color-foreground:${expression}; } ${css}` });
+      const render = (override: boolean, cls: string) => `<!doctype html><style>${css}
+        .text-foreground { color:${expression} }
+        ${override ? `@media (max-width:600px) { #price { --brand:${white} } }` : ""}
+        </style><p id="price" class="${cls}">Total</p>`;
+      const verify = () => engine.verify({ url, contract: design, viewports: [mobile, desktop] });
+      for (const cls of ["", "text-foreground"]) {
+        set(render(true, cls));
+        const issue = (await verify()).violations[0]!;
+        if (cls) expect(issue.measured.ratio).toBe(1);
+        expect(issue.fixHint.contrast).toBeUndefined();
+      }
+      set(render(false, ""));
+      const issue = (await verify()).violations[0]!;
+      expect(issue.fixHint.contrast?.token).toBe("text-foreground");
+      set(render(false, "text-foreground"));
+      expect((await verify()).delta?.fixed).toEqual([issue.id]);
+    }
+  }), 20000);

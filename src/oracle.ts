@@ -2161,11 +2161,11 @@ export class KikuOracleEngine {
     const sourceRootCtx = createSourceRootContext(process.cwd());
     const pendingStackHints = new WeakMap<OracleViolation, string>();
     const variableRatios = new WeakMap<OracleViolation["measured"], VariableRatios>();
-    const inkVariables = new Set<string>();
+    const inkVariables = new Map<string, { name: string; fn?: string }>();
     for (const themes of Object.values(options.contract?.visual.inks ?? {})) {
-      for (const { textVariable, themeVariable } of Object.values(themes)) {
-        if (themeVariable) inkVariables.add(themeVariable);
-        if (textVariable) inkVariables.add(textVariable);
+      for (const { textToken, textVariable, textFunction, themeVariable } of Object.values(themes)) {
+        const name = textVariable ?? themeVariable;
+        if (name && textToken) inkVariables.set(textToken, { name, fn: textFunction });
       }
     }
     const recordFinding = (
@@ -3226,14 +3226,15 @@ export class KikuOracleEngine {
       };
 
       const recordContrastScan = async (
-        scan: { findings: RawFinding[]; passedContrast?: string[]; complexCandidates: ComplexContrastCandidate[]; skippedComplexBackgroundCount: number },
+        scan: { findings: RawFinding[]; passedContrast?: string[]; complexCandidates: ComplexContrastCandidate[]; skippedComplexBackgroundCount: number; panelPath?: string[] | null },
         path: readonly string[], checks: Map<string, boolean>,
-        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void,
-        panels: readonly string[] = []
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
       ) => {
-        const evidencePath = [...path, ...panels];
-        const check = (selector: string, failed: boolean, measured?: RawFinding["measured"]) =>
-          checkContrast(checks, evidencePath, selector, failed, measured);
+        const evidencePath = [...path, ...(scan.panelPath ?? [])];
+        const check = (selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
+          if (scan.panelPath === null) partialReasons.add("contrast-recheck-incomplete");
+          else checkContrast(checks, evidencePath, selector, failed, measured);
+        };
         sample.totalSkippedComplexBg += scan.skippedComplexBackgroundCount;
         for (const selector of scan.passedContrast ?? []) check(selector, false);
         for (const f of scan.findings) {
@@ -3298,6 +3299,15 @@ export class KikuOracleEngine {
         await recordContrastScan(baseline, ["initial"], sample.checks, addFinding);
       }
 
+      const waitForThemeColors = async () => {
+        const settled = await page.evaluate(
+          limit => window.__kikuProbe.waitForThemeColors(limit),
+          Math.max(0, Math.min(600, remaining()))
+        );
+        if (!settled) partialReasons.add("theme-transition-incomplete");
+        return settled;
+      };
+
       const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
         if (!canScanAltTheme || !options.contract) return null;
         const strategy = options.contract.visual.themeSwitchStrategy;
@@ -3330,10 +3340,11 @@ export class KikuOracleEngine {
           prevDataTheme = prev.old;
         }
         try {
+          if (!(await waitForThemeColors())) return null;
           return await fn(altTheme);
         } finally {
           if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => {});
+            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => partialReasons.add("theme-transition-incomplete"));
           } else {
             await page.evaluate(
               ({ strat, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }) => {
@@ -3347,8 +3358,9 @@ export class KikuOracleEngine {
                 }
               },
               { strat: strategy, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }
-            ).catch(() => {});
+            ).catch(() => partialReasons.add("theme-transition-incomplete"));
           }
+          await waitForThemeColors();
         }
       };
 
@@ -3880,7 +3892,7 @@ export class KikuOracleEngine {
         observation: Observation,
         parentOverlay?: ParentOverlayContext,
         activeTriggers: ReadonlySet<string> = new Set(),
-        parentPanels: readonly string[] = []
+        parentPanels: readonly Pick<DiscoveredWidgetDto, "triggerSelector" | "adapter" | "kind">[] = []
       ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
         const speculative = !isDeclaredWidget(w);
@@ -4520,10 +4532,14 @@ export class KikuOracleEngine {
         }
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
+        const panelOptions = {
+          sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile,
+          contrastOpts: { ...contrastOpts, parentPanels },
+        };
         let inspection = await page.evaluate(
           ({ sel, adapter, kind, isMobile, contrastOpts }) =>
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+          panelOptions
         );
 
         // Wait for the clicked toggle's own panel, even if it is linked only
@@ -4539,8 +4555,7 @@ export class KikuOracleEngine {
               panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
             }
             return panel;
-          }, { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts,
-            limit: Math.min(500, remaining()) });
+          }, { ...panelOptions, limit: Math.min(500, remaining()) });
           if (!(await onWidgetDocument())) return;
           if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
         }
@@ -4561,7 +4576,7 @@ export class KikuOracleEngine {
               inspection = await page.evaluate(
                 ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                   window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+                panelOptions
               );
             }
           }
@@ -4577,16 +4592,14 @@ export class KikuOracleEngine {
             inspection = await page.evaluate(
               ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                 window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+              panelOptions
             );
           }
         }
 
-        // Two different controls can occupy the same structural selector.
-        // Bind the evidence to the panels they actually opened, including parents.
-        const panels = [...parentPanels, JSON.stringify([w.kind, w.controls, inspection.panelSelector])];
+        const panels = [...parentPanels, { triggerSelector: w.triggerSelector, adapter: w.adapter, kind: w.kind }];
         if (inspection.open) {
-          await recordContrastScan(inspection, statePath, observation.panelChecks, record, panels);
+          await recordContrastScan(inspection, statePath, observation.panelChecks, record);
 
           if (nonNativeKeyboardFailed) {
             const readableTriggerSel = await page.evaluate(
@@ -4624,9 +4637,9 @@ export class KikuOracleEngine {
               const altPanelScan = await page.evaluate(
                 ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                   window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+                panelOptions
               );
-              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record, panels);
+              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record);
             });
           }
 
@@ -7111,6 +7124,7 @@ declare global {
       readLoadState: (seal?: boolean) => PageLoadState;
       hasNewLoad: (baseline: PageLoadState) => boolean;
       waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
+      waitForThemeColors: (limit: number) => Promise<boolean>;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;
@@ -7155,6 +7169,7 @@ declare global {
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
         passedContrast?: string[];
+        panelPath?: string[] | null;
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
@@ -7177,6 +7192,7 @@ declare global {
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
         passedContrast?: string[];
+        panelPath?: string[] | null;
       };
       getMenuHighlightState: (
         triggerSelector: string,
