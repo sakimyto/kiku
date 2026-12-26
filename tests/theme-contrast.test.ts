@@ -528,6 +528,34 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       expect((await call({ recheck: first.recheck })).removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
     }, browser), 18000);
 
+  for (const mode of ["transition", "keyframes"]) {
+    test(`${browser} wait for text when a generated box re-enters the grid via ${mode}`, () =>
+      withPage(async (engine, url, set) => {
+        const label = (id: string) => `<div class="host"><div class="box"><span id="${id}">Total</span></div></div>`;
+        const page = (ms: number, color: string) => `<!doctype html><style>
+          body { background:white; color:#111 }
+          .host { display:grid; width:260px; grid-template-columns:max-content 1fr }
+          .host::before { content:""; display:block; position:absolute; width:20px }
+          .dark .host::before { position:static; width:160px }
+          ${mode === "transition" ? `
+            .host::before { transition:width ${ms}ms steps(1,end), position ${ms}ms steps(1,end) allow-discrete }` : `
+            .dark .host::before { animation:enter ${ms}ms steps(1,end) }
+            @keyframes enter { from { position:absolute; width:20px } to { position:static; width:160px } }`}
+          .box { grid-column:2; container-type:inline-size }
+          @container (max-width:150px) { span { color:${color} } }
+        </style>${label("summary")}${drawer.replace(/<p.*?<\/p>/, label("price"))}`;
+        const call = await changesClient(engine, contract);
+        set(page(0, "#ddd"));
+        const first = await call({ url, browser, viewports: [desktop], format: "changes", budgetMs: 6500 });
+        expect(first.findings).toHaveLength(2);
+        set(page(250, "#ddd"));
+        expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+        set(page(250, "#111"));
+        const fixed = await call({ recheck: first.recheck });
+        expect(fixed.removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+      }, browser), 24000);
+  }
+
   test(`${browser} SVG metadata does not turn a spinning icon into animated text`, () =>
     withPage(async (engine, url, set) => {
       set(`<!doctype html><style>

@@ -9160,16 +9160,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return textPaint.test(key);
       }
       const prop = animation.transitionProperty;
-      const relevant = prop ? affectsText(prop) : effect.getKeyframes().some(frame =>
+      const frames = prop && prop !== "position" ? [] : effect.getKeyframes();
+      if (generated) {
+        // A discrete position transition can run separately from width.
+        // A box that joins the grid can resize text even while still absolute.
+        const outOfFlow = position => position === "absolute" || position === "fixed";
+        const positions = frames.filter(frame => frame.position !== undefined);
+        if (positions.length || prop === "position") {
+          const changesFlow = positions[0]?.computedOffset !== 0 ||
+            positions.at(-1)?.computedOffset !== 1 ||
+            positions.some(frame => outOfFlow(frame.position) !== outOfFlow(positions[0].position));
+          if (changesFlow) return containsContrastText(target);
+        }
+        if (outOfFlow(getComputedStyle(target, effect.pseudoElement).position)) return false;
+      }
+      const relevant = prop ? affectsText(prop) : frames.some(frame =>
         Object.keys(frame).some(key => affectsText(key, frame[key]))
       );
-      if (!relevant) return false;
-      if (generated) {
-        // An out-of-flow progress bar does not resize the label's grid track.
-        const position = getComputedStyle(target, effect.pseudoElement).position;
-        if (position === "absolute" || position === "fixed") return false;
-      }
-      return containsContrastText(target);
+      return relevant && containsContrastText(target);
     }
     while (roots.some(root => root.getAnimations().some(pending))) {
       const left = deadline - performance.now();
