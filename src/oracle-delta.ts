@@ -19,6 +19,7 @@ export const reportChecks = new WeakMap<KikuOracleReport, {
 
 export function incompleteRecheck(required: readonly string[] | undefined, observed: ReadonlyMap<string, boolean>) {
   const missing = required?.find(key => !observed.has(key));
+  if (missing?.startsWith("contrast:")) return "contrast-recheck-incomplete";
   if (missing?.startsWith("focus:")) return "focus-recheck-incomplete";
   if (missing) return missing.startsWith("overlay:") ? "overlay-recheck-incomplete" : "modal-recheck-incomplete";
 }

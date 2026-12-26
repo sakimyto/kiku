@@ -21,6 +21,7 @@ export function compact(scope: string | undefined, r: KikuOracleReport) {
         ? v.target.textPreview : v.target.selector,
       steps: v.statePath.map(step => step === `click(${v.target.selector})` ? "click" : step),
       measured: v.measured, source: v.target.sourceHint,
+      ...(v.fixHint.contrast && { fix: v.fixHint.contrast }),
     })) }),
     ...(r.delta && { delta: {
       ...(r.delta.fixed.length && { fixed: r.delta.fixed }),
@@ -48,8 +49,13 @@ function evidence(r: KikuOracleReport) {
   const { durationMs, delta, summary, ...rest } = r;
   const { maxFocusReturnMs, ...coverage } = summary;
   const checks = reportChecks.get(r);
+  // Passing contrast witnesses are collected only on demand. They must not
+  // change a receipt when the same page is read again without a prior failure.
+  const observed = checks && [...checks.observed]
+    .filter(([key, failed]) => failed || !key.startsWith("contrast:"))
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   return { ...rest, coverage, focusObserved: maxFocusReturnMs !== undefined,
-    checks: checks && [checks.scope, [...checks.observed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), [...checks.omitted].sort()] };
+    checks: checks && [checks.scope, observed, [...checks.omitted].sort()] };
 }
 
 // Map entries are invisible to JSON.stringify. Include them in every form of comparison.

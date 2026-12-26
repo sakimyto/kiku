@@ -48,7 +48,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (m[4] !== undefined) {
         a = m[4].endsWith("%") ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
       }
-      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Math.min(1, Math.max(0, a)) };
+      // A raw var() channel may be fractional or out of gamut. The computed
+      // legacy rgb() used to verify the edit has clamped sRGB byte channels.
+      const byte = value => Math.round(Math.min(255, Math.max(0, Number(value))));
+      return { r: byte(m[1]), g: byte(m[2]), b: byte(m[3]), a: Math.min(1, Math.max(0, a)) };
     }
     const srgb = str.match(/^color\\(\\s*srgb\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)(?:\\s*\\/\\s*([\\d.]+%?))?\\s*\\)$/);
     if (srgb) {
@@ -3030,6 +3033,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       return { findings: [], suppressedCount: 0, skippedComplexBackgroundCount: 0, complexCandidates: [], antiHackCounts: { ignore: 0, allowOverflow: 0 } };
     }
     const reflowOnly = Boolean(opts?.reflowOnly);
+    const passedContrast = opts?.recheckContrast ? [] : undefined;
     const collectComplex = !reflowOnly && Boolean(opts?.collectComplexCandidates);
     if (collectComplex) {
       clearComplexTextMask();
@@ -3338,8 +3342,22 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               const bgR = Math.round(bgRes.color.r);
               const bgG = Math.round(bgRes.color.g);
               const bgB = Math.round(bgRes.color.b);
+              // Custom properties can change on a component or at a breakpoint.
+              // Return ratios only, never the contents of the page's variables.
+              const variableRatios = {};
+              for (const [token, { name, fn }] of opts?.inkVariables ?? []) {
+                const raw = st.getPropertyValue(name).trim();
+                // An empty local value can mask a property present on the root.
+                if (!raw && !getComputedStyle(document.documentElement).getPropertyValue(name)) continue;
+                variableRatios[token] = 0;
+                const value = fn ? fn + "(" + raw + ")" : raw;
+                if (!CSS.supports("color", value) || /^(?:currentcolor|inherit|initial|unset|revert)/i.test(value)) continue;
+                const ink = parseRgba(value);
+                if (ink) variableRatios[token] = contrast(ink, bgRes.color);
+              }
               findings.push({
                 code: "COMPUTED_CONTRAST_FAIL",
+                variableRatios,
                 severity: "error",
                 target: targetMeta(el),
                 measured: {
@@ -3351,6 +3369,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
                 },
                 cause: "Rendered text contrast ratio " + ratio + ":1 is below WCAG AA " + req + ":1",
               });
+            } else if (passedContrast && ratio >= req) {
+              passedContrast.push(buildSelector(el));
             }
           }
         }
@@ -4530,6 +4550,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       suppressedCount,
       skippedComplexBackgroundCount,
       complexCandidates,
+      passedContrast,
       antiHackCounts: {
         ignore: document.querySelectorAll("[data-kiku-ignore]").length,
         allowOverflow: document.querySelectorAll("[data-allow-overflow]").length,
@@ -9090,6 +9111,155 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return withScanCache(scanReducedMotionPage);
   }
 
+  // Match the rendered text tree used by the contrast scan. aria-hidden
+  // changes accessibility exposure, and assigned text can live outside
+  // the DOM subtree of an animated shadow wrapper.
+  function containsContrastText(target) {
+    const stack = [target];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim()) return true;
+      if (!(node instanceof Element) || node.matches("script, style, template, noscript, [data-kiku-ignore]")) continue;
+      if (node instanceof SVGElement && node.matches("title, desc, metadata, defs, symbol")) continue;
+      // Outside a shadow root a slot renders its ordinary children.
+      const children = node instanceof HTMLSlotElement && node.getRootNode() instanceof ShadowRoot
+        ? node.assignedNodes({ flatten: true }) : (node.shadowRoot || node).childNodes;
+      for (const child of children) stack.push(child);
+    }
+    return false;
+  }
+
+  // An important declaration can override position in CSS keyframes. Test
+  // the animation cascade without moving the box into normal flow or
+  // advancing the page's own animation. A transition has higher priority.
+  function positionLockedOutOfFlow(target, pseudo, position) {
+    const other = position === "absolute" ? "fixed" : "absolute";
+    let probe;
+    try {
+      probe = target.animate({ position: [other, other] }, { pseudoElement: pseudo, duration: 1, fill: "both" });
+      if (probe.effect?.pseudoElement !== pseudo) return false;
+      probe.pause();
+      probe.currentTime = 0;
+      return getComputedStyle(target, pseudo).position === position;
+    } catch {
+      return false;
+    } finally {
+      probe?.cancel();
+    }
+  }
+
+  // An important position can still use an animated variable omitted by
+  // getKeyframes(). For a long decoration, check its actual final placement
+  // in this task and restore the same timeline anchor before yielding.
+  function sameFinalPlacement(animation, position) {
+    const start = animation.startTime;
+    if (!Number.isFinite(start) || animation.pending || animation.timeline !== document.timeline) return false;
+    const effect = animation.effect;
+    try {
+      animation.currentTime = animation.playbackRate > 0 ? effect.getComputedTiming().endTime : 0;
+      return getComputedStyle(effect.target, effect.pseudoElement).position === position;
+    } finally {
+      animation.startTime = start;
+    }
+  }
+
+  // A finish handler can schedule a style change for the next paint.
+  // Allow a full frame and read after all callbacks for that frame have run.
+  function waitForContrastPaint(left) {
+    return new Promise(resolve => {
+      let frame, task;
+      const timer = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        clearTimeout(task);
+        resolve(false);
+      }, left);
+      const finish = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => { task = setTimeout(finish, 0); });
+      });
+    });
+  }
+
+  // Include visibility and the font metrics that select the AA threshold.
+  // A panel may already be animating when the click handler returns.
+  async function waitForContrast(limit, scope) {
+    const deadline = performance.now() + limit;
+    const textPaint = /^(?:color|background(?:-?color|-?image)?|fill|-?webkit-?text-?fill-?color|visibility|opacity)$/i;
+    const textLayout = /^(?:display|content-?visibility|--.+|font(?:-?size|-?weight|-?variation-?settings)?|(?:min-?|max-?)?(?:width|height|inline-?size|block-?size)|grid-?template-?(?:columns|rows))$/i;
+    function pending(animation, panel) {
+      if (animation.playState !== "running" || !animation.playbackRate) return false;
+      const effect = animation.effect;
+      const target = effect?.target;
+      if (!(target instanceof Element)) return false;
+      if (panel && !composedContains(panel, target) && !composedContains(target, panel)) return false;
+      // Fading a generated decoration leaves its label alone. Resizing the
+      // same box can change a container query that controls the label's ink.
+      const generated = effect.pseudoElement === "::before" || effect.pseudoElement === "::after";
+      const { endTime } = effect.getComputedTiming();
+      const continuous = !Number.isFinite(endTime);
+      function affectsText(key, value) {
+        if (textLayout.test(key)) return true;
+        if (generated) return false;
+        // A continuous pulse above zero never hides the label.
+        if (key === "opacity" && continuous) return Number(value) === 0;
+        return textPaint.test(key);
+      }
+      const prop = animation.transitionProperty;
+      const frames = prop && prop !== "position" ? [] : effect.getKeyframes();
+      if (generated) {
+        // A discrete position transition can run separately from width.
+        // A box that joins the grid can resize text even while still absolute.
+        const outOfFlow = position => position === "absolute" || position === "fixed";
+        const position = getComputedStyle(target, effect.pseudoElement).position;
+        const positions = frames.filter(frame => frame.position !== undefined);
+        if (positions.length || prop === "position") {
+          const changesFlow = positions[0]?.computedOffset !== 0 ||
+            positions.at(-1)?.computedOffset !== 1 ||
+            positions.some(frame => outOfFlow(frame.position) !== outOfFlow(positions[0].position));
+          if (changesFlow) {
+            // Let short animations settle normally, including steps(1, end).
+            const remaining = animation.playbackRate > 0 ? endTime - animation.currentTime : animation.currentTime;
+            // Earlier animations may already have consumed part of this wait.
+            const timeLeft = Math.max(0, deadline - performance.now());
+            if (!prop && outOfFlow(position) && (continuous || remaining >= timeLeft * Math.abs(animation.playbackRate)) &&
+                positionLockedOutOfFlow(target, effect.pseudoElement, position) &&
+                (continuous || sameFinalPlacement(animation, position))) return false;
+            return containsContrastText(target);
+          }
+        }
+        if (outOfFlow(position)) return false;
+      }
+      const relevant = prop ? affectsText(prop) : frames.some(frame =>
+        Object.keys(frame).some(key => affectsText(key, frame[key]))
+      );
+      return relevant && containsContrastText(target);
+    }
+    while (true) {
+      // A finish handler can replace the panel or mount text in a new shadow root.
+      // Refresh the scope after each paint, keeping one deadline across animations.
+      let panel;
+      if (scope) {
+        const trigger = queryComposedSelector(scope.sel);
+        panel = trigger && resolvePanelAndPositioner(trigger, scope.adapter, scope.kind).panel;
+        if (!panel) return true;
+      }
+      const roots = collectShadowRoots(document);
+      const moving = () => roots.some(root => root.getAnimations().some(animation => pending(animation, panel)));
+      if (!moving()) return true;
+      do {
+        const left = deadline - performance.now();
+        if (left <= 0) return false;
+        await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
+      } while (moving());
+
+      const left = deadline - performance.now();
+      if (left <= 0 || !(await waitForContrastPaint(left))) return false;
+    }
+  }
+
   // Each changed longhand gets its own transition, even for transition: all.
   const paintOnlyTransitions = new Set([
     "color", "background-color", "border-color", "border-top-color", "border-right-color",
@@ -12424,6 +12594,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      recheckContrast: contrastOpts?.recheckContrast,
+      inkVariables: contrastOpts?.inkVariables,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
@@ -12453,6 +12625,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       open: true,
       findings,
       complexCandidates: innerScan.complexCandidates,
+      passedContrast: innerScan.passedContrast,
+      panelPath: contrastPanelPath(trigger, panel, kind, contrastOpts?.parentPanels),
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
       panelSelector: buildSelector(panel),
       panelRole: panel.getAttribute("role"),
@@ -12471,6 +12645,24 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     };
   }
 
+  // Resolve the whole chain at measurement time. Switching a theme can
+  // replace an ancestor or redirect a control while reusing the text ID.
+  function contrastPanelPath(trigger, panel, kind, parents) {
+    const path = [];
+    const add = (control, target, role) => path.push(JSON.stringify([
+      role, buildSelector(control), control.getAttribute("aria-controls") || control.getAttribute("aria-owns"), buildSelector(target)
+    ]));
+    for (const parent of parents || []) {
+      const control = queryComposedSelector(parent.triggerSelector);
+      if (!control) return null;
+      const target = resolvePanelAndPositioner(control, parent.adapter, parent.kind).panel;
+      if (!target) return null;
+      add(control, target, parent.kind);
+    }
+    add(trigger, panel, kind);
+    return path;
+  }
+
   function scanPanelContrast(triggerSelector, adapter, kind, isMobile, contrastOpts) {
     const trigger = queryComposedSelector(triggerSelector);
     if (!trigger) return { findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0 };
@@ -12480,6 +12672,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     panel.setAttribute("data-kiku-panel-scan", panelIdAttr);
     const innerScan = scanGeometry({
       rootSelector: '[data-kiku-panel-scan="' + panelIdAttr + '"]',
+      recheckContrast: contrastOpts?.recheckContrast,
+      inkVariables: contrastOpts?.inkVariables,
       isMobile,
       normalTextMin: contrastOpts?.normalTextMin,
       largeTextMin: contrastOpts?.largeTextMin,
@@ -12490,6 +12684,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return {
       findings: innerScan.findings,
       complexCandidates: innerScan.complexCandidates,
+      passedContrast: innerScan.passedContrast,
+      panelPath: contrastPanelPath(trigger, panel, kind, contrastOpts?.parentPanels),
       skippedComplexBackgroundCount: innerScan.skippedComplexBackgroundCount,
     };
   }
@@ -12744,8 +12940,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           const leaving = expanded && state.focusRestored && trigger.getAttribute("aria-expanded") === "false" &&
             panel?.isConnected && panel.hasAttribute("data-transition") &&
             panel.getAnimations({ subtree: true }).length === 0;
-          if (!leaving && !recheckFrames) { finish(state); return; }
-          frames = leaving ? 1 : recheckFrames;
+          // At 120 Hz the three paints can finish in 19 ms, before the
+          // handler's 20 ms timer. Give pending key work the equivalent of
+          // the extra frames at 60 Hz, still bounded by the original deadline.
+          const pending = extraFrames > 0 && performance.now() - pressedAt < extraFrames * (1000 / 60) &&
+            window.__kikuKeyProbeControl?.("read").pending > 0;
+          if (!leaving && !recheckFrames && !pending) { finish(state); return; }
+          frames = leaving || !recheckFrames ? 1 : recheckFrames;
           recheckFrames = 0;
         }
         frame = requestAnimationFrame(tick);
@@ -14519,6 +14720,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     readLoadState,
     hasNewLoad,
     waitForNewLoad,
+    waitForContrast,
     scanGeometry,
     setComplexTextMask,
     clearComplexTextMask,

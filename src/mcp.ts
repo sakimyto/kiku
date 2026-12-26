@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { resolveProjectSources } from "./project-sources.ts";
@@ -13,7 +13,7 @@ import {
   type ComponentCodeFormat,
 } from "./catalog.ts";
 import { parseCssColor } from "./color.ts";
-import { formatCompactContract, parseContractBoundary, getContractDependencies } from "./contract.ts";
+import { formatCompactContract, parseContractBoundary, getContractDependencies, readCssWithLocalImports } from "./contract.ts";
 import { auditContractMatrix } from "./doctor.ts";
 import { exportDtcgTokens } from "./dtcg.ts";
 import { KikuOracleEngine } from "./oracle.ts";
@@ -355,15 +355,19 @@ let cachedContract: { key: string; value: CompiledContract } | undefined;
 async function resolveDefaultContract(target?: string): Promise<CompiledContract> {
   const cwd = process.cwd();
   const sources = resolveProjectSources({ cwd, target });
+  // Hash exactly the CSS sent to the parser, including nested imports whose
+  // creation, removal or edit leaves the entry file untouched.
+  const themeCssContent = sources.themeCssPath ? readCssWithLocalImports(sources.themeCssPath) : undefined;
+  const cssDigest = themeCssContent && createHash("sha256").update(themeCssContent).digest("hex");
   function cacheKey() {
     const deps = sources.contractPath ? getContractDependencies(sources.contractPath) : [];
     const paths = [...new Set([...Object.values(sources), ...deps].filter((p): p is string => !!p))];
-    return JSON.stringify([cwd, paths.map(path => [path,
+    return JSON.stringify([cwd, cssDigest, paths.map(path => [path,
       statSync(path, { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString()])]);
   }
   const key = cacheKey();
   if (cachedContract?.key === key) return cachedContract.value;
-  const value = await parseContractBoundary(sources);
+  const value = await parseContractBoundary({ ...sources, themeCssContent });
   // A new dependency or concurrent edit needs a stable read before caching.
   if (cacheKey() === key) cachedContract = { key, value };
   return value;

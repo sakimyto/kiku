@@ -164,6 +164,16 @@ npx kiku verify http://localhost:5173 --cmd "npm run dev" --block-mutations alwa
 
 The oracle probes recognized UI states and measures outcomes such as keyboard focus, clipping, contrast and touch target size. The budget is in milliseconds per route. Use JSON (default) for automation, `--format pretty` for a terminal, or `--format sarif` for code scanning.
 
+### Recheck a dark checkout drawer with your existing CSS
+
+In a checkout built from this source, point `verify` at the file that defines your themes. This example uses the `KIKU_CLI` path above. The new design input flags for `verify` are unreleased.
+
+```sh
+node "$KIKU_CLI" verify http://127.0.0.1:5173/cart --theme src/app.css --viewports 1280x800,375x812 --manifest .kiku/manifest.json --block-mutations always --format compact
+```
+
+Look for `steps` with a click and `theme:dark`. A candidate like `fix.token = "var(--foreground)"` gives you a value to try on the failing label. Edit the label's color and run the same command. Check its ID in `delta.fixed` and inspect any new findings. If the drawer did not open again, keep the issue open. [How kiku chooses a token and tests the edit](docs/migration-from-tailwind.md#recheck-contrast-across-themes)
+
 ## Supported environments and CI
 
 The packed CLI runs on Node.js 20 or newer. CI tests the packed tarball across 8 matrix legs (Ubuntu Linux Node 20/22/24, macOS Node 20/24, and Windows Node 20/22/24), runs Bun 1.4.5 native regression suites on Ubuntu, macOS (including macOS WebKit parity), and Windows, and verifies Chromium, Firefox, and WebKit on Ubuntu.

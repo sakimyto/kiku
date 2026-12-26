@@ -27,12 +27,24 @@ export interface NormalizedColor {
   readonly relativeLuminance: number;
 }
 
+export interface ContractInk extends NormalizedColor {
+  /** The text utility or CSS variable declared by the project, when known. */
+  readonly textToken?: string;
+  /** Custom property read at the element by a direct or inline color. */
+  readonly textVariable?: string;
+  /** Function wrapping a channel variable in an inline utility. */
+  readonly textFunction?: string;
+  /** Tailwind emits this property when the utility is in use. */
+  readonly themeVariable?: string;
+}
+
 export interface VisualContract {
   readonly themes: readonly ThemeId[];
   readonly defaultTheme?: "light" | "dark";
   readonly themeSwitchStrategy: ThemeSwitchStrategy;
+  readonly themeClasses?: Readonly<Record<"light" | "dark", string>>;
   readonly surfaces: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
-  readonly inks: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
+  readonly inks: Readonly<Record<string, Readonly<Record<string, ContractInk>>>>;
   readonly borders: Readonly<Record<string, Readonly<Record<string, NormalizedColor>>>>;
   readonly space: Readonly<Record<string, number>>;
   readonly radius: Readonly<Record<string, number>>;
@@ -391,6 +403,13 @@ export interface OracleViolation {
   readonly occurrences: number;
   readonly fixHint: {
     readonly cause: string;
+    /** Lowest predicted ratio across failing states. A split repair also needs darkToken. */
+    readonly contrast?: {
+      readonly token: string;
+      readonly ratio: number;
+      readonly theme?: string;
+      readonly darkToken?: string;
+    };
     readonly suggestedActions: readonly string[];
   };
   readonly screenshotPath?: string;

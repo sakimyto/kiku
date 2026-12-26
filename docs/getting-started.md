@@ -34,6 +34,10 @@ Leave out `--routes` to verify just the URL you pass. `--budget <ms>` (alias `--
 | `2` | Invalid arguments or command-level failure. |
 | `3` | Incomplete verification with no confirmed error or failed route. |
 
+### Verify theme changes from a source build
+
+Use `verify --theme src/app.css` to include the app's light and dark palettes. You can also pass `--design DESIGN.md`, `--tokens tokens.json` or `--contract kiku.contract.ts`. These `verify` flags are unreleased. A missing file or a directory makes `verify` exit with code 2 before it starts a managed server. Only pass trusted code to `--contract`. A URL alone does not load a contract file. Follow the [cart example](../README.md#recheck-a-dark-checkout-drawer-with-your-existing-css) to compare two runs.
+
 ### Prepare optional beta feedback
 
 For a false alarm on a focus trap, run `npx kiku feedback draft --outcome false-alarm --code FOCUS_TRAP_ESCAPE`. Check the four choices in the JSON output. To override suggestions or report a missed interaction without a code, supply `--control`, `--action` and `--timing`. Run `npx kiku feedback --help` for the choices.

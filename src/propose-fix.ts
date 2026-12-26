@@ -489,31 +489,35 @@ function patchLineForViolation(
     case "COMPUTED_CONTRAST_FAIL": {
       const joined = violation.fixHint.suggestedActions.join(" ");
       const inkMatch = /\b(text-ink-[a-z0-9-]+)\b/.exec(joined);
-      const baseRecommended = inkMatch?.[1];
-      if (!baseRecommended) return null;
-      const isDarkState = violation.statePath.includes("theme:dark");
-      const recommended = isDarkState ? `dark:${baseRecommended}` : baseRecommended;
+      const repair = violation.fixHint.contrast;
+      const baseRecommended = repair?.token ?? inkMatch?.[1];
+      const ink = /^text-ink-[a-zA-Z0-9_-]+$/;
+      if (!baseRecommended || !ink.test(baseRecommended) || (repair?.darkToken && !ink.test(repair.darkToken))) return null;
+      const isDarkState = repair ? repair.theme === "dark" : violation.statePath.includes("theme:dark");
+      const recommended = [isDarkState ? `dark:${baseRecommended}` : baseRecommended];
+      if (repair?.darkToken) recommended.push(`dark:${repair.darkToken}`);
       const isMatchingTextColorTok = (tok: string) => {
         if (isDarkState) {
           return /^dark:text-(?:ink-|\[#|white(?:\/\d+)?$|black(?:\/\d+)?$|[a-z]+-\d+(?:\/\d+)?$)/.test(tok);
         }
+        if (repair?.theme === "light" && tok.startsWith("dark:")) return false;
         return /^(?:dark:)?text-(?:ink-|\[#|white(?:\/\d+)?$|black(?:\/\d+)?$|[a-z]+-\d+(?:\/\d+)?$)/.test(tok);
       };
       const transformContrast = (existing: readonly string[]): readonly string[] => {
-        if (existing.includes(recommended)) return existing;
+        if (recommended.every(token => existing.includes(token))) return existing;
         let inserted = false;
         const nextTokens: string[] = [];
         for (const tok of existing) {
           if (isMatchingTextColorTok(tok)) {
             if (!inserted) {
-              nextTokens.push(recommended);
+              nextTokens.push(...recommended);
               inserted = true;
             }
             continue;
           }
           nextTokens.push(tok);
         }
-        if (!inserted) nextTokens.push(recommended);
+        if (!inserted) nextTokens.push(...recommended);
         return nextTokens;
       };
       if (targetTag) {

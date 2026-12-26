@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Browser, BrowserContext, Frame, JSHandle, Page, Route, Worker as PageWorker } from "playwright-core";
 import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocument, RouteNavigationError, RouteVisit } from "./browser-probe.ts";
-import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
+import { contrastRepair, type VariableRatios } from "./contrast-repair.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
@@ -34,7 +34,6 @@ import {
   type MultiRouteVerifyReport,
   type OracleViolation,
   type RootCauseGroup,
-  type ThemeId,
   type ViolationCode,
 } from "./types.ts";
 
@@ -52,6 +51,7 @@ interface RawFinding {
   };
   measured: Record<string, number | string>;
   cause: string;
+  variableRatios?: VariableRatios;
 }
 
 interface StartupTimers {
@@ -415,50 +415,11 @@ export function routeChanged(requested: string, final: string): boolean {
   return differentRoute(requested, final);
 }
 
-function findRuntimeContrastSuggestions(
-  measured: Record<string, number | string> | undefined,
-  contract: CompiledContract | undefined,
-  theme: string
-): string[] {
-  if (!contract || !measured) return [];
-  const bgRaw = measured["effectiveBg"];
-  const fgRaw = measured["color"];
-  const req = Number(measured["required"] ?? contract.visual.contrast.normalTextMin);
-  if (typeof bgRaw !== "string") return [];
-
-  try {
-    const bgColor = parseCssColor(bgRaw);
-    const fgColor = typeof fgRaw === "string" ? parseCssColor(fgRaw) : null;
-    const candidates: { label: string; delta: number }[] = [];
-
-    for (const [inkKey, themeMap] of Object.entries(contract.visual.inks)) {
-      const c = themeMap[theme] ?? themeMap["light"];
-      if (!c) continue;
-      const ratio = contrastRatio(c.rgba, bgColor.rgba);
-      if (ratio >= req) {
-        const delta = fgColor ? oklchDistance(fgColor.oklch, c.oklch) : 0;
-        candidates.push({
-          label: `text-ink-${inkKey} (${ratio}:1)`,
-          delta,
-        });
-      }
-    }
-
-    return candidates
-      .sort((a, b) => a.delta - b.delta)
-      .slice(0, 3)
-      .map((c) => c.label);
-  } catch {
-    return [];
-  }
-}
-
 function buildFixHints(
   code: ViolationCode,
   cause: string,
   contract?: CompiledContract,
-  measured?: Record<string, number | string>,
-  statePath?: readonly string[]
+  measured?: Record<string, number | string>
 ): { cause: string; suggestedActions: string[] } {
   const layerHint = contract
     ? `Use contract layer token: ${contract.layers.order.map((l) => `layer-${l}`).join(", ")}`
@@ -558,27 +519,8 @@ function buildFixHints(
           "Increase interactive hit area to at least 44x44px (minimum 24x24px) on mobile",
         ],
       };
-    case "COMPUTED_CONTRAST_FAIL": {
-      const explicitTheme = statePath?.find((step) => step.startsWith("theme:"))?.slice("theme:".length).trim();
-      const theme = explicitTheme || contract?.visual.defaultTheme || "light";
-      const ranked = findRuntimeContrastSuggestions(measured, contract, theme);
-      if (ranked.length > 0) {
-        return {
-          cause,
-          suggestedActions: [`Switch text color to: ${ranked.join(", ")}`],
-        };
-      }
-      const inkTokens = contract
-        ? Object.keys(contract.visual.inks)
-            .slice(0, 3)
-            .map((k) => `text-ink-${k}`)
-            .join(", ")
-        : "text-ink-primary";
-      return {
-        cause,
-        suggestedActions: [`Switch text color to a higher-contrast contract ink token (${inkTokens})`],
-      };
-    }
+    case "COMPUTED_CONTRAST_FAIL":
+      return { cause, suggestedActions: ["Increase text contrast and recheck every affected theme and width"] };
     case "ELEMENT_OVERLAP":
       return {
         cause,
@@ -1814,7 +1756,8 @@ export class KikuOracleEngine {
     const activeBrowser = browser.browserType().name();
     // A finding belongs to the requested set of screens. The subset still
     // failing is evidence, and can shrink or grow without changing identity.
-    const screens = [...new Set(viewports.map(vp => vp.label))].sort().join(",");
+    const screenLabels = new Set(viewports.map(vp => vp.label));
+    const screens = [...screenLabels].sort().join(",");
     const deltaScope = createHash("sha256").update(JSON.stringify([
       activeBrowser, screens, new URL(options.url).hash, mode, blockMutations,
       !!options.allowRedirects, !!options.loopbackOnly, options.storageStatePath, options.contract?.contractHash, aesthetics,
@@ -1845,6 +1788,7 @@ export class KikuOracleEngine {
       }
     }
     const requiredChecks = baseline?.checks;
+    const contrastRechecks = new Set(requiredChecks?.filter(key => key.startsWith("contrast:")));
     const sequentialViewports = (activeBrowser === "webkit" || activeBrowser === "firefox") && process.platform === "darwin" && viewports.length > 1;
     // Bringing parallel Chromium pages to the front can steal focus during a sibling's Escape check.
     const restoreForeground = process.platform === "darwin" && (activeBrowser === "webkit" || (activeBrowser === "chromium" && viewports.length <= 1));
@@ -2216,6 +2160,14 @@ export class KikuOracleEngine {
 
     const sourceRootCtx = createSourceRootContext(process.cwd());
     const pendingStackHints = new WeakMap<OracleViolation, string>();
+    const variableRatios = new WeakMap<OracleViolation["measured"], VariableRatios>();
+    const inkVariables = new Map<string, { name: string; fn?: string }>();
+    for (const themes of Object.values(options.contract?.visual.inks ?? {})) {
+      for (const { textToken, textVariable, textFunction, themeVariable } of Object.values(themes)) {
+        const name = textVariable ?? themeVariable;
+        if (name && textToken) inkVariables.set(textToken, { name, fn: textFunction });
+      }
+    }
     const recordFinding = (
       destination: OracleViolation[],
       f: RawFinding,
@@ -2238,11 +2190,12 @@ export class KikuOracleEngine {
         target: normalizedTarget,
         measured: f.measured,
         occurrences: 1,
-        fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured, statePath),
+        fixHint: buildFixHints(f.code, f.cause, options.contract, f.measured),
       };
       if (rawHint && rawHint.trim().startsWith("stack:")) {
         pendingStackHints.set(v, rawHint);
       }
+      if (f.variableRatios) variableRatios.set(f.measured, f.variableRatios);
       destination.push(v);
     };
 
@@ -3049,6 +3002,8 @@ export class KikuOracleEngine {
       const addFinding = (finding: RawFinding, viewport: string, path: readonly string[]) => {
         const key = tabFailures.get(finding);
         if (key) sample.checks.set(key, true);
+        if (finding.code === "COMPUTED_CONTRAST_FAIL" && baseTheme !== defaultTheme &&
+            !path.some(step => step.startsWith("theme:"))) path = [...path, `theme:${baseTheme}`];
         recordFinding(sample.findings, finding, viewport, path);
       };
       const remaining = () => probeStart + budgetMs - performance.now();
@@ -3164,10 +3119,53 @@ export class KikuOracleEngine {
         }
       };
 
+      const visual = options.contract?.visual;
+      const defaultTheme = visual?.defaultTheme ?? "light";
+      const canScanAltTheme = visual && visual.themes.some(t => t === "light") && visual.themes.some(t => t === "dark");
+      const classes = visual?.themeClasses ?? { light: "light", dark: "dark" };
+      const baseTheme = canScanAltTheme ? await page.evaluate(({ strategy, fallback, classes }) => {
+        const root = document.documentElement;
+        if (strategy === "media") return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        if (strategy === "data-theme") {
+          const active = root.getAttribute("data-theme");
+          return active === "dark" || active === "light" ? active : fallback;
+        }
+        if (root.classList.contains(classes.dark) !== root.classList.contains(classes.light)) {
+          return root.classList.contains(classes.dark) ? "dark" : "light";
+        }
+        return fallback;
+      }, { strategy: visual.themeSwitchStrategy, fallback: defaultTheme, classes }) : defaultTheme;
+      const altTheme = baseTheme === "dark" ? "light" : "dark";
+
+      const initialColors = new Map<string, { key: string; signature: string }>();
+      // A missing target, suppressed scan or unreadable background cannot prove a dynamic repair.
+      const checkContrast = (checks: Map<string, boolean>, path: readonly string[], selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
+        if (screenLabels.size === 1 && !canScanAltTheme && path[0] === "initial") return;
+        if (!failed && !contrastRechecks.size) return;
+        const theme = path.find(step => step.startsWith("theme:")) ?? "theme:" + baseTheme;
+        const steps = path.filter(step => !step.startsWith("theme:"));
+        const key = "contrast:" + createHash("sha256").update(JSON.stringify([vp.label, theme, steps, selector])).digest("hex");
+        if (screenLabels.size === 1 && measured && steps.length === 1 && steps[0] === "initial") {
+          // A single-screen static label can be deleted. On a responsive
+          // page matching colors in both themes tell us nothing about other widths.
+          const signature = JSON.stringify([measured.color, measured.effectiveBg, measured.required]);
+          const other = initialColors.get(selector);
+          if (other && other.key !== key && other.signature === signature) {
+            if (contrastRechecks.has(other.key)) checks.set(other.key, false);
+            else checks.delete(other.key);
+            if (contrastRechecks.has(key)) checks.set(key, false);
+            return;
+          }
+          initialColors.set(selector, { key, signature });
+        }
+        if (failed || contrastRechecks.has(key)) checks.set(key, failed || checks.get(key) === true);
+      };
+
       const evaluateComplexCandidates = async (
         candidates: readonly ComplexContrastCandidate[],
         statePath: readonly string[],
-        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void,
+        check?: (selector: string, failed: boolean) => void
       ) => {
         if (candidates.length === 0) return;
         const leftMs = remaining();
@@ -3201,6 +3199,7 @@ export class KikuOracleEngine {
         }
         for (const cand of candidates) {
           const result = evaluateComplexContrastCandidate(png, vp.width, vp.height, cand);
+          if (result.status !== "skip") check?.(cand.target.selector, result.status === "fail");
           if (result.status === "skip") {
             sample.totalSkippedComplexBg++;
           } else if (result.status === "fail") {
@@ -3226,6 +3225,41 @@ export class KikuOracleEngine {
         }
       };
 
+      const recordContrastScan = async (
+        scan: { findings: RawFinding[]; passedContrast?: string[]; complexCandidates: ComplexContrastCandidate[]; skippedComplexBackgroundCount: number; panelPath?: string[] | null },
+        path: readonly string[], checks: Map<string, boolean>,
+        emit: (finding: RawFinding, viewport: string, path: readonly string[]) => void
+      ) => {
+        const evidencePath = [...path, ...(scan.panelPath ?? [])];
+        const check = (selector: string, failed: boolean, measured?: RawFinding["measured"]) => {
+          if (scan.panelPath === null) partialReasons.add("contrast-recheck-incomplete");
+          else checkContrast(checks, evidencePath, selector, failed, measured);
+        };
+        sample.totalSkippedComplexBg += scan.skippedComplexBackgroundCount;
+        for (const selector of scan.passedContrast ?? []) check(selector, false);
+        for (const f of scan.findings) {
+          if (f.code === "COMPUTED_CONTRAST_FAIL") check(f.target.selector, true, f.measured);
+          emit(f, vp.label, path);
+          await captureEvidence(f);
+        }
+        await evaluateComplexCandidates(scan.complexCandidates, path, emit, check);
+      };
+      const contrastOpts = {
+        normalTextMin: visual?.contrast.normalTextMin ?? 4.5,
+        largeTextMin: visual?.contrast.largeTextMin ?? 3,
+        recheckContrast: contrastRechecks.size > 0,
+        inkVariables: [...inkVariables],
+      };
+
+      const waitForContrast = async () => {
+        const settled = await page.evaluate(
+          limit => window.__kikuProbe.waitForContrast(limit),
+          Math.max(0, Math.min(600, remaining()))
+        );
+        if (!settled) partialReasons.add("theme-transition-incomplete");
+        return settled;
+      };
+
       // Phase 0: Initial baseline geometry, contrast, tap targets, aesthetics (skip during single-widget probe)
       const baselineReflowKeys = new Set<string>();
       let baselineHadHorizontalScroll = false;
@@ -3248,29 +3282,14 @@ export class KikuOracleEngine {
             }
           }, waitMs);
         }
+        await waitForContrast();
         const baseline = await page.evaluate(
-          ({ isMobile, normalTextMin, largeTextMin, mode, aesthetics }) => {
-            return window.__kikuProbe.scanGeometry({
-              isMobile,
-              normalTextMin,
-              largeTextMin,
-              mode,
-              aesthetics,
-              collectComplexCandidates: true,
-            });
-          },
-          {
-            isMobile,
-            normalTextMin: options.contract?.visual.contrast.normalTextMin ?? 4.5,
-            largeTextMin: options.contract?.visual.contrast.largeTextMin ?? 3.0,
-            mode,
-            aesthetics,
-          }
+          opts => window.__kikuProbe.scanGeometry(opts),
+          { isMobile, ...contrastOpts, mode, aesthetics, collectComplexCandidates: true }
         );
 
         sample.totalStatesExplored++;
         sample.totalSuppressed += baseline.suppressedCount;
-        sample.totalSkippedComplexBg += baseline.skippedComplexBackgroundCount;
         if (isPrimary) {
           sample.observedIgnoreCount = baseline.antiHackCounts.ignore;
           sample.observedAllowOverflowCount = baseline.antiHackCounts.allowOverflow;
@@ -3286,28 +3305,15 @@ export class KikuOracleEngine {
           if (f.code === "HORIZONTAL_SCROLL" || f.code === "TEXT_OVERFLOW_CLIP") {
             baselineReflowKeys.add(`${f.code}|${f.target.selector}`);
           }
-          addFinding(f, vp.label, ["initial"]);
-          await captureEvidence(f);
         }
-        await evaluateComplexCandidates(baseline.complexCandidates, ["initial"], addFinding);
+        await recordContrastScan(baseline, ["initial"], sample.checks, addFinding);
       }
 
-      const baseTheme: "light" | "dark" = options.contract?.visual.defaultTheme ?? "light";
-      const altTheme: "light" | "dark" = baseTheme === "dark" ? "light" : "dark";
-      const canScanAltTheme = Boolean(
-        isPrimary &&
-        options.contract &&
-        options.contract.visual.themes.includes(altTheme as ThemeId)
-      );
-      const contrastOpts = options.contract
-        ? {
-            normalTextMin: options.contract.visual.contrast.normalTextMin,
-            largeTextMin: options.contract.visual.contrast.largeTextMin,
-          }
-        : undefined;
       const runInAlternateTheme = async <T>(fn: (theme: "light" | "dark") => Promise<T>): Promise<T | null> => {
         if (!canScanAltTheme || !options.contract) return null;
         const strategy = options.contract.visual.themeSwitchStrategy;
+        const targetTheme = strategy === "class" ? classes[altTheme] : altTheme;
+        const curBaseTheme = strategy === "class" ? classes[baseTheme] : baseTheme;
         let hadAltClass = false;
         let hadBaseClass = false;
         let prevDataTheme: string | null = null;
@@ -3323,22 +3329,23 @@ export class KikuOracleEngine {
                 return { hadAlt: false, hadBase: false, old };
               }
               const hadAlt = root.classList.contains(targetTheme);
-              const hadBase = curBaseTheme === "dark" && root.classList.contains(curBaseTheme);
+              const hadBase = root.classList.contains(curBaseTheme);
               if (hadBase) root.classList.remove(curBaseTheme);
               root.classList.add(targetTheme);
               return { hadAlt, hadBase, old: null };
             },
-            { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme }
+            { strat: strategy, targetTheme, curBaseTheme }
           );
           hadAltClass = prev.hadAlt;
           hadBaseClass = prev.hadBase;
           prevDataTheme = prev.old;
         }
         try {
+          if (!(await waitForContrast())) return null;
           return await fn(altTheme);
         } finally {
           if (strategy === "media") {
-            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => {});
+            await page.emulateMedia({ colorScheme: baseTheme }).catch(() => partialReasons.add("theme-transition-incomplete"));
           } else {
             await page.evaluate(
               ({ strat, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }) => {
@@ -3351,37 +3358,21 @@ export class KikuOracleEngine {
                   if (hadBaseClass) root.classList.add(curBaseTheme);
                 }
               },
-              { strat: strategy, targetTheme: altTheme, curBaseTheme: baseTheme, hadAltClass, hadBaseClass, prevDataTheme }
-            ).catch(() => {});
+              { strat: strategy, targetTheme, curBaseTheme, hadAltClass, hadBaseClass, prevDataTheme }
+            ).catch(() => partialReasons.add("theme-transition-incomplete"));
           }
+          await waitForContrast();
         }
       };
 
       // Phase 0a: Alternate-theme initial contrast rescan (dark on light-default apps, light on dark-default apps)
-      if (!options.targetSelector && canScanAltTheme && contrastOpts) {
+      if (!options.targetSelector && canScanAltTheme) {
         await runInAlternateTheme(async (theme) => {
           const altScan = await page.evaluate(
-            ({ isMobile, normalTextMin, largeTextMin }) => {
-              return window.__kikuProbe.scanGeometry({
-                isMobile,
-                normalTextMin,
-                largeTextMin,
-                contrastOnly: true,
-                collectComplexCandidates: true,
-              });
-            },
-            {
-              isMobile,
-              normalTextMin: contrastOpts.normalTextMin,
-              largeTextMin: contrastOpts.largeTextMin,
-            }
+            opts => window.__kikuProbe.scanGeometry(opts),
+            { isMobile, ...contrastOpts, contrastOnly: true, collectComplexCandidates: true }
           );
-
-          for (const f of altScan.findings as RawFinding[]) {
-            addFinding(f, vp.label, ["initial", `theme:${theme}`]);
-            await captureEvidence(f);
-          }
-          await evaluateComplexCandidates(altScan.complexCandidates, ["initial", `theme:${theme}`], addFinding);
+          await recordContrastScan(altScan, ["initial", `theme:${theme}`], sample.checks, addFinding);
         });
       }
 
@@ -3901,7 +3892,8 @@ export class KikuOracleEngine {
         depth: number,
         observation: Observation,
         parentOverlay?: ParentOverlayContext,
-        activeTriggers: ReadonlySet<string> = new Set()
+        activeTriggers: ReadonlySet<string> = new Set(),
+        parentPanels: readonly Pick<DiscoveredWidgetDto, "triggerSelector" | "adapter" | "kind">[] = []
       ): Promise<{ parentClosed?: boolean; openedDialog?: boolean } | void> => {
         const { record, beforeAction } = observation;
         const speculative = !isDeclaredWidget(w);
@@ -3912,12 +3904,10 @@ export class KikuOracleEngine {
         const currentAncestors = new Set(activeTriggers);
         currentAncestors.add(w.triggerSelector);
 
-        const stepLabel = `click(${w.triggerSelector})`;
-        const statePath = [...prefixPath, stepLabel];
-
-        const reviewTarget = options.trackActions && (w.kind === "combobox" || w.kind === "tabs")
-          ? await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector)
-          : w.triggerSelector;
+        // Generated widget IDs reflect discovery order and can refer to a
+        // different control after an edit. Record the path before the click.
+        const reviewTarget = await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector);
+        const statePath = [...prefixPath, `click(${reviewTarget})`];
 
         // Capture pre-click tab state when widget is a tab
         const preTabState =
@@ -4543,30 +4533,34 @@ export class KikuOracleEngine {
         }
 
         // Inspect the clicked tab's panel before ArrowRight can select a different one.
-        let inspection = await page.evaluate(
-          ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-            window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-          { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-        );
-
-        // Wait for the clicked toggle's own panel, even if it is linked only
-        // after activation. A running transition must not cause a second click.
-        if (!inspection.open && w.kind === "popover" && w.adapter === "aria-generic" && remaining() > 0) {
-          inspection = await page.evaluate(async ({ sel, adapter, kind, isMobile, contrastOpts, limit }) => {
+        const panelOptions = {
+          sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile,
+          contrastOpts: { ...contrastOpts, parentPanels },
+        };
+        // Wait first, then read the live panel in the same browser task. An
+        // idle animation list cannot validate a sample taken before the wait.
+        const inspect = async (retry = false) => {
+          const result = await page.evaluate(async ({ sel, adapter, kind, isMobile, contrastOpts, retry, budget }) => {
             const probe = window.__kikuProbe;
-            const deadline = performance.now() + limit;
+            const start = performance.now();
+            const deadline = start + Math.min(500, budget);
             const el = probe.queryComposed(sel);
-            let panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
-            while (!panel.open && el?.hasAttribute("aria-expanded") && el.isConnected && performance.now() < deadline) {
+            while (true) {
+              const limit = Math.max(0, Math.min(600, start + budget - performance.now()));
+              const settled = await probe.waitForContrast(limit, { sel, adapter, kind });
+              const panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
+              // A toggle can be linked only after activation. Do not click twice.
+              if (!retry || panel.open || !settled || !el?.isConnected || !el.hasAttribute("aria-expanded") ||
+                  performance.now() >= deadline) return { panel, settled };
               await new Promise(resolve => setTimeout(resolve, Math.min(16, deadline - performance.now())));
-              panel = probe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts);
             }
-            return panel;
-          }, { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts,
-            limit: Math.min(500, remaining()) });
-          if (!(await onWidgetDocument())) return;
-          if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
-        }
+          }, { ...panelOptions, retry, budget: remaining() });
+          if (!result.settled) partialReasons.add("theme-transition-incomplete");
+          return result.panel;
+        };
+        let inspection = await inspect(w.kind === "popover" && w.adapter === "aria-generic");
+        if (!(await onWidgetDocument())) return;
+        if (!inspection.open && remaining() <= 0) partialReasons.add("budget-exhausted");
 
         // Some comboboxes only open their popup listbox on ArrowDown rather than click alone.
         if (!inspection.open && w.kind === "combobox" && isPrimary && remaining() > 150) {
@@ -4581,11 +4575,7 @@ export class KikuOracleEngine {
             await page.keyboard.press("ArrowDown");
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
             if (await onWidgetDocument()) {
-              inspection = await page.evaluate(
-                ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-                  window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-              );
+              inspection = await inspect();
             }
           }
         }
@@ -4597,21 +4587,13 @@ export class KikuOracleEngine {
             () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
           );
           if (await onWidgetDocument()) {
-            inspection = await page.evaluate(
-              ({ sel, adapter, kind, isMobile, contrastOpts }) =>
-                window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
-              { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
-            );
+            inspection = await inspect();
           }
         }
 
+        const panels = [...parentPanels, { triggerSelector: w.triggerSelector, adapter: w.adapter, kind: w.kind }];
         if (inspection.open) {
-          for (const f of inspection.findings) {
-            record(f, vp.label, statePath);
-            await captureEvidence(f);
-          }
-          sample.totalSkippedComplexBg += inspection.skippedComplexBackgroundCount;
-          await evaluateComplexCandidates(inspection.complexCandidates, statePath, record);
+          await recordContrastScan(inspection, statePath, observation.panelChecks, record);
 
           if (nonNativeKeyboardFailed) {
             const readableTriggerSel = await page.evaluate(
@@ -4644,22 +4626,14 @@ export class KikuOracleEngine {
           }
 
           // Alternate-theme (e.g. dark mode) contrast scan inside opened panel (catches white-on-white dark modals/popovers)
-          if (canScanAltTheme && contrastOpts && performance.now() - probeStart < budgetMs) {
+          if (canScanAltTheme && performance.now() - probeStart < budgetMs) {
             await runInAlternateTheme(async (theme) => {
               const altPanelScan = await page.evaluate(
                 ({ sel, adapter, kind, isMobile, contrastOpts }) =>
                   window.__kikuProbe.scanPanelContrast(sel, adapter, kind, isMobile, contrastOpts),
-                { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
+                panelOptions
               );
-              for (const f of altPanelScan.findings as RawFinding[]) {
-                record(f, vp.label, [...statePath, `theme:${theme}`]);
-                await captureEvidence(f);
-              }
-              await evaluateComplexCandidates(
-                altPanelScan.complexCandidates,
-                [...statePath, `theme:${theme}`],
-                record
-              );
+              await recordContrastScan(altPanelScan, [...statePath, `theme:${theme}`], observation.panelChecks, record);
             });
           }
 
@@ -4683,7 +4657,7 @@ export class KikuOracleEngine {
             if (unseenRevealed.length > 0 && (await beforeAction("nested"))) {
               for (const child of unseenRevealed.slice(0, 3)) {
                 if (remaining() <= 250) break;
-                await probeWidget(child, statePath, depth + 1, observation, undefined, currentAncestors);
+                await probeWidget(child, statePath, depth + 1, observation, undefined, currentAncestors, panels);
                 if (!(await onWidgetDocument())) return;
                 visitedNestedWidgetIds.add(child.id);
               }
@@ -5018,7 +4992,7 @@ export class KikuOracleEngine {
                   role: panelRole,
                   adapter: w.adapter,
                   kind: w.kind,
-                }, currentAncestors);
+                }, currentAncestors, panels);
                 if (!(await onWidgetDocument())) return;
                 visitedNestedWidgetIds.add(child.id);
                 if (childRes?.parentClosed) {
@@ -6590,6 +6564,7 @@ export class KikuOracleEngine {
 
     // Deduplicate identical violations across viewports
     const deduped = new Map<string, OracleViolation>();
+    const contrastGroups = new Map<string, OracleViolation[]>();
     const vpOrder = new Map(viewports.map((vp, idx) => [vp.label, idx]));
     const orderedRawViolations = [...rawViolations].sort((a, b) => {
       const oa = vpOrder.get(a.viewport) ?? Number.MAX_SAFE_INTEGER;
@@ -6599,6 +6574,11 @@ export class KikuOracleEngine {
     for (const v of orderedRawViolations) {
       const subKey = violationSubKey(v.code, v.measured);
       const dedupKey = `${subKey}|${v.target.selector}`;
+      if (v.code === "COMPUTED_CONTRAST_FAIL" && options.contract) {
+        const group = contrastGroups.get(dedupKey) ?? [];
+        group.push(v);
+        contrastGroups.set(dedupKey, group);
+      }
       const existing = deduped.get(dedupKey);
       if (existing) {
         const vpSet = new Set(existing.viewport.split(","));
@@ -6616,22 +6596,29 @@ export class KikuOracleEngine {
       }
     }
 
-      for (const [dedupKey, v] of deduped.entries()) {
-        const pngBuf = capturedEvidenceByDedupKey.get(dedupKey);
-        if (!pngBuf) continue;
-        this.lastViolationScreenshotsById.set(v.id, `data:image/png;base64,${pngBuf.toString("base64")}`);
-        if (options.screenshotsDir) {
-          try {
-            const outDir = resolve(options.screenshotsDir);
-            mkdirSync(outDir, { recursive: true });
-            const outFile = join(outDir, `${v.id}-${v.code.toLowerCase()}.png`);
-            writeFileSync(outFile, pngBuf);
-            deduped.set(dedupKey, { ...v, screenshotPath: outFile });
-          } catch {
-            // non-fatal screenshot disk write failure
-          }
+    if (options.contract) {
+      for (const [key, failures] of contrastGroups) {
+        const fixHint = contrastRepair(failures, options.contract.visual, variableRatios);
+        if (fixHint) deduped.set(key, { ...deduped.get(key)!, fixHint });
+      }
+    }
+
+    for (const [dedupKey, v] of deduped.entries()) {
+      const pngBuf = capturedEvidenceByDedupKey.get(dedupKey);
+      if (!pngBuf) continue;
+      this.lastViolationScreenshotsById.set(v.id, `data:image/png;base64,${pngBuf.toString("base64")}`);
+      if (options.screenshotsDir) {
+        try {
+          const outDir = resolve(options.screenshotsDir);
+          mkdirSync(outDir, { recursive: true });
+          const outFile = join(outDir, `${v.id}-${v.code.toLowerCase()}.png`);
+          writeFileSync(outFile, pngBuf);
+          deduped.set(dedupKey, { ...v, screenshotPath: outFile });
+        } catch {
+          // non-fatal screenshot disk write failure
         }
       }
+    }
 
     // Prioritize distinct violation codes and distinct root causes first (errors before warns),
     // enforcing <= 2,000 token budget so high-frequency duplicates never starve distinct causes.
@@ -6653,6 +6640,7 @@ export class KikuOracleEngine {
         classes: v.target.classes.slice(0, 3),
       },
       fixHint: {
+        ...v.fixHint,
         cause: truncateWords(v.fixHint.cause, causeLimit),
         suggestedActions: v.fixHint.suggestedActions.slice(0, 1).map(action => truncateWords(action, actionLimit)),
       },
@@ -6713,6 +6701,15 @@ export class KikuOracleEngine {
       };
     };
 
+    // Size the first visit with the IDs an unchanged recheck will need.
+    // Otherwise the recheck can evict a finding solely to describe its own delta.
+    const reportSize = (report: KikuOracleReport) => {
+      const delta = report.delta ?? (report.partial || !report.violations.length ? undefined : {
+        fixed: [], remaining: report.violations.map(v => v.id), newlyIntroduced: [],
+      });
+      return JSON.stringify({ ...report, delta, durationMs: 999999.99 }).length;
+    };
+
     let boundedPageErrors = formatPageErrors(400, 10);
     let boundedRootCauses = buildRootCauseGroups(allDeduped, {
       maxGroups: 8,
@@ -6722,7 +6719,7 @@ export class KikuOracleEngine {
       truncate: truncateWords,
     });
     let report = makeReport(selectViolations(160, 180), boundedPageErrors, boundedRootCauses);
-    if (JSON.stringify(report).length > MAX_REPORT_CHARS) {
+    if (reportSize(report) > MAX_REPORT_CHARS) {
       boundedPageErrors = formatPageErrors(160, 5);
       boundedRootCauses = buildRootCauseGroups(allDeduped, {
         maxGroups: 4,
@@ -6731,37 +6728,42 @@ export class KikuOracleEngine {
         defaultTheme,
         truncate: truncateWords,
       });
-      const compact = selectViolations(42, 56);
+      let compact = selectViolations(42, 56);
       report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       // Drop overflow duplicates first while retaining rootCauses and all unique root-cause representatives.
-      while (compact.length > Math.max(1, uniqueRootCount) && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      while (compact.length > Math.max(1, uniqueRootCount) && reportSize(report) > MAX_REPORT_CHARS) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
       // Drop rootCauses summary before sacrificing any unique root-cause violation.
-      while (boundedRootCauses.length > 0 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      while (boundedRootCauses.length > 0 && reportSize(report) > MAX_REPORT_CHARS) {
         boundedRootCauses.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
-      while (compact.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+      // Leave room for delta IDs and structured repairs before dropping a distinct cause.
+      if (reportSize(report) > MAX_REPORT_CHARS) {
+        compact = selectViolations(32, 44).slice(0, compact.length);
+        report = makeReport(compact, boundedPageErrors, boundedRootCauses);
+      }
+      while (compact.length > 1 && reportSize(report) > MAX_REPORT_CHARS) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
-      if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length) {
+      if (reportSize(report) > MAX_REPORT_CHARS && boundedPageErrors.length) {
         boundedPageErrors = formatPageErrors(80, 3);
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
-        while (boundedPageErrors.length > 1 && JSON.stringify(report).length > MAX_REPORT_CHARS) {
+        while (boundedPageErrors.length > 1 && reportSize(report) > MAX_REPORT_CHARS) {
           boundedPageErrors.pop();
           report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
-        if (JSON.stringify(report).length > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
-          const over = JSON.stringify(report).length - MAX_REPORT_CHARS;
+        if (reportSize(report) > MAX_REPORT_CHARS && boundedPageErrors.length === 1) {
+          const over = reportSize(report) - MAX_REPORT_CHARS;
           const nextLen = boundedPageErrors[0]!.length - over - 4;
           boundedPageErrors = nextLen >= 8 ? [truncateWords(boundedPageErrors[0]!, nextLen)] : [];
           report = makeReport(compact, boundedPageErrors, boundedRootCauses);
         }
       }
-      if (JSON.stringify(report).length > MAX_REPORT_CHARS && compact.length > 0) {
+      if (reportSize(report) > MAX_REPORT_CHARS && compact.length > 0) {
         compact.pop();
         report = makeReport(compact, boundedPageErrors, boundedRootCauses);
       }
@@ -7116,12 +7118,14 @@ declare global {
       readLoadState: (seal?: boolean) => PageLoadState;
       hasNewLoad: (baseline: PageLoadState) => boolean;
       waitForNewLoad: (baseline: PageLoadState, maxMs: number) => Promise<void>;
+      waitForContrast: (limit: number, scope?: { sel: string; adapter: string; kind: string }) => Promise<boolean>;
       waitUntilSettled: (maxMs?: number) => Promise<{ settled: boolean; waitedMs: number }>;
       scanGeometry: (opts: {
         rootSelector?: string;
         isMobile?: boolean;
         normalTextMin?: number;
         largeTextMin?: number;
+        recheckContrast?: boolean;
         contrastOnly?: boolean;
         reflowOnly?: boolean;
         collectComplexCandidates?: boolean;
@@ -7131,6 +7135,7 @@ declare global {
         findings: RawFinding[];
         suppressedCount: number;
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
         complexCandidates: ComplexContrastCandidate[];
         antiHackCounts: { ignore: number; allowOverflow: number };
       };
@@ -7151,12 +7156,14 @@ declare global {
         adapter: string,
         kind: string,
         isMobile: boolean,
-        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number; recheckContrast?: boolean }
       ) => {
         open: boolean;
         findings: RawFinding[];
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
+        panelPath?: string[] | null;
         panelSelector: string | null;
         panelRole?: string | null;
         controlledModal?: boolean;
@@ -7173,11 +7180,13 @@ declare global {
         adapter: string,
         kind: string,
         isMobile: boolean,
-        contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
+        contrastOpts?: { normalTextMin?: number; largeTextMin?: number; recheckContrast?: boolean }
       ) => {
         findings: RawFinding[];
         complexCandidates: ComplexContrastCandidate[];
         skippedComplexBackgroundCount: number;
+        passedContrast?: string[];
+        panelPath?: string[] | null;
       };
       getMenuHighlightState: (
         triggerSelector: string,
