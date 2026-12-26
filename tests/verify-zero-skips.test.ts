@@ -68,7 +68,8 @@ for (const workflow of ["ci", "release"]) {
     type Job = { "timeout-minutes"?: number; steps: { run?: string }[] };
     const { jobs } = Bun.YAML.parse(source) as { jobs: Record<string, Job> };
     const commands = (job: string) => jobs[job]!.steps.flatMap(step => step.run?.split(/ && |\n/) ?? []);
-    expect(jobs.verify!["timeout-minutes"]).toBeGreaterThanOrEqual(45);
+    // The all-engine suite alone took 59 minutes before benchmarks and site checks.
+    expect(jobs.verify!["timeout-minutes"]).toBeGreaterThanOrEqual(90);
     const verify = commands("verify");
     const install = verify.indexOf("bunx playwright-core install --with-deps chromium firefox webkit");
     expect(install).toBeGreaterThanOrEqual(0);

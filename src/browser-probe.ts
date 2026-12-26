@@ -9163,6 +9163,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
   }
 
+  // A finish handler can schedule a style change for the next paint.
+  // Allow a full frame and read after all callbacks for that frame have run.
+  function waitForContrastPaint(left) {
+    return new Promise(resolve => {
+      let frame, task;
+      const timer = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        clearTimeout(task);
+        resolve(false);
+      }, left);
+      const finish = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => { task = setTimeout(finish, 0); });
+      });
+    });
+  }
+
   // Include visibility and the font metrics that select the AA threshold.
   // A panel may already be animating when the click handler returns.
   async function waitForContrast(limit, scope) {
@@ -9224,10 +9244,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       );
       return relevant && containsContrastText(target);
     }
-    while (roots.some(root => root.getAnimations().some(pending))) {
+    const moving = () => roots.some(root => root.getAnimations().some(pending));
+    while (moving()) {
+      do {
+        const left = deadline - performance.now();
+        if (left <= 0) return false;
+        await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
+      } while (moving());
+
+      // Recheck for transitions started by the final paint, within the same budget.
       const left = deadline - performance.now();
-      if (left <= 0) return false;
-      await new Promise(resolve => setTimeout(resolve, Math.min(16, left)));
+      if (left <= 0 || !(await waitForContrastPaint(left))) return false;
     }
     return true;
   }

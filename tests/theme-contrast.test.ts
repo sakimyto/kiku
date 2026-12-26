@@ -477,6 +477,57 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
       }
     }, browser), 30000);
 
+  test(`${browser} a recheck waits for the first paint after the panel animation ends`, () =>
+    withPage(async (engine, url, set) => {
+      const page = (moving: boolean, ink: string) => `<!doctype html><style>
+        body { background:white; color:#111 }
+        #price { color:${moving ? "#111" : ink} }
+      </style>${drawer}${moving ? `<script>
+        document.getElementById("show").addEventListener("click", () => {
+          const label = document.getElementById("price");
+          const entrance = label.animate([{color:"#000"}, {color:"#111"}], {duration:200, easing:"steps(1,end)"});
+          entrance.onfinish = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+            label.style.color = "${ink}";
+          }));
+        });
+      </script>` : ""}`;
+      const verify = () => engine.verify({ url, viewports: [desktop], timeoutBudgetMs: 6500 });
+      set(page(false, "#ddd"));
+      const first = await verify();
+      const ids = first.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.id);
+      expect(ids).toHaveLength(1);
+      set(page(true, "#ddd"));
+      const unchanged = await verify();
+      expect(unchanged.delta?.fixed).toEqual([]);
+      expect(unchanged.delta?.remaining).toEqual(ids);
+      set(page(true, "#111"));
+      expect((await verify()).delta?.fixed).toEqual(ids);
+    }, browser), 18000);
+
+  test(`${browser} a stalled frame after a panel animation cannot confirm a repair`, () =>
+    withPage(async (engine, url, set) => {
+      const verify = () => engine.verify({ url, viewports: [desktop], timeoutBudgetMs: 6500 });
+      set(`<!doctype html><style>#price { color:#ddd }</style>${drawer}`);
+      expect((await verify()).violations.some(v => v.target.selector === "#price")).toBe(true);
+      set(`<!doctype html><style>#price { color:#111 }</style>${drawer}<script>
+        document.querySelector("#show").addEventListener("click", () => {
+          const probe = window.__kikuProbe;
+          const wait = probe.waitForContrast;
+          probe.waitForContrast = async (...args) => {
+            probe.waitForContrast = wait;
+            document.querySelector("#price").animate([{color:"#ddd"}, {color:"#111"}], 80);
+            const frame = window.requestAnimationFrame;
+            window.requestAnimationFrame = () => 0;
+            try { return await wait(...args); }
+            finally { window.requestAnimationFrame = frame; }
+          };
+        });
+      </script>`);
+      const report = await verify();
+      expect(report.partialReasons).toContain("theme-transition-incomplete");
+      expect(report.delta).toBeUndefined();
+    }, browser), 15000);
+
   for (const kind of ["aria-hidden", "slot", "ordinary slot"]) {
     test(`${browser} color transitions on ${kind} ancestors still affect visible text`, () =>
       withPage(async (engine, url, set) => {
