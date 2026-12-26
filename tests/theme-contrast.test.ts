@@ -680,6 +680,30 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         .map(v => v.target.selector).sort()).toEqual(["#price", "#summary"]);
     }, browser), 12000);
 
+  test(`${browser} a label fade consumes part of the wait budget for simultaneous decorations`, () =>
+    withPage(async (engine, url, set) => {
+      const page = (ms: number, ink: string) => `<!doctype html><style>
+        body { color:#111; background:white }
+        .dark p { color:${ink}; animation:fade 300ms linear }
+        @keyframes fade { from { opacity:0 } to { opacity:1 } }
+        p::after { content:""; height:3px; position:absolute !important }
+        .dark p::after { animation:progress ${ms}ms linear }
+        @keyframes progress {
+          from { width:10%; position:relative }
+          to { width:90%; position:absolute }
+        }
+      </style><p id="summary">Loading</p>${drawer}`;
+      const call = await changesClient(engine, contract);
+      set(page(0, "#ddd"));
+      const first = await call({ url, browser, viewports: [desktop], format: "changes", budgetMs: 6500 });
+      expect(first.findings).toHaveLength(2);
+      set(page(800, "#ddd"));
+      expect(await call({ recheck: first.recheck })).toEqual({ same: true });
+      set(page(800, "#111"));
+      const fixed = await call({ recheck: first.recheck });
+      expect(fixed.removed?.slice().sort()).toEqual(first.findings!.map(v => v.id).sort());
+    }, browser), 24000);
+
   test(`${browser} paused decorations cannot prevent checking the alternate theme`, () =>
     withPage(async (engine, url, set) => {
       set(`<!doctype html><style>

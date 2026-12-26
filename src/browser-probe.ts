@@ -9209,7 +9209,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
           if (changesFlow) {
             // Let short animations settle normally, including steps(1, end).
             const remaining = animation.playbackRate > 0 ? endTime - animation.currentTime : animation.currentTime;
-            if (!prop && outOfFlow(position) && (continuous || remaining > limit * Math.abs(animation.playbackRate)) &&
+            // Earlier animations may already have consumed part of this wait.
+            const timeLeft = Math.max(0, deadline - performance.now());
+            if (!prop && outOfFlow(position) && (continuous || remaining >= timeLeft * Math.abs(animation.playbackRate)) &&
                 positionLockedOutOfFlow(target, effect.pseudoElement, position) &&
                 (continuous || sameFinalPlacement(animation, position))) return false;
             return containsContrastText(target);
