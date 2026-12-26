@@ -2,6 +2,8 @@
 // Run after bun run build. Exercise the shipped JS and the MCP reply text.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
 import { parseContractBoundary } from "../dist/contract.js";
 import { handleMcpRequest } from "../dist/mcp.js";
@@ -22,11 +24,9 @@ const server = createServer((req, res) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}/order`;
 
-async function history(engine, browser, strategy, viewports) {
+function cart(strategy) {
   const css = `:root { --foreground:#111; --background:white; --hint:#222 }
     ${switches[strategy]("--foreground:white; --background:#111; --hint:#222")}`;
-  const design = await parseContractBoundary({ themeCssContent: css });
-  assert.equal(design.visual.themeSwitchStrategy, strategy);
   const render = (color, extra = "") => `<!doctype html>
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <style>${css}
@@ -39,6 +39,13 @@ async function history(engine, browser, strategy, viewports) {
     <button id="open" aria-controls="panel" aria-expanded="false"
       onclick="panel.hidden = !panel.hidden; this.setAttribute('aria-expanded', !panel.hidden)">Order</button>
     <section id="panel" hidden><p id="total">Cart total</p></section>`;
+  return { css, render };
+}
+
+async function history(engine, browser, strategy, viewports) {
+  const { css, render } = cart(strategy);
+  const design = await parseContractBoundary({ themeCssContent: css });
+  assert.equal(design.visual.themeSwitchStrategy, strategy);
   const input = { url, browser, viewports, format: "changes", blockMutations: "always", budgetMs: 10000 };
   async function call(args) {
     const before = visits;
@@ -91,7 +98,63 @@ async function history(engine, browser, strategy, viewports) {
   assert.equal(adjacent.errors, 1);
 }
 
-try {
+// Run both engines with the same explicit contract to isolate state coverage
+// from CSS parsing and MCP formatting. Each control gets a fresh broken baseline.
+async function compare(engine, browser, strategy, version) {
+  const { render } = cart(strategy);
+  const contract = await parseContractBoundary({ contractInput: {
+    themeSwitchStrategy: strategy, inks: { body: { light: "#111", dark: "#fff" } },
+  } });
+  async function visit(color, order, extra = "") {
+    page = render(color, extra);
+    return engine.verify({ url, browser, contract, viewports: order, blockMutations: "always", timeoutBudgetMs: 10000 });
+  }
+  const mobileFirst = widths.slice().reverse();
+  const clean = await visit("var(--foreground)", widths);
+  async function seed() {
+    const broken = await visit("var(--hint)", mobileFirst);
+    assert.equal(broken.partial, false);
+    assert.equal(broken.violations.length, 1);
+    const [v] = broken.violations;
+    assert.equal(v.target.selector, "#total");
+    assert.equal(v.code, "COMPUTED_CONTRAST_FAIL");
+    return v.id;
+  }
+  const original = await seed();
+  const swapped = await visit("var(--hint)", widths);
+  const beforeHide = await seed();
+  const hidden = await visit("var(--hint)", mobileFirst, "#panel { display:none }");
+  const beforeFix = await seed();
+  const repaired = await visit("var(--foreground)", mobileFirst);
+  const result = {
+    clean: !clean.partial && clean.violations.length === 0,
+    retained: !swapped.partial && swapped.delta?.remaining.includes(original) === true,
+    falseFixAfterSwap: swapped.delta?.fixed.includes(original) === true,
+    falseFixAfterHide: hidden.delta?.fixed.includes(beforeHide) === true,
+    withheld: hidden.partial && !hidden.delta && hidden.partialReasons?.includes("contrast-recheck-incomplete") === true,
+    fixed: !repaired.partial && !repaired.violations.length && repaired.delta?.fixed.includes(beforeFix) === true,
+  };
+  console.log(JSON.stringify({ browser, strategy, version, ...result }));
+  if (version === "current") assert.deepEqual(result, {
+    clean: true, retained: true, falseFixAfterSwap: false, falseFixAfterHide: false, withheld: true, fixed: true,
+  });
+}
+
+async function runComparison(dist) {
+  const baseline = await import(pathToFileURL(resolve(dist, "oracle.js")).href);
+  for (const browser of ["chromium", "firefox", "webkit"]) {
+    for (const [version, Engine] of [["baseline", baseline.KikuOracleEngine], ["current", KikuOracleEngine]]) {
+      const engine = new Engine({ browser });
+      try {
+        for (const strategy of Object.keys(switches)) await compare(engine, browser, strategy, version);
+      } finally {
+        await engine.close();
+      }
+    }
+  }
+}
+
+async function runHistories() {
   for (const browser of ["chromium", "firefox", "webkit"]) {
     const engine = new KikuOracleEngine({ browser });
     try {
@@ -106,6 +169,11 @@ try {
       await engine.close();
     }
   }
+}
+
+try {
+  if (process.argv[2] === "--compare-dist") await runComparison(process.argv[3]);
+  else await runHistories();
 } finally {
   server.close();
 }

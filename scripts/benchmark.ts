@@ -7,6 +7,7 @@ import { formatCompactContract, parseContractBoundary } from "../src/contract.ts
 import { liftSourceFiles } from "../src/lift.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import type { KikuOracleReport } from "../src/types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const FIXTURES = join(ROOT, "fixtures");
@@ -107,21 +108,15 @@ async function main() {
     }
 
     // 2. Runtime bug detection (13-bug benchmark) + warm latency
-    const verifyTimes: number[] = [];
-    let lastBrokenReport = await engine.verify({
-      url: `${baseUrl}/broken`,
-      viewports: ["1280x800", "375x812"],
-      contract,
-    });
-    verifyTimes.push(lastBrokenReport.durationMs);
-    for (let i = 0; i < 2; i++) {
-      lastBrokenReport = await engine.verify({
+    const brokenReports: KikuOracleReport[] = [];
+    for (let i = 0; i < 3; i++) {
+      brokenReports.push(await engine.verify({
         url: `${baseUrl}/broken`,
         viewports: ["1280x800", "375x812"],
         contract,
-      });
-      verifyTimes.push(lastBrokenReport.durationMs);
+      }));
     }
+    const verifyTimes = brokenReports.map(report => report.durationMs);
 
     const expectedRuntimeBugs = [
       "COMPUTED_CONTRAST_FAIL",
@@ -140,7 +135,7 @@ async function main() {
     ] as const;
 
     const runtimeDetected = expectedRuntimeBugs.filter((code) =>
-      lastBrokenReport.violations.some((v) => v.code === code)
+      brokenReports.every(report => report.violations.some(v => v.code === code))
     );
 
     // 3. Single widget probe latency
@@ -241,7 +236,7 @@ async function main() {
       })
     ).violations.filter((v) => v.code === "ANTI_HACK_REGRESSION").length;
 
-    const brokenPayloadJson = JSON.stringify(lastBrokenReport);
+    const brokenPayloadJson = brokenReports.map(r => JSON.stringify(r)).sort((a, b) => b.length - a.length)[0]!;
     const brokenPayloadBytes = Buffer.byteLength(brokenPayloadJson, "utf8");
     const estimatedTokens = Math.ceil(brokenPayloadJson.length / 4);
 
@@ -253,7 +248,7 @@ async function main() {
           runtimeExpectedCount: expectedRuntimeBugs.length,
           runtimeDetectedCodes: runtimeDetected,
           staticDetectedCodes: staticBrokenCodes,
-          pass: runtimeDetected.length === expectedRuntimeBugs.length && !lastBrokenReport.partial,
+          pass: runtimeDetected.length === expectedRuntimeBugs.length && brokenReports.every(r => !r.partial),
         },
         falsePositiveRate: {
           cleanErrorCount: cleanErrors,
