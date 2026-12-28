@@ -4,32 +4,8 @@ import { join } from "node:path";
 import { chromium, firefox, webkit, type Page } from "playwright-core";
 import { prepareActionReview, reviewActions } from "../src/action-review.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
-import { candidates } from "./upstream-candidates.ts";
+import { cases, summarizeReplays, type ReplayEvidence } from "./upstream-coverage.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
-
-const cases = [
-  [1673, "ui166", "ui170", "Menu Tab"],
-  [2172, "ui177", "ui178", "Single-button dialog Tab"],
-  [3704, "ui222", "ui223", "SVG opener focus return"],
-  [3798, "ui228", "ui229", "Closed combobox caret"],
-  [1424, "ui161", "ui162", "Child cancels Escape"],
-  [2145, "ui177", "ui178", "Reversed tab order"],
-  [3721, "ui222", "ui223", "Listbox reopen selection"],
-  [3389, "ui227", "ui228", "Summary receives dialog focus"],
-  [3766, "ui226", "ui227", "Single menu item activation"],
-  [3768, "ui226", "ui227", "Programmatic menu opening"],
-  [3239, "ui203", "ui204", "Tab into a portalled popover"],
-  [3769, "ui226", "ui227", "Menu scroll under a stationary pointer"],
-  [3236, "ui203", "ui204", "Filter into a virtual combobox"],
-  [3791, "ui227", "ui228", "Immediate combobox open marker"],
-] as const;
-assert.equal(new Set(cases.map(([id]) => id)).size, cases.length);
-for (const [id, old, next] of cases) {
-  const source = candidates.find(candidate => candidate.pr === id);
-  assert.ok(source, "Missing source for " + id);
-  assert.equal(dependencies[next], "npm:@headlessui/react@" + source.version);
-  assert.notEqual(dependencies[old], dependencies[next]);
-}
 
 type Case = (typeof cases)[number][0];
 type Engine = "chromium" | "firefox" | "webkit";
@@ -212,7 +188,7 @@ async function compare(name: Engine) {
   let js = "", previousJs = "";
   const server = serve(() => js);
   const base = serve(() => previousJs);
-  const rows = [];
+  const rows: (ReplayEvidence & { label: string; versions: string[]; before: unknown; after: unknown })[] = [];
   try {
     for (const [id, old, next, label] of cases) {
       const url = new URL("/" + id, server.url).href;
@@ -328,10 +304,7 @@ async function compare(name: Engine) {
   }
   return {
     browser: name,
-    reproduced: rows.filter((r) => r.status !== "not-reproduced").length,
-    verified: rows.filter((r) => r.status === "verified-repair").length,
-    total: rows.length,
-    indexed: candidates.length,
+    ...summarizeReplays(rows),
     rows,
   };
 }
