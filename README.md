@@ -252,25 +252,25 @@ To crawl a running test app with mutation blocking enabled:
 
 With `crawl: "true"`, both `verify` and `audit` accept a positive integer for `max-routes`. Only `verify` accepts `block-mutations` (`probe-only` or `always`).
 
-## Beta and feedback
+## Demos and feedback
 
-Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
+Both demos use the latest stable release from npm. Run `npx -y @sakimyto/kiku@latest --version` to check the version.
 
-### Try the npm beta on a known failure
+### Find a focus bug in the public demo
 
 Run these two commands in an empty directory with Node.js 20+. The first installs Chromium. The second opens the public kiku demo and checks a deliberately broken dialog.
 
 ```sh
 npx -y playwright-core@1.65.2 install chromium
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
 Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
 
-Run a local repair demo with kiku 0.1.11-beta.0 or later. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
+Run the repair demo locally. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
 
 ```sh
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
 ```
 
 ### Replay a missed bug locally
@@ -286,7 +286,7 @@ npx kiku feedback pack capsule.json --replay
 
 An `ofp/1` capsule can also use `kind: "package"` to name a public npm package, a pinned version, and an optional pinned repaired version. kiku validates the capsule locally and reports its `known.verdict` as `untracked`. Local replay supports only the built-in presets. It never installs the package, and `--replay` on a package capsule exits 2 after validation.
 
-[Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+[Share a test result](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
 
