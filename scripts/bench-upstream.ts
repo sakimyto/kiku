@@ -18,6 +18,10 @@ const cases = [
   [3389, "ui227", "ui228", "Summary receives dialog focus"],
   [3766, "ui226", "ui227", "Single menu item activation"],
   [3768, "ui226", "ui227", "Programmatic menu opening"],
+  [3239, "ui203", "ui204", "Tab into a portalled popover"],
+  [3769, "ui226", "ui227", "Menu scroll under a stationary pointer"],
+  [3236, "ui203", "ui204", "Filter into a virtual combobox"],
+  [3791, "ui227", "ui228", "Immediate combobox open marker"],
 ] as const;
 assert.equal(new Set(cases.map(([id]) => id)).size, cases.length);
 for (const [id, old, next] of cases) {
@@ -41,6 +45,43 @@ async function replay(page: Page, id: Case, browser: Engine) {
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const start = page.locator("#start");
   switch (id) {
+    case 3239: {
+      await start.focus();
+      await start.click();
+      await page.locator("#profile").waitFor();
+      await press(tab(browser));
+      return [await focused(), await page.locator("#panel").isVisible()];
+    }
+    case 3769: {
+      await start.click();
+      const menu = page.getByRole("menu");
+      const rows = menu.getByRole("menuitem");
+      await rows.first().hover();
+      await press("Home");
+      // Leave the pointer over the first row while navigation scrolls the fourth into view.
+      for (let i = 0; i < 3; i++) await press("ArrowDown");
+      return menu.evaluate(el => [
+        document.getElementById(el.getAttribute("aria-activedescendant") ?? "")?.textContent,
+        el.scrollTop > 0,
+      ]);
+    }
+    case 3236: {
+      await start.press("ArrowDown");
+      await page.getByRole("listbox").waitFor();
+      await start.pressSequentially("2");
+      await page.waitForFunction(() => !document.querySelector("#start") ||
+        document.querySelector('[role="option"]')?.textContent === "B2");
+      if (await start.isVisible()) await press("ArrowDown");
+      return [await start.isVisible(), await page.getByRole("option", { name: "B2" }).isVisible()];
+    }
+    case 3791: {
+      await start.focus();
+      await page.getByRole("listbox").waitFor();
+      await press("ArrowDown");
+      await press("Escape");
+      return [await start.getAttribute("aria-expanded"), await page.getByRole("listbox").isVisible(),
+        await start.getAttribute("data-open") !== null];
+    }
     case 3798: {
       await start.focus();
       const positions: number[] = [];
@@ -153,7 +194,8 @@ async function compare(name: Engine) {
           ? scriptText()
           : `<!doctype html><html lang="en"><title>Controls</title>
       <style>body{background:white;color:black}button,input,li{min-width:60px;min-height:48px;background:white;color:black}
-      :focus-visible{outline:3px solid navy}[role=dialog]{position:fixed;inset:100px;background:white}</style>
+      :focus-visible{outline:3px solid navy}[role=dialog]{position:fixed;inset:100px;background:white}
+      .filtered{height:144px;overflow:auto}</style>
       <div id="root"></div><script src="/app.js"></script></html>`,
         {
           headers: {
@@ -183,7 +225,8 @@ async function compare(name: Engine) {
         try {
           await page.goto(url);
           const behavior = await replay(page, id, name);
-          assert.deepEqual(errors, [], label);
+          // The old virtual-mode fixture crashes only in the separate typing replay.
+          assert.deepEqual(errors, id === 3236 && pkg === old ? ["TypeError"] : [], label);
           const result = await engine.verify({ url, viewports: ["900x700"], timeoutBudgetMs: 6500 });
           assert.equal(result.partial, false, label);
           assert.equal(result.summary.pageErrors?.length ?? 0, 0, label);
@@ -220,6 +263,20 @@ async function compare(name: Engine) {
         assert.deepEqual(before.behavior, [null, null], label);
         assert.deepEqual(after.behavior, ["C", "A"], label);
         expected.push("KEYBOARD_NAV_BROKEN/ArrowUp");
+      } else if (id === 3239) {
+        assert.deepEqual(before.behavior, ["", false], label);
+        assert.deepEqual(after.behavior, ["profile", true], label);
+        expected.push("KEYBOARD_NAV_BROKEN/Tab");
+      } else if (id === 3769) {
+        assert.deepEqual(before.behavior, ["B", true], label);
+        assert.deepEqual(after.behavior, ["D", true], label);
+        expected.push("KEYBOARD_NAV_BROKEN/ArrowDown");
+      } else if (id === 3236) {
+        assert.deepEqual(before.behavior, [false, false], label);
+        assert.deepEqual(after.behavior, [true, true], label);
+      } else if (id === 3791) {
+        assert.deepEqual(before.behavior, ["false", false, true], label);
+        assert.deepEqual(after.behavior, ["false", false, false], label);
       } else if (id === 3798) {
         assert.deepEqual(before.behavior, [2, 2], label);
         if (name === "chromium") assert.deepEqual(after.behavior, [0, 4], label);
@@ -246,6 +303,7 @@ async function compare(name: Engine) {
       const expectedActions: Partial<Record<Case, string[]>> = {
         1673: ["Tab exits menu"], 2172: ["Shift+Tab containment"], 3389: ["Shift+Tab containment"],
         3704: ["Escape returns focus"], 1424: ["Escape preserves parent"], 3721: ["Listbox keyboard reopen"],
+        3239: ["Tab enters popover"], 3769: ["Arrow scrolls menu"],
         3798: expected.map(code => code.split("/")[1] + " caret").sort(),
       };
       assert.deepEqual(fixed, expectedActions[id] ?? [], label + " keyboard checks");

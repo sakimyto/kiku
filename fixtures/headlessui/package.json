@@ -12,6 +12,8 @@
     "ui170": "npm:@headlessui/react@1.7.0",
     "ui177": "npm:@headlessui/react@1.7.7",
     "ui178": "npm:@headlessui/react@1.7.8",
+    "ui203": "npm:@headlessui/react@2.0.3",
+    "ui204": "npm:@headlessui/react@2.0.4",
     "ui222": "npm:@headlessui/react@2.2.2",
     "ui223": "npm:@headlessui/react@2.2.3",
     "ui226": "npm:@headlessui/react@2.2.6",
