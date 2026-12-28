@@ -69,9 +69,10 @@ Either visit ending early, a page error, a scope mismatch, a missing action or a
 
 Review requires a single loopback route. It blocks mutation requests from startup and disables redirects, saved credentials, manifests, crawling and captures. A site can still cause side effects through reads. Run only builds you trust in a disposable environment.
 
-Two [popup keyboard checks](../tests/popup-keyboard.test.ts) follow the actual focus target.
+The [popup keyboard checks](../tests/popup-keyboard.test.ts) follow the actual focus target.
 
 - **Tab enters popover** checks an expanded button with a focus guard next to it and an interactive panel rendered elsewhere in the document. A repair requires an observed Tab into that panel. Removing the guard or losing the action leaves a previous failure unconfirmed.
 - **Escape returns focus** accepts an editable combobox that already had focus when Escape was pressed on its open list. The auxiliary button must be outside the tab order and both controls must point to that same listbox. Moving focus to another input still fails.
+- **Arrow scrolls menu** follows a highlighted menu item across a scroll with a stationary pointer. A failure requires seeing the intended next item become active and then lose its highlight to the item under the pointer. A list that never scrolls cannot confirm a repair.
 
 Run `bun test tests/action-review.test.ts` after building for the CLI and Action checks. [Replay the published UI fixes](upstream-replay.md) for comparisons against independent observations.

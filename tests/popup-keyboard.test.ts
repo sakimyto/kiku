@@ -56,6 +56,72 @@ test("Escape may return to the editable owner of a shared listbox, never an unre
   expect(fixed.delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
 }, 25_000);
 
+function scrollingMenu(onScroll: string) {
+  return `<main><button type="button" id="toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="list">Tools</button>
+    <div hidden role="menu" id="list" tabindex="0" style="height:144px;overflow:auto;width:128px">
+      ${Array.from({ length: 8 }, (_, i) =>
+        `<button type="button" id="r${i}" role="menuitem" tabindex="-1" style="display:block;width:100%">Tool ${i}</button>`
+      ).join("")}
+    </div>
+    <button type="button">After</button>
+    </main><script>
+      let x, y;
+      list.onpointermove = e => { x = e.clientX; y = e.clientY; };
+      const attr = "aria-activedescendant";
+      toggle.onclick = () => {
+        toggle.setAttribute("aria-expanded","true");
+        list.hidden = false;
+        list.focus();
+      };
+      list.onkeydown = e => {
+        if (e.key === "Escape") {
+          toggle.setAttribute("aria-expanded","false");
+          list.hidden = true;
+          toggle.focus();
+          return;
+        }
+        if (e.key !== "ArrowDown") return;
+        e.preventDefault();
+        const previous = document.getElementById(list.getAttribute(attr));
+        const item = previous ? previous.nextElementSibling : list.firstElementChild;
+        if (!item) return;
+        list.setAttribute(attr, item.id);
+        const top = list.scrollTop;
+        item.scrollIntoView({block:"nearest"});
+        if (list.scrollTop > top && x !== undefined) {
+          const hover = document.elementFromPoint(x,y);
+          ${onScroll}
+        }
+      };
+    </script>`;
+}
+
+test("a stationary pointer cannot steal ArrowDown after the menu scrolls", async () => {
+  const broken = scrollingMenu('list.setAttribute(attr,hover.id)');
+  const first = await check(broken, "/scroll");
+  expect(first.partial).toBe(false);
+  expect(first.violations.map(v => [v.code, v.measured.key])).toEqual([["KEYBOARD_NAV_BROKEN", "ArrowDown"]]);
+  const hit = first.violations[0]!;
+  expect(hit.fixHint.suggestedActions[0]).toContain("pointer");
+  for (const unproven of [
+    broken.replace("144px", "450px"),
+    broken.replace('id="r2"', 'id="r2" disabled'),
+    scrollingMenu('list.setAttribute(attr,hover.id);setTimeout(()=>list.setAttribute(attr,item.id),900)'),
+    scrollingMenu('list.setAttribute(attr,hover.id);list.setAttribute("aria-busy","true")'),
+  ]) {
+    const result = await check(unproven, "/scroll");
+    expect(result.violations.filter(v => v.measured.key === "ArrowDown")).toEqual([]);
+    expect(result.partialReasons).toContain("overlay-recheck-incomplete");
+    expect(result.delta).toBeUndefined();
+  }
+  const repeated = await check(broken.replace("Tools", "Actions"), "/scroll");
+  expect(repeated.delta?.remaining).toEqual([hit.id]);
+  const fixed = await check(scrollingMenu(""), "/scroll");
+  expect(fixed.partial).toBe(false);
+  expect(fixed.violations).toEqual([]);
+  expect(fixed.delta).toEqual({ fixed: [hit.id], remaining: [], newlyIntroduced: [] });
+}, 30_000);
+
 function popover(handoff: string) {
   return `<main><button type="button" id="toggle" aria-expanded="false">Browse</button>
     <button type="button" id="guard" aria-hidden="true" hidden style="position:absolute;clip:rect(0,0,0,0)"></button>
