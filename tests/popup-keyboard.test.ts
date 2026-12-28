@@ -122,6 +122,64 @@ test("a stationary pointer cannot steal ArrowDown after the menu scrolls", async
   expect(fixed.delta).toEqual({ fixed: [hit.id], remaining: [], newlyIntroduced: [] });
 }, 30_000);
 
+function portalledDialog(mode: "plain" | "blocked" | "modal" | "escape" | "return") {
+  return `<main id="app"><button type="button" id="toggle" aria-haspopup="dialog" aria-controls="panel"
+    data-state="closed" aria-expanded="false">Options</button><button id="next">Next</button></main>
+    <div data-radix-popper-content-wrapper><div id="panel" role="dialog" tabindex="-1" hidden
+      ${mode === "modal" ? 'aria-modal="true"' : ""}><a id="profile" href="#profile">Profile</a></div></div>
+    <script>
+      const mode = '${mode}';
+      toggle.onclick = () => {
+        toggle.setAttribute("aria-expanded","true");
+        toggle.dataset.state = "open";
+        panel.hidden = false;
+        if (mode === "blocked") app.setAttribute("aria-hidden", "true");
+        panel.focus();
+      };
+      document.onkeydown = e => {
+        if (e.key === "Escape" && mode !== "escape") {
+          panel.hidden = true;
+          toggle.setAttribute("aria-expanded","false");
+          toggle.dataset.state = "closed";
+          app.removeAttribute("aria-hidden");
+          (mode === "return" ? next : toggle).focus();
+        }
+      };
+    </script>`;
+}
+
+test("a non-modal Radix popup allows Tab to leave and still needs Escape and focus return", async () => {
+  for (const [mode, codes] of [
+    ["plain", []], ["escape", ["ESCAPE_NOT_CLOSED"]], ["return", ["FOCUS_NOT_RESTORED"]],
+    ["modal", ["FOCUS_TRAP_ESCAPE"]], ["blocked", ["FOCUS_TRAP_ESCAPE"]],
+  ] as const) {
+    const report = await check(portalledDialog(mode), "/radix-" + mode);
+    expect(report.partial).toBe(false);
+    expect(report.summary.statesExplored).toBeGreaterThan(0);
+    expect(report.violations.map(v => v.code)).toEqual(codes);
+  }
+}, 20_000);
+
+test("changing a modal into a non-modal popup does not prove that its focus trap was repaired", async () => {
+  const first = await check(portalledDialog("modal"), "/modality");
+  expect(first.violations.map(v => v.code)).toEqual(["FOCUS_TRAP_ESCAPE"]);
+  const result = await check(portalledDialog("plain"), "/modality");
+  expect(result.violations).toEqual([]);
+  expect(result.partialReasons).toContain("modal-recheck-incomplete");
+  expect(result.delta).toBeUndefined();
+}, 12_000);
+
+test("the menu scroll path includes the fallback key that established the initial highlight", async () => {
+  const menu = scrollingMenu("list.setAttribute(attr,hover.id)").replace(
+    'if (e.key !== "ArrowDown") return;',
+    'if (e.key !== (list.hasAttribute(attr) ? "ArrowDown" : "ArrowUp")) return;',
+  );
+  const report = await check(menu, "/from-up");
+  expect(report.violations.map(v => v.statePath.slice(1))).toEqual([
+    ["ArrowDown", "ArrowUp", "hover", "ArrowDown", "ArrowDown", "ArrowDown"],
+  ]);
+}, 10_000);
+
 function popover(handoff: string) {
   return `<main><button type="button" id="toggle" aria-expanded="false">Browse</button>
     <button type="button" id="guard" aria-hidden="true" hidden style="position:absolute;clip:rect(0,0,0,0)"></button>
