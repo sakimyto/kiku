@@ -172,7 +172,7 @@ test("changing a modal into a non-modal popup does not prove that its focus trap
 test("the menu scroll path includes the fallback key that established the initial highlight", async () => {
   const menu = scrollingMenu("list.setAttribute(attr,hover.id)").replace(
     'if (e.key !== "ArrowDown") return;',
-    'if (e.key !== (list.hasAttribute(attr) ? "ArrowDown" : "ArrowUp")) return;',
+    'e.preventDefault(); if (e.key !== (list.hasAttribute(attr) ? "ArrowDown" : "ArrowUp")) return;',
   );
   const report = await check(menu, "/from-up");
   expect(report.violations.map(v => v.statePath.slice(1))).toEqual([

@@ -4899,7 +4899,8 @@ export class KikuOracleEngine {
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
                 )) as { panelFound: boolean; itemCount: number; sig: string };
               }
-              if (beforeHighlight.sig === afterHighlight.sig) {
+              const triedUp = beforeHighlight.sig === afterHighlight.sig;
+              if (triedUp) {
                 await page.keyboard.press("ArrowUp");
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
                 afterHighlight = (await page.evaluate(
@@ -4961,7 +4962,8 @@ export class KikuOracleEngine {
                     measured: { key: "ArrowDown", role: "menu", pointerOverride: 1, steps: scroll.step },
                     cause: "Scrolling the menu moved the keyboard highlight back to the item under the stationary pointer",
                   };
-                  record(finding, vp.label, [...statePath, "ArrowDown", "hover", ...Array(scroll.step).fill("ArrowDown")]);
+                  record(finding, vp.label, [...statePath, "ArrowDown", ...(triedUp ? ["ArrowUp"] : []),
+                    "hover", ...Array(scroll.step).fill("ArrowDown")]);
                   await captureEvidence(finding);
                 }
               }
@@ -5000,7 +5002,8 @@ export class KikuOracleEngine {
               );
             }
 
-            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
+            const expectsTrap = inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal;
+            if (expectsTrap && !inspection.nonModalPopover) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -5070,7 +5073,7 @@ export class KikuOracleEngine {
                   [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
-            } else {
+            } else if (!inspection.nonModalPopover) {
               notePanelCheck("backward", false);
               notePanelCheck("forward", false);
             }
@@ -7241,6 +7244,7 @@ declare global {
         triggerMissing?: boolean;
         controlledModal?: boolean;
         actualModal?: boolean;
+        nonModalPopover?: boolean;
         nonModalNativeDialog?: boolean;
         inFlowDisclosure?: boolean;
         guardedPopover?: boolean;

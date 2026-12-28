@@ -75,4 +75,6 @@ The [popup keyboard checks](../tests/popup-keyboard.test.ts) follow the actual f
 - **Escape returns focus** accepts an editable combobox that already had focus when Escape was pressed on its open list. The auxiliary button must be outside the tab order and both controls must point to that same listbox. Moving focus to another input still fails.
 - **Arrow scrolls menu** follows a highlighted menu item across a scroll with a stationary pointer. A failure requires seeing the intended next item become active and then lose its highlight to the item under the pointer. A list that never scrolls cannot confirm a repair.
 
+A non-modal Radix popover allows Tab to leave. Kiku still checks focus on entry, Escape and focus return. Changing a modal into this kind of popup leaves a previous focus trap failure unverified.
+
 Run `bun test tests/action-review.test.ts` after building for the CLI and Action checks. [Replay the published UI fixes](upstream-replay.md) for comparisons against independent observations.

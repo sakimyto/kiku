@@ -12476,6 +12476,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // The trigger can precede its panel in the DOM. Only promote its own visible,
     // explicitly modal target, never a dialog found elsewhere on the page.
     const actualModal = panel.matches("dialog:modal") || panel.getAttribute("aria-modal") === "true";
+    // Radix uses role=dialog for both Popover modes. Its modal variant hides
+    // the rest of the page and disables outside pointer interaction.
+    const nonModalPopover = adapter === "radix" && kind === "dialog" && !actualModal &&
+      !!current && !!panel.id && current.getAttribute("aria-controls") === panel.id &&
+      current.matches('[aria-haspopup="dialog"][aria-expanded="true"]') &&
+      panel.matches('[data-radix-popper-content-wrapper] > [role="dialog"]:not([aria-modal="true" i])') &&
+      !hasComposedAncestor(current, '[aria-hidden="true" i], [inert]') &&
+      getComputedStyle(current).pointerEvents !== "none" && getComputedStyle(document.body).pointerEvents !== "none";
     const controlledModal = kind === "popover" && !!panel.id &&
       trigger.getAttribute("aria-controls")?.trim() === panel.id &&
       panel.matches('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') &&
@@ -12497,6 +12505,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panelRole: panel.getAttribute("role"),
       controlledModal,
       actualModal,
+      nonModalPopover,
       nonModalNativeDialog: panel.tagName === "DIALOG" && !actualModal,
       inFlowDisclosure,
       guardedPopover,
