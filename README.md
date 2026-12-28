@@ -184,6 +184,8 @@ Escape uses a bounded initial observation even when browser paint frames stall. 
 
 ### Compare complete runs
 
+If a dialog opener unmounts, kiku keeps testing a linked panel or the one dialog observed opening on that click. If the opener disappears during startup or the panel is ambiguous, the report is partial (`widget-unavailable`). [Dialog rechecks](tests/controlled-modal.test.ts) verify that an untested Escape action cannot clear a previous finding.
+
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For dialog focus, menu navigation and Escape failures, kiku requires the same action on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` or `overlay-recheck-incomplete` and preserves the previous baseline. Across the same set of requested viewports, a finding keeps its ID until it clears at every width. Its `viewport` field lists the widths still affected. Each browser, viewport set and URL fragment has its own baseline. The first complete run in a new scope or after upgrading a snapshot without a scope establishes that baseline. Returning to a previous scope resumes comparison with its last complete run. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
@@ -265,7 +267,7 @@ npx -y playwright-core@1.65.2 install chromium
 npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare 14 pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
 
 Run the repair demo locally. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
 

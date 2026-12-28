@@ -9,7 +9,9 @@ import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
+import { probeMenuScroll } from "./menu-scroll.ts";
 import { probeMenuTab } from "./menu-tab.ts";
+import { probePopoverTab } from "./popover-tab.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -711,6 +713,12 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.pointerOverride) {
+        return {
+          cause,
+          suggestedActions: ["Keep keyboard selection while scrolling the menu. Change the highlight only after the pointer moves."],
+        };
+      }
       if (measured?.key === "Home" || measured?.key === "End") {
         return {
           cause,
@@ -722,7 +730,9 @@ function buildFixHints(
       if (measured?.key === "Tab") {
         return {
           cause,
-          suggestedActions: ["Allow Tab to close the menu and move focus to the next control"],
+          suggestedActions: [measured.role === "popover"
+            ? "Move focus into the open popover before removing its focus guard"
+            : "Allow Tab to close the menu and move focus to the next control"],
         };
       }
       if (measured?.key === "Enter/Space") {
@@ -805,6 +815,8 @@ function aggregateMultiRouteDelta(
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
   if (code === "KEYBOARD_NAV_BROKEN") {
     if (measured.role === "listbox" && measured.witnessKey) return `${code}:listbox-reopen`;
+    if (measured.pointerOverride) return `${code}:menu-scroll`;
+    if (measured.role === "popover" && measured.key === "Tab") return `${code}:popover-tab`;
     if (measured.key === "Tab" || measured.key === "Home" || measured.key === "End") {
       return code + ":" + measured.key;
     }
@@ -2520,9 +2532,10 @@ export class KikuOracleEngine {
       // the guard before the entry point, even for a synchronous blob worker.
       const initArgs = {
         blockWs: probeBlockingActive, guard, guardPath,
+        watchOpeners: options.targetSelector === undefined,
         startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
       };
-      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
+      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs, watchOpeners }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -2974,6 +2987,29 @@ export class KikuOracleEngine {
         document.addEventListener("DOMContentLoaded", () => {
           window.__kikuLastMutationTs = 0;
           if (document.body) {
+            // Fonts and startup requests may outlive an actionable dialog opener.
+            // Check identity again at discovery, without activating stale nodes.
+            if (watchOpeners && window === window.top) {
+              const openers = () => Array.from(document.querySelectorAll(
+                '[aria-haspopup="dialog"], [commandfor][command="show-modal" i]'
+              )).filter(el => {
+                if (el.closest(':disabled, [inert], [aria-disabled="true"], [data-kiku-ignore], [data-destructive]') ||
+                    el.matches('[type="submit" i]') || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+              });
+              // Hydration can replace a node. An id reused for a different panel
+              // cannot stand in for the original action.
+              const key = (el: Element) => {
+                const target = el.getAttribute("commandfor") || el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
+                return el.id || target ? JSON.stringify([el.id, target]) : el;
+              };
+              const initial = openers().map(key);
+              if (initial.length) window.__kikuLostDialog = () => {
+                const current = new Set(openers().map(key));
+                return initial.some(k => !current.has(k));
+              };
+            }
             const obs = new MutationObserver(() => {
               window.__kikuLastMutationTs = performance.now();
             });
@@ -3563,14 +3599,17 @@ export class KikuOracleEngine {
           const documentId = (window.__kikuDocumentId ??= proposedDocumentId);
           let widgets = window.__kikuProbe.discoverWidgets(undefined, selector);
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
+          const lostDialog = !recovery && window.__kikuLostDialog?.();
+          delete window.__kikuLostDialog;
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
           const seal = recovery || widgets.some(w => w.adapter !== "native-unannotated");
-          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(seal) };
+          return { url: location.href, documentId, widgets, lostDialog, loading: window.__kikuProbe.readLoadState(seal) };
         },
         { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
       );
       const initial = await discover(false);
+      if (initial.lostDialog) partialReasons.add("widget-unavailable");
       const widgetUrl = initial.url;
       const { origin, pathname } = new URL(widgetUrl);
       const widgetPath = (url: string) => {
@@ -3875,7 +3914,7 @@ export class KikuOracleEngine {
         return undefined;
       };
 
-      type PanelAction = "nested" | "escape" | "cleanup";
+      type PanelAction = "nested" | "tab-entry" | "escape" | "cleanup";
       type TabCheck = { id: string; generation: number; node: JSHandle<Element | null>; document: number; load: PageLoadState };
       type WidgetFinding = [...Parameters<typeof addFinding>, TabCheck?];
       const lateTabs = new Map<TabCheck, Parameters<typeof addFinding>>();
@@ -3936,16 +3975,16 @@ export class KikuOracleEngine {
 
         const trigger = page.locator(w.triggerSelector).first();
         const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu" || w.kind === "combobox";
-        const triggerState = (remember = false) => page.evaluate(({ sel, remember }) => {
+        const triggerState = (remember = false) => page.evaluate(({ sel, remember, dialog }) => {
           const el = window.__kikuProbe.queryComposed(sel);
-          if (remember && el) window.__kikuProbe.rememberDialogs(el);
+          if (remember && el) window.__kikuProbe.rememberDialogs(el, dialog ? sel : undefined);
           const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
-        }, { sel: w.triggerSelector, remember });
+        }, { sel: w.triggerSelector, remember, dialog: w.kind === "dialog" && !speculative });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const inferredDialog = speculative || w.adapter === "declarative-modal";
-        const before = overlay ? await triggerState(inferredDialog) : undefined;
+        const before = overlay ? await triggerState(w.kind === "dialog") : undefined;
         const wasInitiallyOpen =
           w.kind === "combobox"
             ? await page.evaluate(
@@ -4549,6 +4588,8 @@ export class KikuOracleEngine {
           { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
         );
 
+        if (inspection.triggerMissing && w.kind === "dialog" && !speculative) partialReasons.add("widget-unavailable");
+
         // Wait for the clicked toggle's own panel, even if it is linked only
         // after activation. A running transition must not cause a second click.
         if (!inspection.open && w.kind === "popover" && w.adapter === "aria-generic" && remaining() > 0) {
@@ -4769,7 +4810,7 @@ export class KikuOracleEngine {
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.inFlowDisclosure ? "disclosure" : inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
-            action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
+            action: "entry" | "backward" | "forward" | "tab-entry" | "tab-exit" | "menu-scroll" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
             role = panelRole,
           ) => {
@@ -4782,9 +4823,9 @@ export class KikuOracleEngine {
             if (options.trackActions && role === panelRole) {
               const labels = {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
-                "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
+                "tab-entry": "Tab enters popover", "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
                 return: "Escape returns focus", parent: "Escape preserves parent",
-                "listbox-reopen": "Listbox keyboard reopen",
+                "listbox-reopen": "Listbox keyboard reopen", "menu-scroll": "Arrow scrolls menu",
               };
               describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
                 JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, role]));
@@ -4796,6 +4837,26 @@ export class KikuOracleEngine {
             notePanelCheck("escape", false, "popover");
             notePanelCheck("return", false, "popover");
             if (parentOverlay) notePanelCheck("parent", false, "popover");
+          }
+          if (isPrimary && depth === 1 && panelRole === "popover" && inspection.guardedPopover &&
+              inspection.panelSelector && inspection.focusableCount && remaining() > 450 && await beforeAction("tab-entry")) {
+            const tab = await probePopoverTab(page, w.triggerSelector, inspection.panelSelector, tabKey);
+            if (!(await onWidgetDocument())) return;
+            if (tab?.outcome) notePanelCheck("tab-entry", tab.outcome === "lost");
+            if (tab?.outcome === "lost") {
+              const finding: RawFinding = {
+                code: "KEYBOARD_NAV_BROKEN", severity: "error",
+                target: {
+                  selector: inspection.panelSelector, role: panelRole,
+                  textPreview: w.textPreview, sourceHint: w.sourceHint, classes: [],
+                },
+                measured: { key: "Tab", role: "popover", focusLost: 1 },
+                cause: "Tab reached the popover focus guard, then the panel closed and focus fell back to the page",
+              };
+              record(finding, vp.label, [...statePath, "Tab"]);
+              await captureEvidence(finding);
+            }
+            if (tab?.closed) return;
           }
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
@@ -4838,7 +4899,8 @@ export class KikuOracleEngine {
                   { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind }
                 )) as { panelFound: boolean; itemCount: number; sig: string };
               }
-              if (beforeHighlight.sig === afterHighlight.sig) {
+              const triedUp = beforeHighlight.sig === afterHighlight.sig;
+              if (triedUp) {
                 await page.keyboard.press("ArrowUp");
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
                 afterHighlight = (await page.evaluate(
@@ -4886,6 +4948,24 @@ export class KikuOracleEngine {
                   [...statePath, "ArrowDown"]
                 );
                 await captureEvidence(arrowFinding);
+              } else if (depth === 1 && inspection.virtualMenu && inspection.panelSelector && remaining() > 550) {
+                const scroll = await probeMenuScroll(page, inspection.panelSelector, remaining);
+                if (!(await onWidgetDocument())) return;
+                if (scroll) notePanelCheck("menu-scroll", scroll.outcome === "stolen");
+                if (scroll?.outcome === "stolen") {
+                  const finding: RawFinding = {
+                    code: "KEYBOARD_NAV_BROKEN", severity: "error",
+                    target: {
+                      selector: inspection.panelSelector, role: "menu",
+                      textPreview: w.textPreview, sourceHint: w.sourceHint, classes: [],
+                    },
+                    measured: { key: "ArrowDown", role: "menu", pointerOverride: 1, steps: scroll.step },
+                    cause: "Scrolling the menu moved the keyboard highlight back to the item under the stationary pointer",
+                  };
+                  record(finding, vp.label, [...statePath, "ArrowDown", ...(triedUp ? ["ArrowUp"] : []),
+                    "hover", ...Array(scroll.step).fill("ArrowDown")]);
+                  await captureEvidence(finding);
+                }
               }
             }
           }
@@ -4922,7 +5002,8 @@ export class KikuOracleEngine {
               );
             }
 
-            if (inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal) {
+            const expectsTrap = inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal;
+            if (expectsTrap && !inspection.nonModalPopover) {
               const tabs = Math.min(inspection.focusableCount + 2, 6);
               const panelSelector = inspection.panelSelector;
               let escaped = false;
@@ -4992,7 +5073,7 @@ export class KikuOracleEngine {
                   [...statePath, escapeDirection === "backward" ? "Shift+Tab" : "Tab"]
                 );
               }
-            } else {
+            } else if (!inspection.nonModalPopover) {
               notePanelCheck("backward", false);
               notePanelCheck("forward", false);
             }
@@ -7103,6 +7184,7 @@ declare global {
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
+    __kikuLostDialog?: () => boolean;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
@@ -7136,7 +7218,7 @@ declare global {
       };
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
-      rememberDialogs: (trigger: Element) => void;
+      rememberDialogs: (trigger: Element, selector?: string) => void;
       discoverWidgets: (rootSelector?: string, targetSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
@@ -7159,10 +7241,13 @@ declare global {
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         panelRole?: string | null;
+        triggerMissing?: boolean;
         controlledModal?: boolean;
         actualModal?: boolean;
+        nonModalPopover?: boolean;
         nonModalNativeDialog?: boolean;
         inFlowDisclosure?: boolean;
+        guardedPopover?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
         focusInsidePanel: boolean;

@@ -4540,6 +4540,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   const modalTriggers = '[data-custom-open], [data-micromodal-trigger], [data-modal-target], [data-modal-toggle], [data-bs-toggle="modal"], [data-toggle="modal"], [onclick*="showModal"]';
   const dialogSelector = 'dialog[open], [role="dialog"], [role="alertdialog"]';
   const priorDialogs = new WeakMap();
+  const dialogVisits = new Map();
 
   function modalTargetId(el) {
     const href = el.getAttribute("href") || "";
@@ -4566,15 +4567,46 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     return triggerTarget(trigger, id);
   }
 
-  function visibleDialogs(trigger) {
-    const root = trigger.getRootNode();
+  function visibleDialogs(root) {
     const dialogs = Array.from(root.querySelectorAll(dialogSelector));
     if (root !== document) dialogs.push(...document.querySelectorAll(dialogSelector));
     return dialogs.filter(el => isVisible(el) && isComposedVisible(el));
   }
 
-  function rememberDialogs(trigger) {
-    priorDialogs.set(trigger, new Set(visibleDialogs(trigger)));
+  function rememberDialogs(trigger, selector) {
+    const root = trigger.getRootNode();
+    const prior = new Set(visibleDialogs(root));
+    priorDialogs.set(trigger, prior);
+    if (selector) {
+      // Save both the association and the public selector before the app can
+      // unmount the opener. The internal widget id cannot identify a recheck.
+      const id = trigger.getAttribute("commandfor") || trigger.getAttribute("aria-controls") ||
+        trigger.getAttribute("aria-owns") || modalTargetId(trigger);
+      const visit = { trigger, id, root, opener: buildSelector(trigger), panel: null };
+      dialogVisits.set(selector, visit);
+      // An unlinked opener can unmount synchronously. Only accept a unique
+      // dialog that appeared during this opener's own click, never a later one.
+      if (!id) window.addEventListener("click", event => {
+        if (!event.isTrusted || !event.composedPath().includes(trigger)) return;
+        const opened = visibleDialogs(root).filter(el => !prior.has(el));
+        if (opened.length === 1) visit.panel = opened[0];
+      }, { once: true });
+    }
+  }
+
+  // Removing a button does not close its dialog. Only consult the panel
+  // associated with this visit, never a document-wide fallback.
+  function detachedDialog(selector) {
+    const visit = dialogVisits.get(selector);
+    if (!visit || visit.trigger.isConnected) return null;
+    if (!visit.panel) {
+      const { id } = visit;
+      const panel = id && (visit.root.getElementById(id) || document.getElementById(id));
+      if (!panel || !panel.matches(dialogSelector) || priorDialogs.get(visit.trigger)?.has(panel)) return null;
+      visit.panel = panel;
+    }
+    const { panel } = visit;
+    return panel.isConnected && isVisible(panel) && isComposedVisible(panel) ? visit : null;
   }
 
   function resolvePanelAndPositioner(trigger, adapter, kind) {
@@ -4585,7 +4617,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     if (adapter === "native-unannotated" || adapter === "declarative-modal") {
       const id = adapter === "declarative-modal" && modalTargetId(trigger);
       const target = id && getById(id);
-      const panel = visibleDialogs(trigger).find(el =>
+      const panel = visibleDialogs(idRoot).find(el =>
         (!id || target?.contains(el)) && !priorDialogs.get(trigger)?.has(el)) ||
         (target && target.matches(".is-open") && isVisible(target) && isComposedVisible(target) ? target : null);
       return { panel, positioner: panel };
@@ -9174,14 +9206,17 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function inspectOpenPanel(triggerSelector, adapter, kind, isMobile, contrastOpts) {
-    const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return { open: false, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
-
-    const open = isWidgetOpen(trigger, adapter, kind);
-    const { panel, positioner } = resolvePanelAndPositioner(trigger, adapter, kind);
-    if (!open || !panel || !isVisible(panel)) {
-      return { open: false, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
+    const current = queryComposedSelector(triggerSelector);
+    const detached = !current && kind === "dialog" ? detachedDialog(triggerSelector) : null;
+    const trigger = current || detached?.trigger;
+    const { panel, positioner } = detached
+      ? { panel: detached.panel, positioner: detached.panel }
+      : current ? resolvePanelAndPositioner(current, adapter, kind) : {};
+    if (!trigger || !panel || !isVisible(panel) || (!detached && !isWidgetOpen(trigger, adapter, kind))) {
+      return { open: false, triggerMissing: !current, findings: [], complexCandidates: [], skippedComplexBackgroundCount: 0, panelSelector: null, focusInsidePanel: false, focusableCount: 0 };
     }
+    const visit = dialogVisits.get(triggerSelector);
+    if (visit?.trigger === trigger && !priorDialogs.get(trigger)?.has(panel)) visit.panel = panel;
 
     const findings = [];
     const panelRect = panel.getBoundingClientRect();
@@ -9225,7 +9260,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let isInFlowDisclosure =
       (panel.tagName === "DETAILS" || kind === "accordion" || Boolean(panel.closest("kiku-accordion"))) &&
       !isFloating(panel);
-    let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger);
+    const guard = trigger.nextElementSibling;
+    const guardedPopover = kind === "popover" && !!panel.id && trigger.matches('button[aria-expanded="true"]') &&
+      trigger.getAttribute("aria-controls") === panel.id && !trigger.parentElement?.contains(panel) &&
+      !!guard?.matches('[aria-hidden="true"]') && guard.tabIndex === 0;
+    let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger) && !guardedPopover;
     if (inFlowDisclosure) {
       const popup = 'dialog, [popover], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tree"], [role="tooltip"]';
       for (let el = panel; el && el !== document.body && !composedContains(el, trigger); el = composedParentOf(el)) {
@@ -12437,6 +12476,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // The trigger can precede its panel in the DOM. Only promote its own visible,
     // explicitly modal target, never a dialog found elsewhere on the page.
     const actualModal = panel.matches("dialog:modal") || panel.getAttribute("aria-modal") === "true";
+    // Radix uses role=dialog for both Popover modes. Its modal variant hides
+    // the rest of the page and disables outside pointer interaction.
+    const nonModalPopover = adapter === "radix" && kind === "dialog" && !actualModal &&
+      !!current && !!panel.id && current.getAttribute("aria-controls") === panel.id &&
+      current.matches('[aria-haspopup="dialog"][aria-expanded="true"]') &&
+      panel.matches('[data-radix-popper-content-wrapper] > [role="dialog"]:not([aria-modal="true" i])') &&
+      !hasComposedAncestor(current, '[aria-hidden="true" i], [inert]') &&
+      getComputedStyle(current).pointerEvents !== "none" && getComputedStyle(document.body).pointerEvents !== "none";
     const controlledModal = kind === "popover" && !!panel.id &&
       trigger.getAttribute("aria-controls")?.trim() === panel.id &&
       panel.matches('dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') &&
@@ -12458,14 +12505,16 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panelRole: panel.getAttribute("role"),
       controlledModal,
       actualModal,
+      nonModalPopover,
       nonModalNativeDialog: panel.tagName === "DIALOG" && !actualModal,
       inFlowDisclosure,
+      guardedPopover,
       virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
         trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
         trigger.getAttribute("aria-expanded") === "true" && !!panel.id &&
         trigger.getAttribute("aria-controls") === panel.id &&
         !!panel.querySelector('[role="menuitem"]') && document.activeElement === panel,
-      panelTrigger: buildSelector(trigger),
+      panelTrigger: detached ? detached.opener : buildSelector(trigger),
       focusInsidePanel,
       focusableCount: visibleFocusables.length,
     };
@@ -12581,7 +12630,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         return buildSelector(btn);
       }
     }
-    return triggerSelector || null;
+    return queryComposedSelector(triggerSelector) ? triggerSelector : null;
   }
 
   function focusTrapState(panelSelector) {
@@ -12608,16 +12657,37 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
 
   function isStillOpen(triggerSelector, adapter, kind) {
     const trigger = queryComposedSelector(triggerSelector);
-    if (!trigger) return false;
+    if (!trigger) return kind === "dialog" && !!detachedDialog(triggerSelector);
     return isWidgetOpen(trigger, adapter, kind);
   }
 
   // Keep the original nodes even if a portal stops matching its open-state selector.
   let escapePanel;
   let escapeFocus;
+  // A combobox can have a separate, non-tabbable toggle. Capture its focused
+  // input before Escape removes aria-controls along with the options.
+  function listboxOwner(trigger, panel) {
+    const input = resolveDeepActiveElement();
+    if (!panel?.id || !panel.matches('[role="listbox"]') ||
+        !trigger.matches('button[tabindex="-1"][aria-haspopup="listbox"][aria-expanded="true"]') ||
+        !input?.matches('input[role="combobox"][aria-expanded="true"]:not([readonly]):not(:disabled)')) return null;
+    return [trigger, input].every(el => el.getAttribute("aria-controls") === panel.id &&
+      triggerTarget(el, panel.id) === panel) ? input : null;
+  }
+
+  function escapeFocusRestored(selector) {
+    if (isFocusOnTrigger(selector)) return true;
+    const input = escapeFocus?.owner;
+    return !!input && escapeFocus.selector === selector && input === resolveDeepActiveElement() &&
+      input.matches('input[role="combobox"][aria-expanded="false"]') &&
+      (!input.hasAttribute("aria-controls") || input.getAttribute("aria-controls") === escapeFocus.panelId) &&
+      isVisible(input) && isComposedVisible(input);
+  }
+
   function clearEscapeFocus() {
     if (escapeFocus) {
       escapeFocus.trigger.removeEventListener("focusin", escapeFocus.onFocus, true);
+      escapeFocus.owner?.removeEventListener("focusin", escapeFocus.onFocus, true);
       window.__kikuKeyProbeControl?.("stop");
     }
     escapeFocus = undefined;
@@ -12661,13 +12731,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const trigger = queryComposedSelector(triggerSelector);
     if (trigger && kind !== "tooltip") {
       // Listen on the trigger: focus changes within a shadow root may never reach window.
-      const focus = { selector: triggerSelector, trigger, start: pressedAt,
-        returnMs: isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
+      const owner = kind === "menu" ? listboxOwner(trigger, panelState.panel) : null;
+      const focus = { selector: triggerSelector, trigger, start: pressedAt, owner, panelId: panelState.panel?.id,
+        returnMs: owner || isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
       focus.onFocus = () => {
         focus.returnMs = performance.now() - pressedAt;
         if (focus.check) queueMicrotask(focus.check);
       };
       trigger.addEventListener("focusin", focus.onFocus, true);
+      owner?.addEventListener("focusin", focus.onFocus, true);
       escapeFocus = focus;
     }
     const due = pressedAt + budgetMs;
@@ -12698,7 +12770,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!stillOpen && !closedWithinGrace && performance.now() > due + 16) {
           return { reason: "escape-observation-timeout" };
         }
-        return { stillOpen, focusRestored: isFocusOnTrigger(triggerSelector) };
+        return { stillOpen, focusRestored: escapeFocusRestored(triggerSelector) };
       };
       const rememberMotion = () => {
         if (panel && !panelState.earlyEscapeProbe) {
@@ -12802,7 +12874,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const check = () => {
         const now = performance.now();
         if (queryComposedSelector(focus.selector) !== focus.trigger) return finish({ status: "timeout" });
-        if (isFocusOnTrigger(focus.selector)) {
+        if (escapeFocusRestored(focus.selector)) {
           const returnMs = focus.returnMs ?? (now - focus.start);
           if (focus.start + returnMs > deadline) return finish({ status: "timeout" });
           return finish({ status: "restored", elapsedMs: Math.round(returnMs) });
