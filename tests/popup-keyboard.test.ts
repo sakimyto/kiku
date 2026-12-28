@@ -156,7 +156,7 @@ test("a non-modal Radix popup allows Tab to leave and still needs Escape and foc
     const report = await check(portalledDialog(mode), "/radix-" + mode);
     expect(report.partial).toBe(false);
     expect(report.summary.statesExplored).toBeGreaterThan(0);
-    expect(report.violations.map(v => v.code)).toEqual(codes);
+    expect(report.violations.map(v => v.code)).toEqual([...codes]);
   }
 }, 20_000);
 
