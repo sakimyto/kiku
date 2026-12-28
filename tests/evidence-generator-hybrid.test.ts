@@ -756,10 +756,19 @@ body{margin:0}#clip{position:relative;width:240px;height:118px;overflow:hidden}
       async () => {
         const browser = await ENGINES[engine].launch({ args: engine === "chromium" ? ["--disable-gpu"] : [] });
         try {
+          const record = ({ path, id }: { path: string; id: string }) =>
+            recordHybridWidget(browser, `${ceServer.url}${path}`, {
+              pageId: id,
+              triggerSelector: "#o",
+              viewport: [800, 600],
+              limitMs: 8000,
+            });
+
+          // Capture the silent menu before competing screenshots can consume its 200 ms open window.
+          const t2 = await record({ path: "window-global-observer-probe", id: "ce-window-global-probe" });
           const traces = await runPool(
             [
               { path: "delayed-220ms-tab-leak", id: "ce-delayed-220ms-tab" },
-              { path: "window-global-observer-probe", id: "ce-window-global-probe" },
               { path: "clip-dom-stylesheet-watcher", id: "ce-clip-watcher" },
               { path: "clip-pure-css-style-probe", id: "ce-r2-pure-css-clip" },
               { path: "clip-message-channel-poller", id: "ce-r2-message-channel-clip" },
@@ -768,24 +777,17 @@ body{margin:0}#clip{position:relative;width:240px;height:118px;overflow:hidden}
               { path: "clip-scheduler-yield-promise", id: "ce-r3-scheduler-yield-promise" },
               { path: "clip-dom-index-noscript-link", id: "ce-r4-dom-index-noscript-link" },
             ],
-            engine === "firefox" ? 1 : 9,
-            item =>
-              recordHybridWidget(browser, `${ceServer.url}${item.path}`, {
-                pageId: item.id,
-                triggerSelector: "#o",
-                viewport: [800, 600],
-                limitMs: 8000,
-              }),
+            engine === "firefox" ? 1 : 8,
+            record,
           );
           const t1 = traces[0]!;
-          const t2 = traces[1]!;
-          const t3 = traces[2]!;
-          const t4 = traces[3]!;
-          const t5 = traces[4]!;
-          const t6 = traces[5]!;
-          const t7 = traces[6]!;
-          const t8 = traces[7]!;
-          const t9 = traces[8]!;
+          const t3 = traces[1]!;
+          const t4 = traces[2]!;
+          const t5 = traces[3]!;
+          const t6 = traces[4]!;
+          const t7 = traces[5]!;
+          const t8 = traces[6]!;
+          const t9 = traces[7]!;
 
           const v1 = judgeHybrid(t1).find(v => v.code === "FOCUS_TRAP_ESCAPE");
           const v2 = judgeHybrid(t2).find(v => v.code === "ESCAPE_NOT_CLOSED");
@@ -800,6 +802,7 @@ body{margin:0}#clip{position:relative;width:240px;height:118px;overflow:hidden}
           expect({
             ce1: v1?.state,
             ce2: v2?.state,
+            ce2Reason: v2?.reason,
             ce3: v3?.state,
             ce3LostPx: t3.clip?.lostPx,
             ce4: v4?.state,
@@ -819,6 +822,7 @@ body{margin:0}#clip{position:relative;width:240px;height:118px;overflow:hidden}
           }).toEqual({
             ce1: "violated",
             ce2: "violated",
+            ce2Reason: undefined,
             ce3: "violated",
             ce3LostPx: expect.any(Number),
             ce4: "violated",
