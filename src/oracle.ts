@@ -9,6 +9,7 @@ import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
+import { probeMenuScroll } from "./menu-scroll.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { probePopoverTab } from "./popover-tab.ts";
 import { parseViewport } from "./probe-page.ts";
@@ -712,6 +713,12 @@ function buildFixHints(
         ],
       };
     case "KEYBOARD_NAV_BROKEN":
+      if (measured?.pointerOverride) {
+        return {
+          cause,
+          suggestedActions: ["Keep keyboard selection while scrolling the menu. Change the highlight only after the pointer moves."],
+        };
+      }
       if (measured?.key === "Home" || measured?.key === "End") {
         return {
           cause,
@@ -808,6 +815,8 @@ function aggregateMultiRouteDelta(
 function violationSubKey(code: string, measured: Readonly<Record<string, unknown>>): string {
   if (code === "KEYBOARD_NAV_BROKEN") {
     if (measured.role === "listbox" && measured.witnessKey) return `${code}:listbox-reopen`;
+    if (measured.pointerOverride) return `${code}:menu-scroll`;
+    if (measured.role === "popover" && measured.key === "Tab") return `${code}:popover-tab`;
     if (measured.key === "Tab" || measured.key === "Home" || measured.key === "End") {
       return code + ":" + measured.key;
     }
@@ -4801,7 +4810,7 @@ export class KikuOracleEngine {
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.inFlowDisclosure ? "disclosure" : inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
-            action: "entry" | "backward" | "forward" | "tab-entry" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
+            action: "entry" | "backward" | "forward" | "tab-entry" | "tab-exit" | "menu-scroll" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
             role = panelRole,
           ) => {
@@ -4816,7 +4825,7 @@ export class KikuOracleEngine {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
                 "tab-entry": "Tab enters popover", "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
                 return: "Escape returns focus", parent: "Escape preserves parent",
-                "listbox-reopen": "Listbox keyboard reopen",
+                "listbox-reopen": "Listbox keyboard reopen", "menu-scroll": "Arrow scrolls menu",
               };
               describe(key, labels[action], inspection.panelTrigger ?? w.triggerSelector,
                 JSON.stringify([inspection.panelSelector, parentOverlay?.panelSelector, role]));
@@ -4938,6 +4947,23 @@ export class KikuOracleEngine {
                   [...statePath, "ArrowDown"]
                 );
                 await captureEvidence(arrowFinding);
+              } else if (depth === 1 && inspection.virtualMenu && inspection.panelSelector && remaining() > 550) {
+                const scroll = await probeMenuScroll(page, inspection.panelSelector, remaining);
+                if (!(await onWidgetDocument())) return;
+                if (scroll) notePanelCheck("menu-scroll", scroll.outcome === "stolen");
+                if (scroll?.outcome === "stolen") {
+                  const finding: RawFinding = {
+                    code: "KEYBOARD_NAV_BROKEN", severity: "error",
+                    target: {
+                      selector: inspection.panelSelector, role: "menu",
+                      textPreview: w.textPreview, sourceHint: w.sourceHint, classes: [],
+                    },
+                    measured: { key: "ArrowDown", role: "menu", pointerOverride: 1, steps: scroll.step },
+                    cause: "Scrolling the menu moved the keyboard highlight back to the item under the stationary pointer",
+                  };
+                  record(finding, vp.label, [...statePath, "ArrowDown", "hover", ...Array(scroll.step).fill("ArrowDown")]);
+                  await captureEvidence(finding);
+                }
               }
             }
           }
