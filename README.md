@@ -184,6 +184,8 @@ Escape uses a bounded initial observation even when browser paint frames stall. 
 
 ### Compare complete runs
 
+If a dialog opener unmounts, kiku keeps testing a linked panel or the one dialog observed opening on that click. If the opener disappears during startup or the panel is ambiguous, the report is partial (`widget-unavailable`). [Dialog rechecks](tests/controlled-modal.test.ts) verify that an untested Escape action cannot clear a previous finding.
+
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For dialog focus, menu navigation and Escape failures, kiku requires the same action on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` or `overlay-recheck-incomplete` and preserves the previous baseline. Across the same set of requested viewports, a finding keeps its ID until it clears at every width. Its `viewport` field lists the widths still affected. Each browser, viewport set and URL fragment has its own baseline. The first complete run in a new scope or after upgrading a snapshot without a scope establishes that baseline. Returning to a previous scope resumes comparison with its last complete run. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)

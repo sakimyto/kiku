@@ -1380,13 +1380,13 @@ const shortLivedDialog = (opener: string, extra = "") => doc("button{min-height:
   opener + '<button type="button">Outside</button>' + dialogPanel("bd", 240).replace("left:200px", "left:24px") + extra);
 
 test("removing the opener during activation or Tab leaves the same broken dialog testable", async () => {
-  for (const when of ["click", "keydown"]) {
-    const open = anonymousDialog.replace('class="twin"', 'class="twin" aria-controls="bd"');
+  for (const [when, linked] of [["click", true], ["click", false], ["keydown", true], ["keydown", false]] as const) {
+    const open = linked ? anonymousDialog.replace('class="twin"', 'class="twin" aria-controls="bd"') : anonymousDialog;
     const script = `<script>document.addEventListener("${when}", e => {
       if (e.type === "click" || e.key === "Tab" && !bd.hidden) document.querySelector(".twin")?.remove();
     })</script>`;
     const report = await reportForHtml(shortLivedDialog(open, script));
-    const detail = JSON.stringify({ when, reasons: report.partialReasons, codes: codesOn(report.violations, "bd") });
+    const detail = JSON.stringify({ when, linked, reasons: report.partialReasons, codes: codesOn(report.violations, "bd") });
     expect(report.partial, detail).toBe(false);
     expect(codesOn(report.violations, "bd"), detail).toEqual(DIALOG_CODES);
     for (const hit of report.violations.filter(v => v.target.selector === "#bd")) {
@@ -1397,10 +1397,17 @@ test("removing the opener during activation or Tab leaves the same broken dialog
 
 test("a detached opener cannot borrow a different open dialog", async () => {
   const elsewhere = '<div role="dialog" aria-modal="true" id="elsewhere" data-open>Different dialog</div>';
-  const opener = '<button type="button" aria-haspopup="dialog" aria-controls="bd" onclick="this.remove()">Open</button>';
-  const report = await reportForHtml(shortLivedDialog(opener, elsewhere));
-  expect(report.violations.filter(v => DIALOG_CODES.includes(v.code))).toEqual([]);
-  expect(report.partialReasons ?? []).toContain("widget-unavailable");
+  for (const [link, action] of [
+    ['aria-controls="bd"', ""],
+    ['aria-controls="elsewhere"', ""],
+    ["", ""],
+    ["", "bd.hidden=false; elsewhere.hidden=false;"],
+  ]) {
+    const opener = `<button type="button" aria-haspopup="dialog" ${link} onclick="${action} this.remove()">Open</button>`;
+    const report = await reportForHtml(shortLivedDialog(opener, action ? elsewhere.replace("<div", "<div hidden") : elsewhere));
+    expect(report.violations.filter(v => DIALOG_CODES.includes(v.code))).toEqual([]);
+    expect(report.partialReasons ?? []).toContain("widget-unavailable");
+  }
 }, 15_000);
 
 test("a dialog opener lost while the page settles cannot yield a clean report", async () => {
@@ -1414,6 +1421,24 @@ test("a dialog opener lost while the page settles cannot yield a clean report", 
     expect(report.partial, state).toBe(state === "");
     if (!state) expect(report.partialReasons ?? []).toContain("widget-unavailable");
     expect(codesOn(report.violations, "bd")).toEqual([]);
+  }
+}, 15_000);
+
+test("a startup replacement must retain the same declared dialog", async () => {
+  const opener = anonymousDialog.replace('class="twin"', 'class="twin" id="launch" aria-controls="bd"');
+  for (const change of ["replace", "hide", "retarget"]) {
+    const html = shortLivedDialog(opener, `<script>
+      fetch('/tab-setup?delay=350');
+      requestAnimationFrame(() => {
+        const next = launch.cloneNode(true);
+        if ("${change}" === "hide") { launch.hidden = true; return; }
+        if ("${change}" === "retarget") next.setAttribute('aria-controls', 'other');
+        launch.replaceWith(next);
+      });
+    </script>`);
+    const result = await reportForHtml(html, { viewports: ["375x812"] });
+    expect(result.partialReasons ?? [], change).toEqual(change === "replace" ? [] : ["widget-unavailable"]);
+    if (change === "replace") expect(codesOn(result.violations, "bd")).toEqual(DIALOG_CODES);
   }
 }, 15_000);
 

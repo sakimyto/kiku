@@ -2520,9 +2520,10 @@ export class KikuOracleEngine {
       // the guard before the entry point, even for a synchronous blob worker.
       const initArgs = {
         blockWs: probeBlockingActive, guard, guardPath,
+        watchOpeners: options.targetSelector === undefined,
         startupHorizonMs: Math.max(MIN_STARTUP_TIMER_HORIZON_MS, budgetMs),
       };
-      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
+      const initPage = ({ blockWs, guard, guardPath, startupHorizonMs, watchOpeners }: typeof initArgs, scan: typeof classicWorkerPrologue) => {
         type Timer = { delay: number; due: number; recurring: boolean };
         const timers = new Map<number, Timer>();
         const lastTimerDelay = new WeakMap<object, number>();
@@ -2974,6 +2975,29 @@ export class KikuOracleEngine {
         document.addEventListener("DOMContentLoaded", () => {
           window.__kikuLastMutationTs = 0;
           if (document.body) {
+            // Fonts and startup requests may outlive an actionable dialog opener.
+            // Check identity again at discovery, without activating stale nodes.
+            if (watchOpeners && window === window.top) {
+              const openers = () => Array.from(document.querySelectorAll(
+                '[aria-haspopup="dialog"], [commandfor][command="show-modal" i]'
+              )).filter(el => {
+                if (el.closest(':disabled, [inert], [aria-disabled="true"], [data-kiku-ignore], [data-destructive]') ||
+                    el.matches('[type="submit" i]') || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+              });
+              // Hydration can replace a node. An id reused for a different panel
+              // cannot stand in for the original action.
+              const key = (el: Element) => {
+                const target = el.getAttribute("commandfor") || el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
+                return el.id || target ? JSON.stringify([el.id, target]) : el;
+              };
+              const initial = openers().map(key);
+              if (initial.length) window.__kikuLostDialog = () => {
+                const current = new Set(openers().map(key));
+                return initial.some(k => !current.has(k));
+              };
+            }
             const obs = new MutationObserver(() => {
               window.__kikuLastMutationTs = performance.now();
             });
@@ -3563,14 +3587,17 @@ export class KikuOracleEngine {
           const documentId = (window.__kikuDocumentId ??= proposedDocumentId);
           let widgets = window.__kikuProbe.discoverWidgets(undefined, selector);
           const nodes = widgets.map(w => window.__kikuProbe.queryComposed(w.triggerSelector));
+          const lostDialog = !recovery && window.__kikuLostDialog?.();
+          delete window.__kikuLostDialog;
           const first = window.__kikuInitialTriggers ??= new WeakSet(nodes.filter((el): el is Element => el !== null));
           widgets = widgets.map((w, i) => ({ ...w, seenAtStartup: !!nodes[i] && first.has(nodes[i]!) }));
           const seal = recovery || widgets.some(w => w.adapter !== "native-unannotated");
-          return { url: location.href, documentId, widgets, loading: window.__kikuProbe.readLoadState(seal) };
+          return { url: location.href, documentId, widgets, lostDialog, loading: window.__kikuProbe.readLoadState(seal) };
         },
         { recovery, selector: options.targetSelector, proposedDocumentId: ++nextDocumentId }
       );
       const initial = await discover(false);
+      if (initial.lostDialog) partialReasons.add("widget-unavailable");
       const widgetUrl = initial.url;
       const { origin, pathname } = new URL(widgetUrl);
       const widgetPath = (url: string) => {
@@ -3936,16 +3963,16 @@ export class KikuOracleEngine {
 
         const trigger = page.locator(w.triggerSelector).first();
         const overlay = w.kind === "dialog" || w.kind === "popover" || w.kind === "menu" || w.kind === "combobox";
-        const triggerState = (remember = false) => page.evaluate(({ sel, remember }) => {
+        const triggerState = (remember = false) => page.evaluate(({ sel, remember, dialog }) => {
           const el = window.__kikuProbe.queryComposed(sel);
-          if (remember && el) window.__kikuProbe.rememberDialogs(el);
+          if (remember && el) window.__kikuProbe.rememberDialogs(el, dialog ? sel : undefined);
           const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
           return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
-        }, { sel: w.triggerSelector, remember });
+        }, { sel: w.triggerSelector, remember, dialog: w.kind === "dialog" && !speculative });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
         const inferredDialog = speculative || w.adapter === "declarative-modal";
-        const before = overlay ? await triggerState(inferredDialog) : undefined;
+        const before = overlay ? await triggerState(w.kind === "dialog") : undefined;
         const wasInitiallyOpen =
           w.kind === "combobox"
             ? await page.evaluate(
@@ -4548,6 +4575,8 @@ export class KikuOracleEngine {
             window.__kikuProbe.inspectOpenPanel(sel, adapter, kind, isMobile, contrastOpts),
           { sel: w.triggerSelector, adapter: w.adapter, kind: w.kind, isMobile, contrastOpts }
         );
+
+        if (inspection.triggerMissing && w.kind === "dialog" && !speculative) partialReasons.add("widget-unavailable");
 
         // Wait for the clicked toggle's own panel, even if it is linked only
         // after activation. A running transition must not cause a second click.
@@ -7103,6 +7132,7 @@ declare global {
     __kikuCompletedTasks: number;
     __kikuInputReserveMs?: number;
     __kikuInitialTriggers?: WeakSet<Element>;
+    __kikuLostDialog?: () => boolean;
     __kikuStartupWork: (seal: boolean, busy: boolean) => StartupWork;
     __kikuKeyProbeControl?: (action: "start" | "read" | "seal" | "stop") => { scheduled: number; pending: number };
     __kikuCrossTabDirty?: boolean;
@@ -7136,7 +7166,7 @@ declare global {
       };
       setComplexTextMask: (ids: string[]) => Promise<null>;
       clearComplexTextMask: () => void;
-      rememberDialogs: (trigger: Element) => void;
+      rememberDialogs: (trigger: Element, selector?: string) => void;
       discoverWidgets: (rootSelector?: string, targetSelector?: string) => DiscoveredWidgetDto[];
       queryComposed: (selector: string) => Element | null;
       isDeepActive: (selector: string) => boolean;
@@ -7159,6 +7189,7 @@ declare global {
         skippedComplexBackgroundCount: number;
         panelSelector: string | null;
         panelRole?: string | null;
+        triggerMissing?: boolean;
         controlledModal?: boolean;
         actualModal?: boolean;
         nonModalNativeDialog?: boolean;
