@@ -9260,7 +9260,11 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     let isInFlowDisclosure =
       (panel.tagName === "DETAILS" || kind === "accordion" || Boolean(panel.closest("kiku-accordion"))) &&
       !isFloating(panel);
-    let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger);
+    const guard = trigger.nextElementSibling;
+    const guardedPopover = kind === "popover" && !!panel.id && trigger.matches('button[aria-expanded="true"]') &&
+      trigger.getAttribute("aria-controls") === panel.id && !trigger.parentElement?.contains(panel) &&
+      !!guard?.matches('[aria-hidden="true"]') && guard.tabIndex === 0;
+    let inFlowDisclosure = adapter === "aria-generic" && kind === "popover" && !popupHints.has(trigger) && !guardedPopover;
     if (inFlowDisclosure) {
       const popup = 'dialog, [popover], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tree"], [role="tooltip"]';
       for (let el = panel; el && el !== document.body && !composedContains(el, trigger); el = composedParentOf(el)) {
@@ -12495,6 +12499,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       actualModal,
       nonModalNativeDialog: panel.tagName === "DIALOG" && !actualModal,
       inFlowDisclosure,
+      guardedPopover,
       virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
         trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
         trigger.getAttribute("aria-expanded") === "true" && !!panel.id &&
@@ -12650,9 +12655,30 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   // Keep the original nodes even if a portal stops matching its open-state selector.
   let escapePanel;
   let escapeFocus;
+  // A combobox can have a separate, non-tabbable toggle. Capture its focused
+  // input before Escape removes aria-controls along with the options.
+  function listboxOwner(trigger, panel) {
+    const input = resolveDeepActiveElement();
+    if (!panel?.id || !panel.matches('[role="listbox"]') ||
+        !trigger.matches('button[tabindex="-1"][aria-haspopup="listbox"][aria-expanded="true"]') ||
+        !input?.matches('input[role="combobox"][aria-expanded="true"]:not([readonly]):not(:disabled)')) return null;
+    return [trigger, input].every(el => el.getAttribute("aria-controls") === panel.id &&
+      triggerTarget(el, panel.id) === panel) ? input : null;
+  }
+
+  function escapeFocusRestored(selector) {
+    if (isFocusOnTrigger(selector)) return true;
+    const input = escapeFocus?.owner;
+    return !!input && escapeFocus.selector === selector && input === resolveDeepActiveElement() &&
+      input.matches('input[role="combobox"][aria-expanded="false"]') &&
+      (!input.hasAttribute("aria-controls") || input.getAttribute("aria-controls") === escapeFocus.panelId) &&
+      isVisible(input) && isComposedVisible(input);
+  }
+
   function clearEscapeFocus() {
     if (escapeFocus) {
       escapeFocus.trigger.removeEventListener("focusin", escapeFocus.onFocus, true);
+      escapeFocus.owner?.removeEventListener("focusin", escapeFocus.onFocus, true);
       window.__kikuKeyProbeControl?.("stop");
     }
     escapeFocus = undefined;
@@ -12696,13 +12722,15 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const trigger = queryComposedSelector(triggerSelector);
     if (trigger && kind !== "tooltip") {
       // Listen on the trigger: focus changes within a shadow root may never reach window.
-      const focus = { selector: triggerSelector, trigger, start: pressedAt,
-        returnMs: isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
+      const owner = kind === "menu" ? listboxOwner(trigger, panelState.panel) : null;
+      const focus = { selector: triggerSelector, trigger, start: pressedAt, owner, panelId: panelState.panel?.id,
+        returnMs: owner || isFocusOnTrigger(triggerSelector) ? 0 : null, check: null };
       focus.onFocus = () => {
         focus.returnMs = performance.now() - pressedAt;
         if (focus.check) queueMicrotask(focus.check);
       };
       trigger.addEventListener("focusin", focus.onFocus, true);
+      owner?.addEventListener("focusin", focus.onFocus, true);
       escapeFocus = focus;
     }
     const due = pressedAt + budgetMs;
@@ -12733,7 +12761,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         if (!stillOpen && !closedWithinGrace && performance.now() > due + 16) {
           return { reason: "escape-observation-timeout" };
         }
-        return { stillOpen, focusRestored: isFocusOnTrigger(triggerSelector) };
+        return { stillOpen, focusRestored: escapeFocusRestored(triggerSelector) };
       };
       const rememberMotion = () => {
         if (panel && !panelState.earlyEscapeProbe) {
@@ -12837,7 +12865,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       const check = () => {
         const now = performance.now();
         if (queryComposedSelector(focus.selector) !== focus.trigger) return finish({ status: "timeout" });
-        if (isFocusOnTrigger(focus.selector)) {
+        if (escapeFocusRestored(focus.selector)) {
           const returnMs = focus.returnMs ?? (now - focus.start);
           if (focus.start + returnMs > deadline) return finish({ status: "timeout" });
           return finish({ status: "restored", elapsedMs: Math.round(returnMs) });

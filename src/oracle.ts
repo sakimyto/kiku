@@ -10,6 +10,7 @@ import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } fr
 import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
 import { probeMenuTab } from "./menu-tab.ts";
+import { probePopoverTab } from "./popover-tab.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -722,7 +723,9 @@ function buildFixHints(
       if (measured?.key === "Tab") {
         return {
           cause,
-          suggestedActions: ["Allow Tab to close the menu and move focus to the next control"],
+          suggestedActions: [measured.role === "popover"
+            ? "Move focus into the open popover before removing its focus guard"
+            : "Allow Tab to close the menu and move focus to the next control"],
         };
       }
       if (measured?.key === "Enter/Space") {
@@ -3902,7 +3905,7 @@ export class KikuOracleEngine {
         return undefined;
       };
 
-      type PanelAction = "nested" | "escape" | "cleanup";
+      type PanelAction = "nested" | "tab-entry" | "escape" | "cleanup";
       type TabCheck = { id: string; generation: number; node: JSHandle<Element | null>; document: number; load: PageLoadState };
       type WidgetFinding = [...Parameters<typeof addFinding>, TabCheck?];
       const lateTabs = new Map<TabCheck, Parameters<typeof addFinding>>();
@@ -4798,7 +4801,7 @@ export class KikuOracleEngine {
           // fallback could otherwise mistake another open dialog for this one.
           const panelRole = inspection.inFlowDisclosure ? "disclosure" : inspection.controlledModal ? "dialog" : w.kind;
           const notePanelCheck = (
-            action: "entry" | "backward" | "forward" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
+            action: "entry" | "backward" | "forward" | "tab-entry" | "tab-exit" | "arrows" | "escape" | "return" | "parent" | "listbox-reopen",
             failed: boolean,
             role = panelRole,
           ) => {
@@ -4811,7 +4814,7 @@ export class KikuOracleEngine {
             if (options.trackActions && role === panelRole) {
               const labels = {
                 entry: "Enter dialog", backward: "Shift+Tab containment", forward: "Tab containment",
-                "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
+                "tab-entry": "Tab enters popover", "tab-exit": "Tab exits menu", arrows: "Arrow navigation", escape: "Escape closes panel",
                 return: "Escape returns focus", parent: "Escape preserves parent",
                 "listbox-reopen": "Listbox keyboard reopen",
               };
@@ -4825,6 +4828,26 @@ export class KikuOracleEngine {
             notePanelCheck("escape", false, "popover");
             notePanelCheck("return", false, "popover");
             if (parentOverlay) notePanelCheck("parent", false, "popover");
+          }
+          if (isPrimary && depth === 1 && panelRole === "popover" && inspection.guardedPopover &&
+              inspection.panelSelector && inspection.focusableCount && remaining() > 450 && await beforeAction("tab-entry")) {
+            const tab = await probePopoverTab(page, w.triggerSelector, inspection.panelSelector, tabKey);
+            if (!(await onWidgetDocument())) return;
+            if (tab?.outcome) notePanelCheck("tab-entry", tab.outcome === "lost");
+            if (tab?.outcome === "lost") {
+              const finding: RawFinding = {
+                code: "KEYBOARD_NAV_BROKEN", severity: "error",
+                target: {
+                  selector: inspection.panelSelector, role: panelRole,
+                  textPreview: w.textPreview, sourceHint: w.sourceHint, classes: [],
+                },
+                measured: { key: "Tab", role: "popover", focusLost: 1 },
+                cause: "Tab reached the popover focus guard, then the panel closed and focus fell back to the page",
+              };
+              record(finding, vp.label, [...statePath, "Tab"]);
+              await captureEvidence(finding);
+            }
+            if (tab?.closed) return;
           }
           // Menu / combobox ArrowDown keyboard probe
           if ((w.kind === "menu" || w.kind === "combobox") && isPrimary) {
@@ -7194,6 +7217,7 @@ declare global {
         actualModal?: boolean;
         nonModalNativeDialog?: boolean;
         inFlowDisclosure?: boolean;
+        guardedPopover?: boolean;
         virtualMenu?: boolean;
         panelTrigger?: string;
         focusInsidePanel: boolean;
