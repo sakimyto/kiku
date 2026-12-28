@@ -77,19 +77,21 @@ test("copying an AI request neither sends data nor includes page content", async
   }
 }, 15_000);
 
-test("beta onboarding uses the opt-in npm channel without changing the public report prompt", async () => {
+test("the demos use npm latest and keep the version check out of the public report prompt", async () => {
   const { betaFeedback } = await import("../site/beta-feedback.ts");
-  const command = "npx @sakimyto/kiku@beta --version";
+  const command = "npx -y @sakimyto/kiku@latest --version";
   for (const lang of ["en", "ja"] as const) {
     const { html, md, prompt } = betaFeedback(lang);
-    expect(html).toContain(command);
-    expect(md).toContain(command);
-    expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(command);
+    const readme = read(lang === "ja" ? "README.ja.md" : "README.md");
+    for (const surface of [html, md, readme]) {
+      expect(surface).toContain(command);
+      expect(surface).not.toMatch(/@sakimyto\/kiku@beta|0\.1\.11-beta\.0/);
+    }
     expect(prompt).not.toContain(command);
   }
 });
 
-test("the beta demo copies the visible, pinned Chromium commands without executing or posting them", async () => {
+test("the stable demo copies the visible, pinned Chromium commands without executing or posting them", async () => {
   const { betaFeedback } = await import("../site/beta-feedback.ts");
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ headless: true });
@@ -106,7 +108,7 @@ test("the beta demo copies the visible, pinned Chromium commands without executi
       const demo = page.locator("#beta-demo");
       expect(await demo.count()).toBe(1);
       const commands = (await demo.locator("code").allTextContents()).join("\n");
-      expect(commands).toBe("npx -y playwright-core@1.65.2 install chromium\nnpx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty");
+      expect(commands).toBe("npx -y playwright-core@1.65.2 install chromium\nnpx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty");
       expect(await demo.innerText()).toContain("FOCUS_TRAP_ESCAPE");
       expect(md).toContain(commands);
       expect(read(lang === "ja" ? "README.ja.md" : "README.md")).toContain(commands);
@@ -120,15 +122,15 @@ test("the beta demo copies the visible, pinned Chromium commands without executi
       await demo.locator('[data-copy-state="copied"]').waitFor({ timeout: 1500 });
       expect(await page.locator("html").getAttribute("data-copied")).toBe(commands);
       const repair = page.locator("#beta-repair");
-      const local = 'npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"';
+      const local = 'npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"';
       expect(await repair.locator("code").textContent()).toBe(local);
       expect(await repair.innerText()).toContain("1 → 1 → 0");
-      expect(await repair.innerText()).toContain("0.1.11-beta.0");
-      expect(md).toContain("0.1.11-beta.0");
+      expect(await repair.innerText()).toContain(lang === "ja" ? "終了コードは 0" : "exit code 0");
+      expect(md).toContain("1 → 1 → 0");
       expect(md).toContain(local);
       const readme = read(lang === "ja" ? "README.ja.md" : "README.md");
       expect(readme).toContain(local);
-      expect(readme).toContain("0.1.11-beta.0");
+      expect(readme).toContain("1 → 1 → 0");
       await repair.getByRole("button").click();
       await repair.locator('[data-copy-state="copied"]').waitFor({ timeout: 1500 });
       expect(await page.locator("html").getAttribute("data-copied")).toBe(local);
