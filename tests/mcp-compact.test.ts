@@ -361,7 +361,7 @@ for (const name of ["kiku_verify", "kiku_audit"]) {
 
 test("multi-route changes rechecks enforce post-paint focus confirmation and isolate clean handles from discarded branches", async () => {
   const engine = new KikuOracleEngine();
-  let state: "broken" | "fixed" | "late" | "clean" | "extra" = "broken";
+  let state: "broken" | "fixed" | "late" | "clean" | "extra" = "clean";
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -397,6 +397,11 @@ test("multi-route changes rechecks enforce post-paint focus confirmation and iso
     return res.structuredContent;
   }
   try {
+    const clean = await verify();
+    expect(clean.recheck).toBeDefined();
+    expect(clean.routes!.every(r => r.findings === undefined)).toBe(true);
+
+    state = "broken";
     const first = await verify();
     expect(first.routes![0]!.findings?.map(f => f.code)).toEqual(["FOCUS_OBSCURED"]);
     const id = first.routes![0]!.findings![0]!.id;
@@ -420,12 +425,16 @@ test("multi-route changes rechecks enforce post-paint focus confirmation and iso
       expect(unstable.base).toBeUndefined();
     }
 
-    state = "clean";
-    const clean = await verify();
-    expect(clean.routes!.every(r => r.findings === undefined)).toBe(true);
+    // Pin the URL baseline to the obscured Buy button, regardless of when the late update painted.
+    state = "broken";
+    expect(await verify(first.recheck)).toEqual({ same: true });
+
     state = "extra";
     const branched = await verify(clean.recheck);
+    expect(branched.base).toBe(clean.recheck);
     expect(branched.changedRoutes).toHaveLength(1);
+    expect(branched.changedRoutes![0]!.findings?.map(f => f.code)).toEqual(["FOCUS_OBSCURED"]);
+    expect(branched.recheck).toBeDefined();
     state = "clean";
     expect((await verify(branched.recheck)).incomplete).toEqual(["focus-recheck-incomplete"]);
     expect(await verify(clean.recheck)).toEqual({ same: true });
