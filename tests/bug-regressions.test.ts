@@ -471,6 +471,7 @@ type UrlForm = "plain" | "fragment" | "query-fragment" | "redirect";
 const URL_FORMS: UrlForm[] = ["plain", "fragment", "query-fragment", "redirect"];
 async function reportForHtml(html: TestPage, opts: Record<string, unknown> = {}, form: UrlForm = "plain"): Promise<KikuOracleReport> {
   server ??= Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       const path = new URL(req.url).pathname;
@@ -1374,6 +1375,47 @@ test("slow keyboard setup and a late dialog share the default budget with a long
   expect(report.partialReasons ?? []).toEqual([]);
   expect(report.partial).toBe(false);
 }, { timeout: 30_000 });
+
+const shortLivedDialog = (opener: string, extra = "") => doc("button{min-height:44px;min-width:44px}",
+  opener + '<button type="button">Outside</button>' + dialogPanel("bd", 240).replace("left:200px", "left:24px") + extra);
+
+test("removing the opener during activation or Tab leaves the same broken dialog testable", async () => {
+  for (const when of ["click", "keydown"]) {
+    const open = anonymousDialog.replace('class="twin"', 'class="twin" aria-controls="bd"');
+    const script = `<script>document.addEventListener("${when}", e => {
+      if (e.type === "click" || e.key === "Tab" && !bd.hidden) document.querySelector(".twin")?.remove();
+    })</script>`;
+    const report = await reportForHtml(shortLivedDialog(open, script));
+    const detail = JSON.stringify({ when, reasons: report.partialReasons, codes: codesOn(report.violations, "bd") });
+    expect(report.partial, detail).toBe(false);
+    expect(codesOn(report.violations, "bd"), detail).toEqual(DIALOG_CODES);
+    for (const hit of report.violations.filter(v => v.target.selector === "#bd")) {
+      expect(hit.viewport.split(",").sort(), detail).toEqual(["1280x800", "375x812"]);
+    }
+  }
+}, 30_000);
+
+test("a detached opener cannot borrow a different open dialog", async () => {
+  const elsewhere = '<div role="dialog" aria-modal="true" id="elsewhere" data-open>Different dialog</div>';
+  const opener = '<button type="button" aria-haspopup="dialog" aria-controls="bd" onclick="this.remove()">Open</button>';
+  const report = await reportForHtml(shortLivedDialog(opener, elsewhere));
+  expect(report.violations.filter(v => DIALOG_CODES.includes(v.code))).toEqual([]);
+  expect(report.partialReasons ?? []).toContain("widget-unavailable");
+}, 15_000);
+
+test("a dialog opener lost while the page settles cannot yield a clean report", async () => {
+  const load = `<script>
+    fetch('/tab-setup?delay=400');
+    requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('.twin').remove()));
+  </script>`;
+  for (const state of ["", "hidden", "disabled", "data-kiku-ignore"]) {
+    const html = shortLivedDialog(anonymousDialog.replace("<button", "<button " + state), load);
+    const report = await reportForHtml(html, { viewports: ["375x812"] });
+    expect(report.partial, state).toBe(state === "");
+    if (!state) expect(report.partialReasons ?? []).toContain("widget-unavailable");
+    expect(codesOn(report.violations, "bd")).toEqual([]);
+  }
+}, 15_000);
 
 bugTest("NAV-13", async () => {
   await forAll({ gen: rng => rng.int(360, 440) }, async delay => {
