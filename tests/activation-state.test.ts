@@ -195,6 +195,50 @@ function onArrow(effect: string) {
   return tabs("exit").replace('if (mode === "broken")', `${effect}; if (mode === "broken")`);
 }
 
+const browsers = process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox", "webkit"] as const : ["chromium"] as const;
+for (const [action, reason, baseline, mode, update, render] of [
+  ["Arrow hides inactive tabpanel", "tab-panel-incomplete", tabs("broken"), "exit", "first.hidden = true", onArrow],
+  ["Click syncs combobox expanded state", "combobox-expanded-incomplete", options("broken"), "fixed",
+    'field.setAttribute("aria-expanded","true")',
+    (effect: string) => options("fixed").replace('field.setAttribute("aria-expanded","true")', effect)],
+  ["Click preserves disabled state", "disabled-toggle-incomplete", toggle("broken"), "restore", "start.checked = false",
+    (effect: string) => toggle("restore").replace("setTimeout(() => start.checked = false, 320)", effect)],
+] as const) {
+  for (const browser of browsers) {
+    for (const delay of browser === "chromium" ? [450, 650, 1500] : [450]) {
+      test(`${browser} waits for a ${delay}ms timer after two frames for ${action}`, async () => {
+        const timer = `setTimeout(() => ${update}, ${delay})`;
+        const schedule = delay === 650 ? `Promise.resolve().then(() => ${timer})` : timer;
+        const html = render(`frames(2, () => ${schedule})`);
+        const result = await inspect(html, { browser }, mode, delay === 1500 ? undefined : baseline);
+        expect(result.violations).toEqual([]);
+        if (delay === 1500) {
+          expect(result.partial).toBe(true);
+          expect(result.partialReasons).toContain(reason);
+        } else {
+          expect(result.partial).toBe(false);
+          expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({ action, outcome: "fixed" }));
+        }
+      }, 15_000);
+    }
+  }
+}
+
+for (const [name, effect] of [
+  ["a timer started on keydown", "setTimeout(() => first.hidden = true, 500)"],
+  ["a long leave transition", "frames(2, () => setTimeout(() => first.hidden = true, 700))"],
+  ["eight frames", "frames(8, () => setTimeout(() => first.hidden = true, 450))"],
+] as const) {
+  test(`A tab switch waits for panel removal after ${name}`, async () => {
+    const result = await inspect(onArrow(effect), {}, "exit", tabs("broken"));
+    expect(result.violations).toEqual([]);
+    expect(result.partial).toBe(false);
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Arrow hides inactive tabpanel", outcome: "fixed",
+    }));
+  }, 15_000);
+}
+
 for (const [name, effect] of [
   ["child animation", `first.innerHTML = "<div>Alpha</div>";
     first.firstChild.animate([{opacity:1},{opacity:0}], 480).finished.then(() => first.hidden = true)`],
@@ -416,7 +460,63 @@ test("A disabled toggle that blocks subsequent actions leaves the run incomplete
   const result = await inspect(disabledButton("Alerts").replace("this.setAttribute", "rest.inert = true; this.setAttribute") + downstream, fullPage);
   expect(result.partial).toBe(true);
   expect(result.partialReasons).toContain("overlay-cleanup-incomplete");
+  expect(result.violations.filter(v => v.measured.disabledChanged).map(v => [v.code, v.measured.disabledChanged]))
+    .toEqual([["INVALID_ARIA_STATE", 1]]);
 });
+
+test("A disabled toggle that blocks subsequent actions also reports an unfinished update", async () => {
+  const html = disabledButton("Alerts").replace("this.setAttribute", "rest.inert = true; setTimeout(() => {}, 1500); this.setAttribute");
+  const result = await inspect(html + downstream, fullPage);
+  expect(result.partial).toBe(true);
+  expect(result.partialReasons).toContain("disabled-toggle-incomplete");
+  expect(result.partialReasons).toContain("overlay-cleanup-incomplete");
+  expect(result.violations.filter(v => v.measured.disabledChanged)).toEqual([]);
+});
+
+for (const [name, labelled, effect] of [
+  ["keeps its ID", false, 'first.outerHTML = \'<div role="tabpanel" id="first">Alpha</div>\''],
+  ["loses its label", true, 'first.outerHTML = \'<div role="tabpanel" id="first">Alpha</div>\''],
+  ["changes its ID and controls", true, `first.outerHTML = '<div role="tabpanel" id="other" aria-labelledby="start">Alpha</div>';
+    start.setAttribute("aria-controls", "other")`],
+] as const) {
+  test(`An exposed replacement panel that ${name} still fails the original check`, async () => {
+    const html = onArrow(effect);
+    const result = await inspect(labelled ? html.replace('id="first">Alpha', 'id="first" aria-labelledby="start">Alpha') : html,
+      {}, "exit", tabs("broken"));
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Arrow hides inactive tabpanel", outcome: "remaining",
+    }));
+    expect(result.violations.filter(v => v.measured.inactivePanelExposed)).toHaveLength(1);
+    expect(result.partial).toBe(false);
+  }, 15_000);
+}
+
+test("An exposed replacement panel with a new React useId value is still detectable", async () => {
+  const html = onArrow(`document.getElementById(":r0:").outerHTML = '<div role="tabpanel" id=":r1:">Alpha</div>';
+    start.setAttribute("aria-controls", ":r1:")`).replaceAll('"first"', '":r0:"');
+  const result = await inspect(html, {}, "exit");
+  expect(result.violations.map(v => [v.code, v.measured.inactivePanelExposed])).toEqual([["INVALID_ARIA_STATE", 1]]);
+  expect(result.partial).toBe(false);
+});
+
+for (const [name, effect] of [
+  ["labelled by the active tab", `first.outerHTML = '<div role="tabpanel" id="first" aria-labelledby="next">Beta</div>'`],
+  ["without an ID or label", `first.outerHTML = '<div role="tabpanel">Alpha</div>'`],
+  ["with no remaining link", `first.outerHTML = '<div role="tabpanel" id="other">Alpha</div>';
+    start.removeAttribute("aria-controls")`],
+  ["with two possible matches", `first.outerHTML = '<div role="tabpanel" id="first">Alpha</div>' +
+    '<div role="tabpanel" aria-labelledby="start">Alpha</div>'`],
+] as const) {
+  test(`A replacement panel ${name} cannot confirm a repair`, async () => {
+    const html = onArrow(effect);
+    const standalone = await inspect(html, {}, "exit");
+    expect(standalone.violations).toEqual([]);
+    expect(standalone.partial).toBe(false);
+    const review = await inspect(html, {}, "exit", tabs("broken"));
+    expect(review.actionReview?.status).toBe("incomplete");
+    expect(review.actionReview?.checks.some(c => c.outcome === "fixed")).toBe(false);
+  }, 15_000);
+}
 
 test("A replacement panel with the same label still represents its inactive tab", async () => {
   const result = await inspect(onArrow(`first.outerHTML =

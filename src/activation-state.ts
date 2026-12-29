@@ -25,7 +25,7 @@ export function settleActivation(
     if (!probe) return { status: "skipped" };
     window.__kikuKeyProbeControl?.("seal");
     const start = performance.now();
-    const limit = Math.min(750, available);
+    const limit = Math.min(900, available);
     let quietSince = 0;
     let visibleSince = 0;
     do {
@@ -60,6 +60,6 @@ export function settleActivation(
         let frame = requestAnimationFrame(sample);
       });
     } while (true);
-    return { status: "incomplete", budgetExhausted: available <= 750 };
+    return { status: "incomplete", budgetExhausted: available <= 900 };
   }, { available: remaining(), toggle });
 }

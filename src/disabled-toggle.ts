@@ -4,7 +4,7 @@ import { type ActivationOutcome, settleActivation } from "./activation-state.ts"
 
 export async function probeDisabledToggle(
   page: Page, selector: string, remaining: () => number,
-): Promise<ActivationOutcome | { status: "cleanup-incomplete" }> {
+): Promise<ActivationOutcome & { cleanupIncomplete?: boolean }> {
   if (remaining() <= 100) return { status: "incomplete", budgetExhausted: true };
   const session = await page.evaluateHandle(selector => {
     const probe = window.__kikuProbe;
@@ -78,8 +78,8 @@ export async function probeDisabledToggle(
     if (!point) return { status: "skipped" };
     await page.mouse.click(point.x, point.y);
     const result = await settleActivation(session, remaining, true);
-    if (await session.evaluate(s => s?.blocked())) return { status: "cleanup-incomplete" };
-    return result;
+    const cleanupIncomplete = await session.evaluate(s => s?.blocked());
+    return { ...result, cleanupIncomplete };
   } finally {
     await session.evaluate(s => s?.stop()).catch(() => {});
     await session.dispose();

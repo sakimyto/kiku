@@ -15,26 +15,39 @@ export async function probeInactiveTabPanel(
         !(root instanceof Document || root instanceof ShadowRoot)) return;
     const original = root.getElementById(panelId);
     if (!original?.matches('[role="tabpanel"]')) return;
+    const originalParent = original.parentElement;
     const target = probe.getReadableSelector(selector);
-    const labelled = (el: Element) => tab.id && el.getAttribute("aria-labelledby")?.split(/\s+/).includes(tab.id);
-    const linked = labelled(original);
+    const idsOf = (el: Element, attr: string) => el.getAttribute(attr)?.split(/\s+/).filter(Boolean) ?? [];
+    const labelled = (el: Element) => !!tab.id && idsOf(el, "aria-labelledby").includes(tab.id);
     let previous = "";
     return {
       read() {
         if (!tab.isConnected || !tab.matches('[aria-selected="false"]') || tab.closest('[role="tablist"]') !== group ||
             group.matches('[aria-multiselectable="true" i]') || group.closest('[aria-busy="true" i]')) return;
-        const selected = [...group.querySelectorAll('[role="tab"][aria-selected="true"]')]
-          .filter(el => el.closest('[role="tablist"]') === group);
-        if (selected.length !== 1 || selected[0]!.getAttribute("aria-controls")?.split(/\s+/).includes(panelId)) return;
+        const otherTabs = [...group.querySelectorAll('[role="tab"]')]
+          .filter(el => el !== tab && el.closest('[role="tablist"]') === group);
+        const selected = otherTabs.filter(el => el.matches('[aria-selected="true"]'));
+        if (selected.length !== 1 || idsOf(selected[0]!, "aria-controls").includes(panelId)) return;
         const clean = { broken: false, target, context: panelId };
-        let panel = original;
+        let panel: Element = original;
         if (!original.isConnected) {
-          // Headless UI replaces the panel with a labelled placeholder. An
-          // unrelated element that reuses the ID cannot stand in for the tab.
-          const replacement = root.getElementById(panelId);
-          if (!linked || !replacement?.matches('[role="tabpanel"]') || !labelled(replacement) ||
-              tab.getAttribute("aria-controls") !== panelId) return clean;
-          panel = replacement;
+          // A remount can change both the panel ID and the tab's controls.
+          // Keep the original check ID, but require a unique match to test.
+          const nextControls = idsOf(tab, "aria-controls");
+          const ownedByOtherTab = (el: Element) => otherTabs.some(t =>
+            (!!el.id && idsOf(t, "aria-controls").includes(el.id)) ||
+            (!!t.id && idsOf(el, "aria-labelledby").includes(t.id)));
+          const candidates = [...root.querySelectorAll('[role="tabpanel"]')].filter(el =>
+            el.id === panelId || (!!el.id && nextControls.includes(el.id)) || labelled(el));
+          if (!candidates.length) {
+            if (originalParent?.isConnected && [...originalParent.querySelectorAll('[role="tabpanel"]')].some(el =>
+              (!nextControls.includes(panelId) || (!el.id && !el.hasAttribute("aria-labelledby"))) && !ownedByOtherTab(el))) return;
+            return clean;
+          }
+          if (candidates.length !== 1) return;
+          const candidate = candidates[0]!;
+          if (ownedByOtherTab(candidate) || (candidate.hasAttribute("aria-labelledby") && !labelled(candidate))) return;
+          panel = candidate;
         }
         if (panel.closest('[aria-busy="true" i],[data-kiku-ignore]')) return;
         // Clipping or zero opacity alone does not remove an accessible role.
@@ -65,6 +78,7 @@ export async function probeInactiveTabPanel(
     const panel = responded ? await settleActivation(session, remaining) : undefined;
     return { responded, panel };
   } finally {
+    await page.evaluate(() => window.__kikuKeyProbeControl?.("stop")).catch(() => {});
     await session.dispose();
   }
 }

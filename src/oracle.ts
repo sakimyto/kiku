@@ -197,7 +197,7 @@ async function tabBeforeClick({ selector, previousGroup, maxMs }: {
   return probe.getTabSelectionState(selector);
 }
 
-async function pressTabArrow(page: Page, selector: string, before: TabState) {
+async function pressTabArrow(page: Page, selector: string, before: TabState, keepKeyProbe = false) {
   if (before.tabCount < 2 || !before.onTrigger) return;
   // Roving focus can be handed off in a timer after the key event. Don't
   // mistake an unfinished handoff for either a failure or a confirmed repair.
@@ -211,16 +211,15 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
     window.__kikuKeyProbeControl?.("start");
     return {
       received: () => received,
-      stop() {
+      stop(keepKeyProbe: boolean) {
         window.removeEventListener("keydown", capture, true);
-        window.__kikuKeyProbeControl?.("stop");
+        if (!keepKeyProbe) window.__kikuKeyProbeControl?.("stop");
       },
     };
   }, { selector, key: before.key });
-  let after: TabState | undefined;
   try {
     await page.keyboard.press(before.key);
-    after = await delivery.evaluate(async (probe, sel) => {
+    return await delivery.evaluate(async (probe, { selector, before }) => {
       // A driver acknowledgement alone does not prove the key reached this tab.
       const deadline = performance.now() + 150;
       while (!probe.received()) {
@@ -230,20 +229,21 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
       window.__kikuKeyProbeControl?.("seal");
       do {
         await new Promise(resolve => requestAnimationFrame(resolve));
-        if (window.__kikuKeyProbeControl?.("read").pending === 0)
-          return window.__kikuProbe.getTabSelectionState(sel);
+        const state = window.__kikuProbe.getTabSelectionState(selector);
+        const comparable = state.tabCount >= 2 && before.group === state.group &&
+          before.members === state.members && before.key === state.key;
+        // Manual activation moves focus alone. Once the tab responds, the
+        // panel probe can wait for any outstanding leave transition.
+        const moved = (state.selectedSig !== "" && before.selectedSig !== state.selectedSig) ||
+          (before.focused >= 0 && state.focused >= 0 && before.focused !== state.focused);
+        if ((comparable && moved) || window.__kikuKeyProbeControl?.("read").pending === 0)
+          return comparable ? moved : undefined;
       } while (performance.now() < deadline);
-    }, selector);
+    }, { selector, before });
   } finally {
-    await delivery.evaluate(probe => probe.stop()).catch(() => {});
+    await delivery.evaluate((probe, keep) => probe.stop(keep), keepKeyProbe).catch(() => {});
     await delivery.dispose().catch(() => {});
   }
-  if (!after) return;
-  // In manual activation mode only focus moves. A disappearing target or
-  // a different set of enabled tabs cannot demonstrate a successful repair.
-  if (after.tabCount < 2 || before.group !== after.group || before.members !== after.members || before.key !== after.key) return;
-  return (after.selectedSig !== "" && before.selectedSig !== after.selectedSig) ||
-    (before.focused >= 0 && after.focused >= 0 && before.focused !== after.focused);
 }
 
 async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto, target?: string) {
@@ -2587,46 +2587,75 @@ export class KikuOracleEngine {
         let runningStartupTimer = false;
         let timerForGet: { id: number; recurring: boolean } | undefined;
         let keyTimerOrigin: number | undefined;
-        // Drain strictly within the timer task's microtask checkpoint so sibling tasks
-        // (setInterval, string-delay setTimeout, rAF, network/input callbacks) never inherit the origin.
-        const clearAfterMicrotasks = (id: number, hops: number) => {
+        let keyFrameOrigin: number | undefined;
+        // Let promise continuations inherit the callback's origin, then clear
+        // it before the browser runs an unrelated callback.
+        const clearAfterMicrotasks = (clear: () => void, hops = 32) => {
           queueMicrotask(() => {
-            if (timerForGet?.id !== id && keyTimerOrigin !== id) return;
-            if (hops > 1) clearAfterMicrotasks(id, hops - 1);
-            else {
-              if (timerForGet?.id === id) timerForGet = undefined;
-              if (keyTimerOrigin === id) keyTimerOrigin = undefined;
-            }
+            if (hops > 1) clearAfterMicrotasks(clear, hops - 1);
+            else clear();
           });
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
         let keyProbeActive = false;
-        // Sealing ends admission of unrelated work. A pending timer can still
-        // schedule descendants during its callback and microtask checkpoint.
-        const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
+        const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined || keyFrameOrigin !== undefined;
         let keyProbeScheduled = 0;
         const keyProbeTimers = new Set<number>();
         const keyProbeInFlight = new Set<symbol>();
+        const keyProbeFrames = new Set<number>();
+        const keyProbePendingFrames = new Set<number>();
         window.__kikuKeyProbeControl = (action) => {
-          if (action === "start" || action === "stop") keyTimerOrigin = undefined;
-          if (action === "start") {
-            keyProbeActive = true;
-            keyProbeScheduled = 0;
+          if (action === "start" || action === "stop") {
+            keyProbeActive = action === "start";
+            if (keyProbeActive) keyProbeScheduled = 0;
+            keyTimerOrigin = undefined;
+            keyFrameOrigin = undefined;
             keyProbeTimers.clear();
             keyProbeInFlight.clear();
+            keyProbeFrames.clear();
+            keyProbePendingFrames.clear();
           } else if (action === "seal") {
             keyProbeActive = false;
-          } else if (action === "stop") {
-            keyProbeActive = false;
-            keyProbeTimers.clear();
-            keyProbeInFlight.clear();
           }
           return {
             scheduled: keyProbeScheduled,
-            pending: keyProbeTimers.size + keyProbeInFlight.size,
+            pending: keyProbeTimers.size + keyProbeInFlight.size + keyProbePendingFrames.size,
           };
         };
+        // A transition can arm its timer several frames after input. Follow
+        // that chain longer than we let a continuous frame loop delay a probe.
+        const MAX_ORIGIN_RAF_HOPS = 8;
+        const MAX_PENDING_RAF_HOPS = 3;
+        window.requestAnimationFrame = new Proxy(window.requestAnimationFrame, {
+          apply(target, receiver, args) {
+            const [callback] = args;
+            const hop = (keyFrameOrigin ?? 0) + 1;
+            if (!tracksKeyWork() || hop > MAX_ORIGIN_RAF_HOPS || typeof callback !== "function")
+              return Reflect.apply(target, receiver, args);
+            const id: number = Reflect.apply(target, receiver, [function(this: unknown, time: number) {
+              keyProbePendingFrames.delete(id);
+              if (!keyProbeFrames.delete(id)) return Reflect.apply(callback, this, [time]);
+              keyFrameOrigin = hop;
+              try {
+                return Reflect.apply(callback, this, [time]);
+              } finally {
+                clearAfterMicrotasks(() => { keyFrameOrigin = undefined; });
+              }
+            }]);
+            keyProbeScheduled++;
+            keyProbeFrames.add(id);
+            if (hop <= MAX_PENDING_RAF_HOPS) keyProbePendingFrames.add(id);
+            return id;
+          },
+        });
+        window.cancelAnimationFrame = new Proxy(window.cancelAnimationFrame, {
+          apply(target, receiver, args) {
+            keyProbeFrames.delete(args[0]);
+            keyProbePendingFrames.delete(args[0]);
+            return Reflect.apply(target, receiver, args);
+          },
+        });
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
@@ -2666,7 +2695,10 @@ export class KikuOracleEngine {
               } finally {
                 if (trackKeyProbe) keyProbeTimers.delete(id);
                 if (trackStartup) runningStartupTimer = false;
-                if (trackStartup || fromKey) clearAfterMicrotasks(id, 32);
+                if (trackStartup || fromKey) clearAfterMicrotasks(() => {
+                  if (timerForGet?.id === id) timerForGet = undefined;
+                  if (keyTimerOrigin === id) keyTimerOrigin = undefined;
+                });
               }
             }, delay, ...rest]);
             if (trackStartup && timer) timers.set(id, timer);
@@ -4062,7 +4094,7 @@ export class KikuOracleEngine {
         if (w.kind === "disabled-toggle") {
           if (isPrimary && depth === 1) {
             const result = await probeDisabledToggle(page, w.triggerSelector, remaining);
-            if (result.status === "cleanup-incomplete") partialReasons.add("overlay-cleanup-incomplete");
+            if (result.cleanupIncomplete) partialReasons.add("overlay-cleanup-incomplete");
             if (result.status === "incomplete") partialReasons.add(result.budgetExhausted ? "budget-exhausted" : "disabled-toggle-incomplete");
             if (result.status === "tested" && await onWidgetDocument()) {
               sample.totalStatesExplored++;
@@ -4885,7 +4917,7 @@ export class KikuOracleEngine {
             };
           }, { selector, baseline });
           let tabs = before.tabs;
-          const press = () => probeInactiveTabPanel(page, selector, () => pressTabArrow(page, selector, tabs), remaining);
+          const press = () => probeInactiveTabPanel(page, selector, () => pressTabArrow(page, selector, tabs, true), remaining);
           let { responded, panel } = await press();
           if (responded === false && before.loading && baseline) {
             // Retry this key on the same tab. Traffic already present at initial discovery
