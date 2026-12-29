@@ -394,3 +394,76 @@ describe("propose-fix 2.0: multi-line JSX, class helpers, dark-mode preservation
     }
   }, 30_000);
 });
+
+test("interaction proposals target the observed handler and recheck the same interaction without source", () => {
+  const cases: [OracleViolation["code"], OracleViolation["measured"], RegExp][] = [
+    ["MODAL_SCROLL_BLOCKED", { axis: "y" }, /touchmove.*preventDefault\(\).*background/],
+    ["FOCUS_NOT_MOVED_IN", {}, /focus.*inside/i],
+    ["FOCUS_TRAP_ESCAPE", { direction: "backward" }, /Shift\+Tab.*first.*last/],
+    ["ESCAPE_NOT_CLOSED", {}, /Escape.*topmost/],
+    ["FOCUS_NOT_RESTORED", {}, /opener.*focus\(\)/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Home", role: "combobox" }, /Home.*preventDefault\(\).*caret/],
+    ["KEYBOARD_NAV_BROKEN", { key: "End", role: "combobox" }, /End.*preventDefault\(\).*caret/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Home", role: "tab" }, /first tab/],
+    ["KEYBOARD_NAV_BROKEN", { key: "typeahead", hiddenPrefix: 1 }, /typeahead.*aria-hidden/],
+    ["KEYBOARD_NAV_BROKEN", { key: "ArrowDown", pointerOverride: 1 }, /pointerenter.*pointer moves/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Tab", focusLost: 1 }, /focus.*popover.*guard/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Tab", defaultPrevented: 1 }, /Tab.*preventDefault\(\)/],
+  ];
+  for (const [code, measured, hint] of cases) {
+    const { proposal, updatedSource } = proposeRuntimeFixFromText({
+      violation: makeViolation(code, { measured }), filePath: null, line: null, sourceText: null,
+    });
+    expect(proposal).toMatchObject({ patchAvailable: false, applied: false, confidence: "manual" });
+    expect(updatedSource).toBeNull();
+    expect(proposal.suggestedActions.join(" ")).toMatch(hint);
+    expect(proposal.nextStep).toContain("--before-url");
+    expect(proposal.nextStep).toContain("{ recheck }");
+    if (code === "MODAL_SCROLL_BLOCKED") {
+      expect(proposal.nextStep).toContain("--emulate-iphone");
+      expect(proposal.nextStep).toContain("emulateIPhone: true");
+    }
+  }
+});
+
+test("only a matching, complete role button can be converted to a native button", () => {
+  const propose = (sourceText: string, tag = "div") => proposeRuntimeFixFromText({
+    violation: makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag } }),
+    filePath: "Card.tsx", line: 1, sourceText,
+  });
+  for (const tag of ["div", "span"]) {
+    const source = `  <${tag} role="button" id="target-el" onClick={save}>Save</${tag}>`;
+    const result = propose(source, tag);
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe('  <button type="button" id="target-el" onClick={save}>Save</button>');
+    expect(result.proposal.nextStep).toContain("--before-url");
+  }
+  const trigger = '<div id="target-el" role="button" tabIndex={0} aria-haspopup="dialog" onClick={show}>Open</div>';
+  expect(propose(trigger).updatedSource).toBe('<button type="button" id="target-el" tabIndex={0} aria-haspopup="dialog" onClick={show}>Open</button>');
+  for (const attr of ['href="/"', 'type="submit"', "disabled", 'aria-disabled="true"', "inert", "{...props}",
+    "onKeyDown={open}", 'role="button"', 'tabIndex="-1"', 'title=" role=button "']) {
+    expect(propose(`<div id="target-el" role="button" ${attr}>Save</div>`).updatedSource).toBeNull();
+  }
+  for (const source of [
+    '<div id="other" role="button">Save</div>', '<div id="target-el" role="button">Save</span>',
+    '<div id="target-el" role="button">\nSave\n</div>', '<div id="target-el" role="button"><a>Save</a></div>',
+    '<div id="target-el" role="button">Save</div><span/>', '<div id="target-el" data-role="button">Save</div>',
+    '<span id="target-el" role="button">Save</span>',
+  ]) expect(propose(source).proposal).toMatchObject({ patchAvailable: false, confidence: "manual" });
+});
+
+test("only remove bare inert on the exact listbox with measured Tab obstruction", () => {
+  const propose = (sourceText: string, inert = 1) => proposeRuntimeFixFromText({
+    violation: makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Tab", role: "listbox", inert } }),
+    filePath: "Options.html", line: 1, sourceText,
+  });
+  const source = '<div id="target-el" role="listbox" inert>';
+  expect(propose(source).updatedSource).toBe('<div id="target-el" role="listbox">');
+  expect(propose(source).proposal.applied).toBe(false);
+  expect(propose(source, 0).updatedSource).toBeNull();
+  for (const attr of ['inert="false"', 'data-inert', 'inert={busy}', 'aria-label="a inert b"', 'inert inert', 'inert {...props}']) {
+    expect(propose(source.replace(" inert>", " " + attr + ">")).updatedSource).toBeNull();
+  }
+  expect(propose(source.replace("target-el", "other")).updatedSource).toBeNull();
+  expect(propose("<div>" + source).updatedSource).toBeNull();
+});

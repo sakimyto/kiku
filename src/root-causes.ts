@@ -9,6 +9,43 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+function keyboardRepair(v: OracleViolation): string {
+  const m = v.measured;
+  const role = m.role ?? v.target.role;
+  if (m.pointerOverride) return "Ignore pointerenter from scrolling under a stationary pointer. Keep the keyboard highlight until the pointer moves.";
+  if (m.hiddenPrefix || m.key === "typeahead") return "Match menu typeahead against the accessible name. Exclude aria-hidden prefixes from the search text.";
+  if (m.focusLost) return "Move focus inside the popover before removing its Tab guard so focus cannot fall back to the page.";
+  if (m.key === "Tab") {
+    if (m.inert) return "Keep the open listbox and its ancestors out of the inert background. Let Tab reach its options and exit.";
+    return "Let Tab close the menu and move focus to the next control. Remove preventDefault() from the Tab handler.";
+  }
+  if (m.key === "Home" || m.key === "End") {
+    if (role === "tab" || m.tabCount) return `On ${m.key}, focus the ${m.key === "Home" ? "first" : "last"} tab that is enabled.`;
+    return `When the combobox is closed, let ${m.key} run without preventDefault() so the caret moves. Navigate options only while open.`;
+  }
+  if (m.key === "Enter/Space") return 'Prefer a native <button type="button">. Otherwise handle Enter and Space once and prevent Space from scrolling.';
+  return v.fixHint.suggestedActions[0] ?? v.fixHint.cause;
+}
+
+export function interactionRepair(v: OracleViolation): string | undefined {
+  switch (v.code) {
+    case "MODAL_SCROLL_BLOCKED":
+      return "In the touchmove handler, call preventDefault() only on the background. Allow native scrolling inside the dialog.";
+    case "FOCUS_TRAP_ESCAPE":
+      if (v.measured.direction === "backward") return "Wrap Shift+Tab from the first focusable control to the last inside the modal.";
+      if (v.measured.direction === "forward") return "Wrap Tab from the last focusable control to the first inside the modal.";
+      return "Keep Tab and Shift+Tab inside the modal. Wrap from the last focusable control to the first and back.";
+    case "FOCUS_NOT_MOVED_IN":
+      return "After the dialog opens, move focus to a meaningful control inside it or a heading with tabindex=-1.";
+    case "ESCAPE_NOT_CLOSED":
+      return "Handle Escape on the topmost overlay, close it and stop the event from also closing its parent.";
+    case "FOCUS_NOT_RESTORED":
+      return "Save the opener before opening. After close, call focus() on it once it is visible and no longer inert.";
+    case "KEYBOARD_NAV_BROKEN":
+      return keyboardRepair(v);
+  }
+}
+
 function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
   const explicit = statePath.find((step) => step.startsWith("theme:"));
   if (explicit) {
@@ -38,6 +75,34 @@ export function classifyRootCause(v: OracleViolation, defaultTheme = "light"): C
       return {
         key: `contrast|${color}|${bg}|${theme}${req !== null ? `|${req}` : ""}`,
         sharedTarget: `${color} on ${bg} (${theme}${req !== null ? `, >=${req}:1` : ""})`,
+      };
+    }
+    case "MODAL_SCROLL_BLOCKED": {
+      if (m.axis !== "x" && m.axis !== "y") return null;
+      return {
+        key: `modal-scroll|${m.axis}|${v.target.selector}`,
+        sharedTarget: `${v.target.selector} (${m.axis} axis)`,
+      };
+    }
+    case "FOCUS_NOT_MOVED_IN":
+    case "FOCUS_TRAP_ESCAPE":
+    case "ESCAPE_NOT_CLOSED":
+    case "FOCUS_NOT_RESTORED": {
+      const direction = v.code === "FOCUS_TRAP_ESCAPE" ? asNonEmptyString(m.direction) : null;
+      return {
+        key: `${v.code}|${direction ?? ""}|${v.target.selector}`,
+        sharedTarget: direction ? `${v.target.selector} (${direction})` : v.target.selector,
+      };
+    }
+    case "KEYBOARD_NAV_BROKEN": {
+      const key = asNonEmptyString(m.key);
+      if (!key) return null;
+      const role = asNonEmptyString(m.role) ?? v.target.role;
+      const flags = ["pointerOverride", "focusLost", "hiddenPrefix", "inert", "defaultPrevented", "witnessKey", "tabCount"]
+        .filter(name => m[name]);
+      return {
+        key: `keyboard|${key}|${role ?? ""}|${flags.join(",")}|${v.target.selector}`,
+        sharedTarget: `${v.target.selector} (${[key, role].filter(Boolean).join(", ")})`,
       };
     }
     case "FOCUS_OBSCURED": {
@@ -288,7 +353,7 @@ export function buildRootCauseGroups(
     const bucketKey = `${v.severity}|${v.code}|${classified.key}`;
     let acc = buckets.get(bucketKey);
     if (!acc) {
-      const action = v.fixHint.suggestedActions[0] ?? v.fixHint.cause;
+      const action = interactionRepair(v) ?? v.fixHint.suggestedActions[0] ?? v.fixHint.cause;
       acc = {
         key: classified.key,
         code: v.code,

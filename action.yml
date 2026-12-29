@@ -37,6 +37,9 @@ inputs:
   browser:
     description: Browser engine for live checks.
     default: "chromium"
+  emulate-iphone:
+    description: Use Chromium's iPhone profile for single-page verify checks (true or false).
+    default: "false"
   budget:
     description: Live check budget in milliseconds.
     default: "5000"
@@ -98,6 +101,7 @@ runs:
         INPUT_MAX_ROUTES: ${{ inputs.max-routes }}
         INPUT_BLOCK_MUTATIONS: ${{ inputs.block-mutations }}
         INPUT_BROWSER: ${{ inputs.browser }}
+        INPUT_EMULATE_IPHONE: ${{ inputs.emulate-iphone }}
         INPUT_BUDGET: ${{ inputs.budget }}
         INPUT_ALLOW_REDIRECTS: ${{ inputs.allow-redirects }}
         INPUT_STRICT_POLICY: ${{ inputs.strict-policy }}

@@ -1,3 +1,4 @@
+import { interactionRepair } from "./root-causes.ts";
 import type { OracleViolation } from "./types.ts";
 
 export interface RuntimeFixVerification {
@@ -435,6 +436,57 @@ function spliceTag(text: string, span: OpeningTagSpan, nextTagRaw: string): stri
   return text.slice(0, span.start) + nextTagRaw + text.slice(span.end);
 }
 
+// A source hint can point at the opener even when the finding targets its panel.
+// Require the observed ID and a complete, static attribute list on one line.
+function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan, isJsx: boolean): string | null {
+  if (/[\r\n]/.test(text) || text.slice(0, tag.start).trim() || !/^#[\w-]+$/.test(v.target.selector)) return null;
+  const m = v.measured;
+  const button = m.key === "Enter/Space";
+  const listbox = m.key === "Tab" && m.role === "listbox" && m.inert === 1;
+  if (!button && !listbox) return null;
+  if (button) {
+    if (tag.tag !== "div" && tag.tag !== "span") return null;
+    if (m.tag && m.tag !== tag.tag) return null;
+    if ((m.role && m.role !== "button") || (v.target.role && v.target.role !== "button")) return null;
+  } else if (!["div", "ul", "ol"].includes(tag.tag)) return null;
+
+  const attrs = new Map<string, string | undefined>();
+  const attr = /\s+([\w-]+)(?:\s*=\s*("[^"<>{}]*"|'[^'<>{}]*'|\{(?:0|[a-zA-Z_$][\w$]*)\}))?/y;
+  let offset = tag.nameEnd - tag.start;
+  let remove: [number, number] | undefined;
+  while (offset < tag.raw.length - 1) {
+    attr.lastIndex = offset;
+    const match = attr.exec(tag.raw);
+    if (!match) return null;
+    const name = match[1]!;
+    const value = match[2];
+    if (attrs.has(name)) return null;
+    if (name === "inert" && listbox && value === undefined) {
+      remove = [offset, attr.lastIndex];
+    } else if (name === "onClick" && button && isJsx) {
+      if (!value?.startsWith("{") || value === "{0}") return null;
+    } else if (button && name === (isJsx ? "tabIndex" : "tabindex")) {
+      if (value !== '"0"' && value !== "'0'" && !(isJsx && value === "{0}")) return null;
+    } else {
+      if (!["id", "role", "class", "className", "aria-label", "aria-controls", "aria-haspopup", "aria-expanded"].includes(name) ||
+          !value || value.startsWith("{")) return null;
+      if (name === "role" && button) remove = [offset, attr.lastIndex];
+    }
+    attrs.set(name, value?.slice(1, -1));
+    offset = attr.lastIndex;
+  }
+  if (!remove || attrs.get("id") !== v.target.selector.slice(1) || attrs.get("role") !== (button ? "button" : "listbox")) return null;
+  const opening = tag.raw.slice(0, remove[0]) + tag.raw.slice(remove[1]);
+  const tail = text.slice(tag.end);
+  if (listbox) return tail.trim() === "" ? spliceTag(text, tag, opening) : null;
+
+  // Renaming only the opening tag would leave invalid HTML/JSX.
+  const end = "</" + tag.tag + ">";
+  if (!tail.trimEnd().endsWith(end) || /[<>{}]/.test(tail.trimEnd().slice(0, -end.length))) return null;
+  return text.slice(0, tag.start) + '<button type="button"' + opening.slice(tag.tag.length + 1) +
+    tail.replace(end, "</button>");
+}
+
 function patchLineForViolation(
   violation: OracleViolation,
   text: string,
@@ -452,6 +504,10 @@ function patchLineForViolation(
       : null;
 
   switch (violation.code) {
+    case "KEYBOARD_NAV_BROKEN": {
+      const after = targetTag && patchKeyboardTag(violation, text, targetTag, isJsx);
+      return after ? { after, confidence: "medium" } : null;
+    }
     case "POSITIVE_TABINDEX": {
       const jsxReplaced = scope.replace(/(?<![\w-])tabIndex\s*=\s*\{\s*[+]?0*[1-9]\d*\s*\}/, "tabIndex={0}");
       if (jsxReplaced !== scope) return finish(jsxReplaced, "high");
@@ -727,7 +783,12 @@ export function proposeRuntimeFixFromText(options: {
   readonly sourceText: string | null;
 }): { readonly proposal: RuntimeFixProposal; readonly updatedSource: string | null } {
   const { violation, filePath, line, sourceText } = options;
-  const nextStep = `Re-verify with kiku_probe_widget({ url, triggerSelector: ${JSON.stringify(violation.target.selector)} }) or kiku_verify.`;
+  const repair = interactionRepair(violation);
+  const suggestedActions = repair ? [repair] : violation.fixHint.suggestedActions;
+  const phone = violation.code === "MODAL_SCROLL_BLOCKED";
+  const nextStep = repair
+    ? `Compare with kiku verify <current-url> --before-url <base-url>${phone ? " --emulate-iphone" : ""} or run kiku_verify({ url, ${phone ? "emulateIPhone: true, " : ""}format: "changes" }) then repeat with only { recheck }.`
+    : `Re-verify with kiku_probe_widget({ url, triggerSelector: ${JSON.stringify(violation.target.selector)} }) or kiku_verify.`;
 
   if (!filePath || !line || sourceText === null) {
     return {
@@ -743,7 +804,7 @@ export function proposeRuntimeFixFromText(options: {
         afterLine: null,
         unifiedDiff: null,
         context: null,
-        suggestedActions: violation.fixHint.suggestedActions,
+        suggestedActions,
         nextStep,
       },
       updatedSource: null,
@@ -767,7 +828,7 @@ export function proposeRuntimeFixFromText(options: {
         afterLine: null,
         unifiedDiff: null,
         context: null,
-        suggestedActions: violation.fixHint.suggestedActions,
+        suggestedActions,
         nextStep,
       },
       updatedSource: null,
@@ -817,7 +878,7 @@ export function proposeRuntimeFixFromText(options: {
         afterLine: null,
         unifiedDiff: null,
         context,
-        suggestedActions: violation.fixHint.suggestedActions,
+        suggestedActions,
         nextStep,
       },
       updatedSource: null,
@@ -840,7 +901,7 @@ export function proposeRuntimeFixFromText(options: {
         afterLine: null,
         unifiedDiff: null,
         context,
-        suggestedActions: violation.fixHint.suggestedActions,
+        suggestedActions,
         nextStep,
       },
       updatedSource: null,
@@ -871,7 +932,7 @@ export function proposeRuntimeFixFromText(options: {
       afterLine: reportedAfter,
       unifiedDiff,
       context,
-      suggestedActions: violation.fixHint.suggestedActions,
+      suggestedActions,
       nextStep,
     },
     updatedSource,

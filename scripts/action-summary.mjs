@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Page content is untrusted. Only short, single-line labels and simple IDs
 // enter Markdown. Route URLs, text, hints and complex selectors stay in SARIF.
-export function actionSummary(review) {
+export function skippedTouchSummary({ skippedTouchModalCount: count } = {}) {
+  if (!Number.isSafeInteger(count) || count <= 0) return "";
+  return count + " touch scroll " + (count === 1 ? "check" : "checks") + " skipped.\n";
+}
+
+export function actionSummary(review, options = {}) {
   const outcomes = ["missing", "newlyIntroduced", "firstFailure", "remaining", "fixed", "passed", "firstPass"];
   if (!["compared", "incomplete"].includes(review?.status) || !Array.isArray(review.checks) ||
       (review.status === "compared" && !review.checks.length)) {
@@ -14,6 +19,8 @@ export function actionSummary(review) {
     count.set(row.outcome, count.get(row.outcome) + 1);
   }
   const lines = ["", "#### Keyboard checks · " + review.status, ""];
+  const skipped = skippedTouchSummary(options);
+  if (skipped) lines.push(skipped);
   if (review.status === "incomplete") {
     const reason = /^[a-z-]{1,48}$/.test(review.reason) ? review.reason : "insufficient-evidence";
     lines.push("No repair verified (" + reason + ").", "");

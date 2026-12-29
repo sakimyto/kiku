@@ -21,6 +21,7 @@ export function generateAiRules(
     copilot: `# GitHub Copilot Instructions — ${title}`,
   };
 
+  const touchReview = "For modal touch scroll, use `--emulate-iphone` on both builds or recordings (MCP `emulateIPhone: true`).";
   const body = oracleOnly ? [
     headerByTarget[target],
     "",
@@ -30,6 +31,7 @@ export function generateAiRules(
     "",
     'Verify in a real browser with `kiku_verify` (MCP, `format: "changes"`). Repeat with only `{ recheck }`.',
     "Or run `kiku verify <url> --block-mutations always --crawl` on a local build.",
+    "Compare one page with `--before-url` or `--save-actions` then `--compare-actions`. " + touchReview,
     "Treat `partial: true` (exit 3) as incomplete. Rerun before claiming a fix.",
     "",
   ].join("\n") : [
@@ -47,6 +49,7 @@ export function generateAiRules(
     "   - Live DOM state crawl: `npx -y -p @sakimyto/kiku -p playwright-core kiku verify <url> --block-mutations always --crawl --viewports 1280x800,375x812`",
     "   - Recheck the same interaction on disposable local builds. With both running, use `npx kiku verify <current-url> --before-url <base-url> --format json` on the same route at different ports.",
     "   - With one server, use `--save-actions <new-local-file>` before editing, then `--compare-actions <same-file>` at the exact same URL. Keep the original recording local.",
+    "   - " + touchReview,
     "   - Report the action, target and viewport from actionReview. Only claim a repair for a compared, fixed check. Treat partial, missing, first observations and skipped actions as unverified. Recheck any remaining or new failure.",
     "   - Contract changes: `npx @sakimyto/kiku diff <old> <new> --fail-on-breaking`",
     "   - MCP resources/tools: read `kiku://contract/compact`, then run `kiku_verify` (`{ url, crawl: true }` or `{ url }` with automatic session `delta`) / `kiku_probe_widget`",
