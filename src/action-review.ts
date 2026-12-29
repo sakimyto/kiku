@@ -66,6 +66,7 @@ function measure(report: KikuOracleReport, options: VerifyOptions, route: string
   const checks: Check[] = [];
   const targets = new Map<string, string>();
   for (const [key, failed] of evidence.observed) {
+    if (key.startsWith("contrast:")) continue;
     const detail = evidence.actions.get(key);
     if (!detail) return;
     const { action, target, viewport, context } = detail;

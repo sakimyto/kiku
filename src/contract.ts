@@ -14,6 +14,7 @@ import type {
   CanonicalState,
   CompiledContract,
   ContractInput,
+  ContractInk,
   DomAdapterKind,
   InteractionRole,
   InteractionSpec,
@@ -310,6 +311,8 @@ export function parseDesignMd(markdown: string): DesignMdTokens {
   return { colors, spacing, radius, typography };
 }
 
+type InkSource = Pick<ContractInk, "textToken" | "textVariable" | "textFunction" | "themeVariable">;
+
 export interface ThemeCssTokens {
   readonly lightColors: Record<string, string>;
   readonly darkColors: Record<string, string>;
@@ -320,6 +323,9 @@ export interface ThemeCssTokens {
   readonly textSizeNames: readonly string[];
   readonly textLineHeights: Record<string, number>;
   readonly detectedDefaultTheme?: "light" | "dark";
+  readonly detectedThemeSwitchStrategy?: ThemeSwitchStrategy;
+  readonly detectedThemeClasses?: Readonly<Record<"light" | "dark", string>>;
+  readonly textTokens?: Readonly<Record<string, Readonly<Record<string, InkSource>>>>;
 }
 
 export function readCssWithLocalImports(
@@ -350,309 +356,200 @@ export function readCssWithLocalImports(
   );
 }
 
+// Collect declarations before resolving aliases. A Tailwind inline theme can
+// precede its palette, and a dark root can override just the end of a chain.
+function cssThemeScopes(css: string) {
+  const root = new Map<string, string>();
+  const tailwind = new Map<string, string>();
+  const overrides = new Map<string, Map<string, string>>();
+  const strategies = new Set<ThemeSwitchStrategy>();
+  const classes = new Map<string, string>();
+  const inline = new Set<string>();
+  type Scope = { theme: string; inline?: boolean; strategy?: ThemeSwitchStrategy; vars: Map<string, string> };
+  type Block = { media?: string; scopes: Scope[]; allowsRules: boolean };
+  const stack: Block[] = [{ scopes: [], allowsRules: true }];
+  const clean = css.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//gs,
+    token => token.startsWith("/*") ? " " : token);
+  let start = 0;
+  let parens = 0;
+  for (const token of clean.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[(){};]/gs)) {
+    const symbol = token[0];
+    if (symbol === "(") { parens++; continue; }
+    if (symbol === ")") { parens = Math.max(0, parens - 1); continue; }
+    if (parens || !["{", "}", ";"].includes(symbol)) continue;
+    const parent = stack[stack.length - 1]!;
+    const statement = clean.slice(start, token.index).trim();
+    start = token.index! + 1;
+    if (symbol !== "{") {
+      const declaration = statement.match(/^--([\w-]+)\s*:\s*([\s\S]+)$/);
+      if (declaration) {
+        const name = declaration[1]!;
+        const value = declaration[2]!.trim();
+        for (const { vars, theme, strategy, inline: isInline } of parent.scopes) {
+          if (vars === tailwind && value === `var(--${name})`) continue;
+          if (vars === tailwind) {
+            if (isInline) inline.add(name);
+            else inline.delete(name);
+          }
+          vars.set(name, value);
+          if (strategy && (theme === "dark" || theme === "light")) strategies.add(strategy);
+        }
+      }
+      if (symbol === "}" && stack.length > 1) stack.pop();
+      continue;
+    }
+
+    // Descendant selectors, print rules and breakpoint-specific palettes
+    // have no global meaning. Only transparent wrappers can supply one.
+    const block: Block = { media: parent.media, scopes: [], allowsRules: false };
+    stack.push(block);
+    if (!parent.allowsRules) continue;
+    if (/^@layer\b/i.test(statement) || /^@media\s+(?:only\s+)?(?:screen|all)$/i.test(statement)) {
+      block.allowsRules = true;
+      continue;
+    }
+    const media = statement.match(/^@media\s*(?:(?:only\s+)?(?:screen|all)\s+and\s*)?\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/i);
+    if (media) {
+      block.media = media[1]!.toLowerCase();
+      block.allowsRules = !parent.media || parent.media === block.media;
+      continue;
+    }
+    if (/^@theme(?:\s+(?:inline|static|reference|default))*$/.test(statement)) {
+      block.scopes.push({ theme: "", vars: tailwind, inline: /\binline\b/.test(statement) });
+      continue;
+    }
+    for (const selector of statement.split(",").map(part => part.trim())) {
+      if (selector === ":root" && !block.media) {
+        block.scopes.push({ theme: "", vars: root });
+        continue;
+      }
+      const data = selector.match(/^(?:html|:root)?\[data-theme\s*=\s*(?:"([^"]+)"|'([^']+)'|([\w-]+))\s*\]$/);
+      const cls = selector.match(/^(?:html|:root)?\.(?:theme-([\w-]+)|(light|dark))$/);
+      const theme = block.media ? (selector === ":root" ? block.media : undefined)
+        : data?.[1] ?? data?.[2] ?? data?.[3] ?? cls?.[1] ?? cls?.[2];
+      if (!theme || theme in Object.prototype) continue;
+      if (cls && (theme === "light" || theme === "dark")) classes.set(theme, cls[1] ? "theme-" + theme : theme);
+      const vars = overrides.get(theme) ?? new Map<string, string>();
+      overrides.set(theme, vars);
+      block.scopes.push({ theme, vars, strategy: block.media ? "media" : data ? "data-theme" : "class" });
+    }
+  }
+  const strategy = strategies.size === 1 ? [...strategies][0] : undefined;
+  const themeClasses = [...classes.values()].some(name => name.startsWith("theme-"))
+    ? { light: classes.get("light") ?? "theme-light", dark: classes.get("dark") ?? "theme-dark" }
+    : undefined;
+  return { root: new Map([...tailwind, ...root]), tailwind, inline, overrides, strategy, themeClasses };
+}
+
+function resolveCssValue(vars: ReadonlyMap<string, string>, value: string): string | undefined {
+  const seen = new Set<string>();
+  for (;;) {
+    const match = value.match(/^var\(\s*--([\w-]+)\s*(?:,\s*([\s\S]+))?\)$/);
+    if (!match) return value;
+    const name = match[1]!;
+    if (seen.has(name)) return;
+    seen.add(name);
+    const next = vars.get(name) ?? match[2]?.trim();
+    if (!next) return;
+    value = next;
+  }
+}
+
 export function parseTailwindThemeCss(css: string): ThemeCssTokens {
-  const rootColors: Record<string, string> = {};
-  const explicitLightColors: Record<string, string> = {};
-  const darkColors: Record<string, string> = {};
-  const extraThemeColors: Record<string, Record<string, string>> = {};
+  const { root, tailwind, inline, overrides, strategy, themeClasses } = cssThemeScopes(css);
   const spacing: Record<string, number> = {};
   const radius: Record<string, number> = {};
   const textSizes: Record<string, number> = Object.create(null);
   const textSizeNames = new Set<string>();
   const textLineHeights: Record<string, number> = Object.create(null);
-  const rawVarsByScope: Record<string, Record<string, string>> = {};
-
-  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
-
-  const isConcreteColor = (v: string): boolean => {
-    const s = v.trim().toLowerCase();
-    if (!s || s.includes("var(") || s.includes("color-mix(")) return false;
-    return (
-      s === "white" ||
-      s === "black" ||
-      s === "transparent" ||
-      /^#[0-9a-f]{3,8}$/.test(s) ||
-      /^(?:rgb|rgba|hsl|hsla|oklch)\(.+\)$/.test(s)
-    );
-  };
-
-  const resolveVar = (scope: string, val: string, selfName?: string, depth = 0): string => {
-    if (depth > 5) return val;
-    const m = val.match(/^var\(\s*--([a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
-    if (!m) return val;
-    const ref = m[1]!;
-    if (ref === selfName) return val;
-    const found =
-      rawVarsByScope[scope]?.[ref] ??
-      rawVarsByScope["__root"]?.[ref] ??
-      m[2]?.trim();
-    return found ? resolveVar(scope, found, ref, depth + 1) : val;
-  };
-
-  const extractVars = (
-    block: string,
-    targetColors: Record<string, string>,
-    collectPrimitives: boolean,
-    scope: string
-  ) => {
-    rawVarsByScope[scope] ??= {};
-    const varRegex = /--([a-zA-Z0-9_-]+)\s*:\s*([^;]+)(?:;|$)/g;
-    const entries: Array<[string, string]> = [];
-    let m: RegExpExecArray | null;
-    while ((m = varRegex.exec(block)) !== null) {
-      const name = m[1]!;
-      const value = m[2]!.trim();
-      if (value === "initial") continue;
-      // Avoid overwriting concrete var with self-referential `@theme inline reference` alias
-      if (value !== `var(--${name})`) {
-        rawVarsByScope[scope]![name] = value;
-      }
-      entries.push([name, value]);
-    }
-    for (const [name, rawValue] of entries) {
-      const value = resolveVar(scope, rawValue, name);
-      if (name.startsWith("color-")) {
-        if (!isConcreteColor(value)) continue;
-        targetColors[name.slice("color-".length)] = value;
-      } else if (collectPrimitives && name.startsWith("spacing-")) {
+  for (const [name, raw] of root) {
+    if (raw === "initial") continue;
+    const value = resolveCssValue(root, raw) ?? raw;
+    if (name.startsWith("spacing-") || name.startsWith("radius-")) {
+      const px = parsePxValue(value);
+      const key = name.slice(name.indexOf("-") + 1);
+      if (px !== null) (name.startsWith("spacing-") ? spacing : radius)[key] = px;
+    } else if (name.startsWith("text-") && !name.startsWith("text-shadow-")) {
+      const [key, suffix] = name.slice("text-".length).split("--");
+      if (!key) continue;
+      if (suffix === undefined) {
+        textSizeNames.add(key);
         const px = parsePxValue(value);
-        if (px !== null) spacing[name.slice("spacing-".length)] = px;
-      } else if (collectPrimitives && name.startsWith("radius-")) {
-        const px = parsePxValue(value);
-        if (px !== null) radius[name.slice("radius-".length)] = px;
-      } else if (collectPrimitives && name.startsWith("text-") && !name.startsWith("text-shadow-")) {
-        const [key, suffix] = name.slice("text-".length).split("--");
-        if (!key) continue;
-        if (suffix === undefined) {
-          textSizeNames.add(key);
-          const px = parsePxValue(value);
-          if (px !== null && Number.isFinite(px)) textSizes[key] = px;
-          else delete textSizes[key];
-        } else if (suffix === "line-height") {
-          const height = Number(value);
-          if (Number.isFinite(height) && height >= 0) textLineHeights[key] = height;
-          else delete textLineHeights[key];
+        if (px !== null && Number.isFinite(px)) textSizes[key] = px;
+      } else if (suffix === "line-height") {
+        const height = Number(value);
+        if (Number.isFinite(height) && height >= 0) textLineHeights[key] = height;
+      }
+    }
+  }
+
+  const channelFunction = /^(rgba?|hsla?|oklch)\(\s*(var\(.+\))\s*\)$/i;
+  const colors = (vars: Map<string, string>) => {
+    const values: Record<string, string> = Object.create(null);
+    const tokens: Record<string, InkSource> = Object.create(null);
+    for (const [name, raw] of vars) {
+      const prefixed = name.startsWith("color-");
+      if (!prefixed && !/^(?:background|foreground|[\w-]+-foreground|ink-[\w-]+|surface(?:-[\w-]+)?|border)$/.test(name)) continue;
+      const key = prefixed ? name.slice("color-".length) : name;
+      if (!key || key in Object.prototype || (!prefixed && vars.has("color-" + name))) continue;
+      let value = resolveCssValue(vars, raw);
+      // A channel list is not a color until the surrounding function is applied.
+      const channels = value?.match(channelFunction);
+      if (channels) {
+        const args = resolveCssValue(vars, channels[2]!);
+        if (!args) continue;
+        value = channels[1] + "(" + args + ")";
+      }
+      if (!value || !/^(?:white|black|transparent|#[\da-f]{3,8}|(?:rgba?|hsla?|oklch)\(.+\))$/i.test(value)) continue;
+      try { parseCssColor(value); } catch { continue; }
+      values[key] = value;
+      if (classifyColorRole(key).bucket === "inks") {
+        if (prefixed && tailwind.has(name)) {
+          const source = inline.has(name) ? tailwind.get(name) : undefined;
+          const wrapper = source?.match(channelFunction);
+          const alias = (wrapper?.[2] ?? source)?.match(/^var\(\s*(--[\w-]+)\s*(?:,[\s\S]+)?\)$/);
+          tokens[key] = {
+            textToken: `text-${key}`,
+            ...(!inline.has(name) && { themeVariable: "--" + name }),
+            ...(alias && { textVariable: alias[1] }),
+            ...(wrapper && { textFunction: wrapper[1] }),
+          };
+        } else {
+          tokens[key] = { textToken: `var(--${name})`, textVariable: "--" + name };
         }
       }
     }
+    return { values, tokens };
   };
-
-  // String-aware brace matcher (`clean` already stripped CSS block comments).
-  const findMatchingBrace = (css: string, openIdx: number): number => {
-    let depth = 1;
-    let i = openIdx + 1;
-    const n = css.length;
-    while (i < n && depth > 0) {
-      const ch = css[i]!;
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        const q = ch;
-        i++;
-        while (i < n && css[i] !== q) {
-          if (css[i] === "\\") i += 2;
-          else i++;
-        }
-        if (i < n) i++;
-        continue;
-      }
-      if (ch === "{") depth++;
-      else if (ch === "}") depth--;
-      i++;
-    }
-    return depth === 0 ? i - 1 : -1;
+  const base = colors(root);
+  const scoped = (theme: string) => {
+    const vars = overrides.get(theme);
+    return vars?.size ? colors(new Map([...root, ...vars])) : undefined;
   };
-
-  const hasBareRootSelector = (selectorList: string): boolean => {
-    let part = "";
-    let parenDepth = 0;
-    let bracketDepth = 0;
-    let quote: string | null = null;
-    const parts: string[] = [];
-    for (let i = 0; i < selectorList.length; i++) {
-      const ch = selectorList[i]!;
-      if (quote) {
-        part += ch;
-        if (ch === "\\") {
-          if (i + 1 < selectorList.length) part += selectorList[++i]!;
-        } else if (ch === quote) {
-          quote = null;
-        }
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        part += ch;
-      } else if (ch === "(") {
-        parenDepth++;
-        part += ch;
-      } else if (ch === ")" && parenDepth > 0) {
-        parenDepth--;
-        part += ch;
-      } else if (ch === "[") {
-        bracketDepth++;
-        part += ch;
-      } else if (ch === "]" && bracketDepth > 0) {
-        bracketDepth--;
-        part += ch;
-      } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
-        parts.push(part.trim());
-        part = "";
-      } else {
-        part += ch;
-      }
-    }
-    if (part.trim()) parts.push(part.trim());
-    return parts.some((sel) => sel.toLowerCase() === ":root");
-  };
-
-  const extractMediaRootBlocks = (
-    innerCss: string,
-    target: Record<string, string>,
-    scheme: string
-  ) => {
-    let i = 0;
-    const n = innerCss.length;
-    let stmtStart = 0;
-    while (i < n) {
-      const ch = innerCss[i]!;
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        const q = ch;
-        i++;
-        while (i < n && innerCss[i] !== q) {
-          if (innerCss[i] === "\\") i += 2;
-          else i++;
-        }
-        if (i < n) i++;
-        continue;
-      }
-      if (ch === ";") {
-        stmtStart = i + 1;
-        i++;
-        continue;
-      }
-      if (ch === "{") {
-        const closeIdx = findMatchingBrace(innerCss, i);
-        if (closeIdx === -1) break;
-        const prelude = innerCss.slice(stmtStart, i).trim();
-        const body = innerCss.slice(i + 1, closeIdx);
-        if (hasBareRootSelector(prelude)) {
-          extractVars(body, target, false, scheme);
-        }
-        i = closeIdx + 1;
-        stmtStart = i;
-        continue;
-      }
-      i++;
-    }
-  };
-
-  // Extract `@media ... (prefers-color-scheme: light|dark) ... { :root { ... } }` first and mask them out
-  // so nested `:root` blocks are never mistaken for top-level default-theme `:root` declarations.
-  let cleanWithoutMedia = clean;
-  const mediaHeaderRe = /@media\b[^{};]*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)[^{};]*\{/gi;
-  const mediaSpans: Array<[number, number]> = [];
-  let mm: RegExpExecArray | null;
-  while ((mm = mediaHeaderRe.exec(clean)) !== null) {
-    const scheme = mm[1]!.toLowerCase();
-    const openBraceIdx = mm.index + mm[0].length - 1;
-    const closeBraceIdx = findMatchingBrace(clean, openBraceIdx);
-    if (closeBraceIdx !== -1) {
-      const inner = clean.slice(openBraceIdx + 1, closeBraceIdx);
-      const target = scheme === "dark" ? darkColors : explicitLightColors;
-      extractMediaRootBlocks(inner, target, scheme);
-      mediaSpans.push([mm.index, closeBraceIdx + 1]);
-      mediaHeaderRe.lastIndex = closeBraceIdx + 1;
+  const light = scoped("light");
+  const dark = scoped("dark");
+  const darkDefault = !!light && !dark && Object.keys(base.values).length > 0;
+  const lightTheme = light ?? base;
+  const darkTheme = dark ?? (darkDefault ? base : undefined);
+  const textTokens: Record<string, Record<string, InkSource>> = { light: lightTheme.tokens };
+  if (darkTheme) textTokens.dark = darkTheme.tokens;
+  const extraThemeColors: Record<string, Record<string, string>> = {};
+  for (const key of overrides.keys()) {
+    if (key === "light" || key === "dark") continue;
+    const table = scoped(key);
+    if (table && Object.keys(table.values).length) {
+      extraThemeColors[key] = table.values;
+      textTokens[key] = table.tokens;
     }
   }
-  if (mediaSpans.length > 0) {
-    let masked = "";
-    let cursor = 0;
-    for (const [s, e] of mediaSpans) {
-      masked += clean.slice(cursor, s) + " ".repeat(e - s);
-      cursor = e;
-    }
-    masked += clean.slice(cursor);
-    cleanWithoutMedia = masked;
-  }
-
-  const themeBlocks = cleanWithoutMedia.matchAll(
-    /@theme(?:\s+(?:inline|static|reference|default))*\s*\{([\s\S]*?)\}/g
-  );
-  for (const m of themeBlocks) {
-    extractVars(m[1]!, rootColors, true, "__root");
-  }
-
-  const rootBlocks = cleanWithoutMedia.matchAll(/:root\s*\{([\s\S]*?)\}/g);
-  for (const m of rootBlocks) {
-    extractVars(m[1]!, rootColors, true, "__root");
-  }
-
-  const lightBlocks = cleanWithoutMedia.matchAll(
-    /(?:(?:html)?\.light|\[data-theme=["']light["']\])\s*\{([\s\S]*?)\}/g
-  );
-  for (const m of lightBlocks) {
-    extractVars(m[1]!, explicitLightColors, false, "light");
-  }
-
-  const darkBlocks = cleanWithoutMedia.matchAll(
-    /(?:(?:html)?\.dark|\[data-theme=["']dark["']\])\s*\{([\s\S]*?)\}/g
-  );
-  for (const m of darkBlocks) {
-    extractVars(m[1]!, darkColors, false, "dark");
-  }
-
-  const attrThemeBlocks = cleanWithoutMedia.matchAll(/\[data-theme=["']([^"']+)["']\]\s*\{([\s\S]*?)\}/g);
-  for (const m of attrThemeBlocks) {
-    const tName = m[1]!;
-    if (tName === "light" || tName === "dark") continue;
-    extraThemeColors[tName] ??= {};
-    extractVars(m[1] ? m[2]! : "", extraThemeColors[tName]!, false, tName);
-  }
-
-  const classThemeBlocks = cleanWithoutMedia.matchAll(/\.theme-([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g);
-  for (const m of classThemeBlocks) {
-    const tName = m[1]!;
-    if (tName === "light" || tName === "dark") continue;
-    extraThemeColors[tName] ??= {};
-    extractVars(m[2]!, extraThemeColors[tName]!, false, tName);
-  }
-
-  const hasExplicitLight = Object.keys(explicitLightColors).length > 0;
-  const hasExplicitDark = Object.keys(darkColors).length > 0;
-  const isDarkDefault = hasExplicitLight && !hasExplicitDark && Object.keys(rootColors).length > 0;
-
-  if (isDarkDefault) {
-    return {
-      lightColors: explicitLightColors,
-      darkColors: rootColors,
-      extraThemeColors,
-      spacing,
-      radius,
-      textSizes,
-      textSizeNames: [...textSizeNames],
-      textLineHeights,
-      detectedDefaultTheme: "dark",
-    };
-  }
-
-  const lightColors: Record<string, string> = { ...rootColors, ...explicitLightColors };
   return {
-    lightColors,
-    darkColors,
-    extraThemeColors,
-    spacing,
-    radius,
-    textSizes,
-    textSizeNames: [...textSizeNames],
-    textLineHeights,
-    detectedDefaultTheme: "light",
+    lightColors: lightTheme.values,
+    darkColors: darkTheme?.values ?? {},
+    textTokens,
+    extraThemeColors, spacing, radius, textSizes, textSizeNames: [...textSizeNames], textLineHeights,
+    detectedDefaultTheme: darkDefault ? "dark" : "light",
+    detectedThemeSwitchStrategy: strategy,
+    detectedThemeClasses: themeClasses,
   };
 }
 
@@ -668,6 +565,7 @@ function classifyColorRole(
   if (tokenName === "text" || tokenName === "foreground") {
     return { bucket: "inks", key: "primary" };
   }
+  if (tokenName.endsWith("-foreground")) return { bucket: "inks", key: tokenName };
   if (tokenName === "border") {
     return { bucket: "borders", key: "default" };
   }
@@ -1447,7 +1345,7 @@ export async function parseContractBoundary(
   const presetThemeCssList = presetAssets.themeCssList.map(parseTailwindThemeCss);
 
   const surfaces: Record<string, Record<string, NormalizedColor>> = {};
-  const inks: Record<string, Record<string, NormalizedColor>> = {};
+  const inks: Record<string, Record<string, ContractInk>> = {};
   const borders: Record<string, Record<string, NormalizedColor>> = {};
   const themeSet = new Set<string>(["light"]);
 
@@ -1455,12 +1353,15 @@ export async function parseContractBoundary(
     bucket: "surfaces" | "inks" | "borders",
     key: string,
     theme: string,
-    rawColor: string
+    rawColor: string,
+    source?: InkSource
   ) => {
     themeSet.add(theme);
     const target = bucket === "surfaces" ? surfaces : bucket === "inks" ? inks : borders;
     target[key] ??= {};
-    target[key]![theme] = parseCssColor(rawColor);
+    const color = parseCssColor(rawColor);
+    if (bucket === "inks" && source) inks[key]![theme] = { ...color, ...source };
+    else target[key]![theme] = color;
   };
 
   for (const pd of presetDesigns) {
@@ -1518,20 +1419,12 @@ export async function parseContractBoundary(
     }
   }
 
-  for (const [k, v] of Object.entries(themeCss.lightColors)) {
-    const { bucket, key } = classifyColorRole(k);
-    putColor(bucket, key, "light", v);
-  }
-
-  for (const [k, v] of Object.entries(themeCss.darkColors)) {
-    const { bucket, key } = classifyColorRole(k);
-    putColor(bucket, key, "dark", v);
-  }
-
-  for (const [themeName, colorMap] of Object.entries(themeCss.extraThemeColors)) {
-    for (const [k, v] of Object.entries(colorMap)) {
-      const { bucket, key } = classifyColorRole(k);
-      putColor(bucket, key, themeName, v);
+  for (const [theme, colorMap] of Object.entries({
+    light: themeCss.lightColors, dark: themeCss.darkColors, ...themeCss.extraThemeColors,
+  })) {
+    for (const [name, value] of Object.entries(colorMap)) {
+      const { bucket, key } = classifyColorRole(name);
+      putColor(bucket, key, theme, value, themeCss.textTokens?.[theme]?.[name]);
     }
   }
 
@@ -1712,7 +1605,9 @@ export async function parseContractBoundary(
     contractInput.defaultTheme ?? themeCss.detectedDefaultTheme ?? "light";
 
   const themeSwitchStrategy: ThemeSwitchStrategy =
-    contractInput.themeSwitchStrategy ?? "class";
+    contractInput.themeSwitchStrategy ?? themeCss.detectedThemeSwitchStrategy ?? "class";
+
+  const themeClasses = themeSwitchStrategy === "class" ? themeCss.detectedThemeClasses : undefined;
 
   const aesthetics: AestheticsContract = {
     enabled: contractInput.aesthetics?.enabled ?? true,
@@ -1744,6 +1639,7 @@ export async function parseContractBoundary(
     themes,
     ...(defaultTheme === "dark" ? { defaultTheme } : {}),
     themeSwitchStrategy,
+    ...(themeClasses && { themeClasses }),
     surfaces,
     inks,
     borders,
@@ -1766,6 +1662,7 @@ export async function parseContractBoundary(
       themes,
       defaultTheme,
       themeSwitchStrategy,
+      ...(themeClasses && { themeClasses }),
       surfaces,
       inks,
       borders,

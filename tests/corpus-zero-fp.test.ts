@@ -234,3 +234,30 @@ test("the Next.js repair revisits the previously obscured Tab stop on both scree
     expect(after.delta?.fixed).toContain(obscured!.id);
   } finally { await engine.close(); await corpus.server.stop(true); }
 }, 30_000);
+
+test("each live repair keeps the failing document's targets and clears every original finding", async () => {
+  const corpus = serveCorpus();
+  const engine = new KikuOracleEngine();
+  try {
+    const contract = await corpusContract();
+    for (const { id, expectedBugs } of corpus.archetypes) {
+      const url = corpus.origin + "/corpus/" + id + "/live";
+      const ids = async () => [...(await (await fetch(url)).text()).matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+      const verify = () => engine.verify({ url, contract, viewports: ["1280x800", "375x812"], timeoutBudgetMs: 6000 });
+      corpus.broken.add(id);
+      const targets = await ids();
+      const before = await verify();
+      expect(before.partial, id).toBe(false);
+      for (const bug of expectedBugs) expect(before.violations.map(v => v.code), id).toContain(bug);
+      corpus.broken.delete(id);
+      expect(await ids(), id).toEqual(targets);
+      const after = await verify();
+      expect(after.partialReasons, id).toBeUndefined();
+      expect(after.violations, id).toEqual([]);
+      expect(after.delta, id).toEqual({ fixed: before.violations.map(v => v.id), remaining: [], newlyIntroduced: [] });
+    }
+  } finally {
+    await engine.close();
+    corpus.server.stop(true);
+  }
+}, 60000);

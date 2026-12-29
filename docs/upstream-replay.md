@@ -51,7 +51,7 @@ The table lists the 24 comparisons that run the oracle in Chromium. The [complet
 
 ## Reading the results
 
-These runs used Playwright Core 1.66.0 on macOS. All three engines ran the same 21 desktop cases. Chromium also ran the touch checks and direct observations. The last column counts distinct control and action pairs out of 34.
+These runs used Playwright Core 1.66.1 on macOS. All three engines ran the same 21 desktop cases. Chromium also ran the touch checks and direct observations. The last column counts distinct control and action pairs out of 34.
 
 | Engine | Changes tried | Differences reproduced | Repairs verified | Actions verified | Direct differences only | Unchanged | Pairs tried / reproduced / verified |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -61,7 +61,9 @@ These runs used Playwright Core 1.66.0 on macOS. All three engines ran the same 
 
 Plain Home and End (#3798) left the caret in place on both builds in Firefox and WebKit on macOS. Firefox also delivered one menu callback in both builds (#3766). An earlier WebKit run on Linux verified both caret keys on the previous 18-case suite. The table reports the current macOS runs.
 
-For #2708, kiku follows the selected tab’s `aria-controls` after ArrowRight moves selection from A to B. A clipped, zero-height panel can still expose its role. The separate tab order fixture (#2145) keeps inactive panels mounted with `hidden` on both builds to isolate the index change.
+For #2708, kiku captures the selected tab’s panel before pressing ArrowRight. When selection moves from A to B, Headless UI replaces A’s panel with a clipped, zero-height placeholder. The placeholder still has the same ID, role and tab label. The older build exposes that role to assistive technology.
+
+By default, Headless UI 1.7.7 and 1.7.8 both leave inactive panel placeholders mounted without `hidden`. This would trigger the inactive panel finding in both builds. The tab order fixture (#2145) uses `unmount={false}` so both releases keep the panels mounted with `hidden`, isolating the change in the selected index.
 
 For #2610, the trigger and input control the same visible listbox. The [combobox check](../src/combobox-expanded.ts) requires a visible option and reads the input’s `aria-expanded` after the click handlers settle. Both releases disable their Escape handler with the input, so the fixture handles cancellation and returns focus to the button in both builds.
 

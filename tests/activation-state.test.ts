@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { expect, test } from "bun:test";
-import { KikuOracleEngine } from "../src/oracle.ts";
+import { KikuOracleEngine, type VerifyOptions } from "../src/oracle.ts";
 import { prepareActionReview, reviewActions } from "../src/action-review.ts";
 
 function tabs(mode: string) {
@@ -154,3 +154,280 @@ for (const [render, action, key, clean] of cases) {
     }
   }, 35_000);
 }
+
+const phone = { emulateIPhone: true, viewports: ["390x760"] };
+const fullPage = { targetSelector: undefined };
+
+function fixture(html: string, mode = "broken") {
+  return Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+      <style>button,input,[role=option]{min-width:68px;min-height:48px}</style>
+      <script>
+        const mode = ${JSON.stringify(mode)};
+        function frames(count, done) {
+          requestAnimationFrame(() => count === 1 ? done() : frames(count - 1, done));
+        }
+      </script>${html}`, { headers: { "Content-Type": "text/html" } }),
+  });
+}
+
+async function inspect(html: string, settings: Partial<VerifyOptions> = {}, mode = "broken", baseline?: string) {
+  const server = fixture(html, mode);
+  const base = baseline ? fixture(baseline) : undefined;
+  const engine = new KikuOracleEngine();
+  try {
+    const verify = { url: server.url.href, viewports: ["900x700"], targetSelector: "#start",
+      timeoutBudgetMs: 9000, ...settings };
+    const report = base
+      ? await reviewActions(engine, verify, prepareActionReview(server.url.href, base.url.href))
+      : await engine.verify(verify);
+    expect(report.summary.pageErrors ?? []).toEqual([]);
+    return report;
+  } finally {
+    await engine.close();
+    server.stop(true);
+    base?.stop(true);
+  }
+}
+
+function onArrow(effect: string) {
+  return tabs("exit").replace('if (mode === "broken")', `${effect}; if (mode === "broken")`);
+}
+
+for (const [name, effect] of [
+  ["child animation", `first.innerHTML = "<div>Alpha</div>";
+    first.firstChild.animate([{opacity:1},{opacity:0}], 480).finished.then(() => first.hidden = true)`],
+  ...[2, 5].map(n => [`${n} frame fade`, `let n = ${n};
+    requestAnimationFrame(function fade() {
+      first.style.opacity = --n / ${n};
+      if (n) requestAnimationFrame(fade); else first.hidden = true;
+    })`] as const),
+] as const) {
+  test(`An inactive panel can finish a ${name}`, async () => {
+    const result = await inspect(onArrow(effect), {}, "exit", tabs("broken"));
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Arrow hides inactive tabpanel", outcome: "fixed",
+    }));
+    expect(result.violations).toEqual([]);
+    expect(result.partial).toBe(false);
+  }, 15_000);
+}
+
+for (const [name, effect] of [
+  ["child animation", `first.innerHTML = "<div>Alpha</div>";
+    first.firstChild.animate([{opacity:1},{opacity:0}], 2000)`],
+  ["moving child", `first.innerHTML = "<div>Alpha</div>";
+    requestAnimationFrame(function move(t) {
+      first.firstChild.style.transform = "translateX(" + t % 20 + "px)";
+      requestAnimationFrame(move);
+    })`],
+] as const) {
+  test(`An unfinished ${name} leaves panel exposure unconfirmed`, async () => {
+    const result = await inspect(onArrow(effect), {}, "exit");
+    expect(result.violations).toEqual([]);
+    expect(result.partialReasons).toContain("tab-panel-incomplete");
+  });
+}
+
+for (const effect of ['first.removeAttribute("id")', 'first.id = "other"', 'start.removeAttribute("aria-controls")']) {
+  for (const targeted of [true, false]) {
+    test(`${targeted ? "Target" : "Page"} review still finds an exposed panel after ${effect}`, async () => {
+      const result = await inspect(onArrow(effect), targeted ? {} : fullPage, "exit", tabs("broken"));
+      expect(result.actionReview?.checks.filter(c => c.action === "Arrow hides inactive tabpanel")
+        .map(c => c.outcome)).toEqual(["remaining"]);
+      expect(result.violations.filter(v => v.measured.inactivePanelExposed)).toHaveLength(1);
+    }, 15_000);
+  }
+}
+
+test("A missing panel before the arrow key cannot confirm a repair", async () => {
+  const result = await inspect(tabs("exit").replace('id="first"', ""), {}, "exit", tabs("broken"));
+  expect(result.actionReview?.status).toBe("incomplete");
+  expect(result.actionReview?.checks.some(c => c.outcome === "fixed")).toBe(false);
+}, 15_000);
+
+for (const n of [2, 5, 20]) {
+  test(`Combobox expansion can follow the list by ${n} frames`, async () => {
+    const result = await inspect(options("fixed").replace('field.setAttribute("aria-expanded","true");',
+      `frames(${n}, () => field.setAttribute("aria-expanded","true"));`), {}, "fixed", options("broken"));
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Click syncs combobox expanded state", outcome: "fixed",
+    }));
+    expect(result.violations).toEqual([]);
+  }, 15_000);
+}
+
+for (const [name, html] of [
+  ["aria-owns", options("broken").replace("aria-controls", "aria-owns")],
+  ["multiple IDs", options("broken").replaceAll('aria-controls="choices"', 'aria-controls="description choices"')],
+  ["group", '<div role="group">' + options("broken").replaceAll('aria-controls="choices"', "") + "</div>"],
+] as const) {
+  test(`A combobox linked by ${name} must announce the visible list`, async () => {
+    const result = await inspect(html);
+    expect(result.violations.filter(v => v.measured.listboxVisible).map(v => v.target.selector)).toEqual(["#field"]);
+  });
+}
+
+test("A combobox that opens its list on a later frame must still report expansion", async () => {
+  const result = await inspect(options("broken") + `<script>
+    const openList = start.onclick;
+    start.onclick = () => frames(2, openList);
+  </script>`);
+  expect(result.violations.filter(v => v.measured.listboxVisible)).toHaveLength(1);
+});
+
+test("Ambiguous combobox groups cannot link an unrelated input to a list", async () => {
+  const result = await inspect('<div role="group"><input role="combobox" aria-label="Other">' +
+    options("broken").replaceAll('aria-controls="choices"', "") + "</div>");
+  expect(result.violations.filter(v => v.measured.listboxVisible)).toEqual([]);
+});
+
+const downstream = `<div id="rest"><div role="tablist">
+  <button role="tab" aria-selected="true">Alpha</button>
+  <button role="tab" aria-selected="false">Beta</button>
+</div></div>`;
+
+for (const close of ["Escape", "trigger", "neither"]) {
+  test(`Tap cleanup with a long timer when ${close} closes the list`, async () => {
+    const result = await inspect(listbox("fixed") + downstream + `<script>
+      const openList = () => {
+        choices.hidden = false;
+        rest.inert = true;
+        start.setAttribute("aria-expanded", "true");
+        choices.focus();
+        setTimeout(() => {}, 2000);
+      };
+      const dismiss = choices.onkeydown;
+      function closeList() { dismiss({ key: "Escape" }); rest.inert = false; }
+      start.onclick = () => {
+        if (choices.hidden) openList();
+        else if (mode === "trigger") closeList();
+      };
+      choices.onkeydown = e => {
+        if (e.key === "Escape" && (!touch || mode === "Escape")) closeList();
+      };
+    </script>`, { ...phone, ...fullPage }, close);
+    if (close === "neither") {
+      expect(result.partial).toBe(true);
+      expect(result.partialReasons).toContain("listbox-touch-cleanup-incomplete");
+    } else {
+      expect(result.partialReasons ?? []).toEqual([]);
+      expect(result.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN" && v.target.role === "tab")).toHaveLength(2);
+    }
+  }, 15_000);
+}
+
+test("A nearby static listbox does not mask a missed tap", async () => {
+  const result = await inspect(listbox("broken") + '<div role="listbox"><div role="option">Other</div></div>', phone);
+  expect(result.violations.filter(v => v.measured.touchClosed)).toHaveLength(1);
+});
+
+test("A small phone budget reports an untested tap", async () => {
+  const result = await inspect(listbox("broken"), { ...phone, timeoutBudgetMs: 1500 });
+  expect(result.partial).toBe(true);
+  expect(result.partialReasons).toContain("budget-exhausted");
+});
+
+test("A tap can open its list after 20 frames", async () => {
+  const result = await inspect(listbox("deferred").replace("setTimeout(start.onclick, 420)", "frames(20, start.onclick)"),
+    phone, "deferred", listbox("broken"));
+  expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+    action: "Touch opens listbox", outcome: "fixed",
+  }));
+  expect(result.violations).toEqual([]);
+}, 15_000);
+
+test("A tap waits for the listbox entrance animation before judging a closed list", async () => {
+  const html = listbox("fixed") + `<script>
+    const openList = start.onclick;
+    start.onclick = () => {
+      if (!touch) return openList();
+      choices.hidden = false;
+      choices.animate([{opacity:0}, {opacity:0}], 550).finished.then(openList);
+    };
+  </script>`;
+  const result = await inspect(html, phone, "fixed", listbox("broken"));
+  expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+    action: "Touch opens listbox", outcome: "fixed",
+  }));
+  expect(result.violations).toEqual([]);
+}, 15_000);
+
+test("Cleanup restores the page even when the expanded list never becomes visible", async () => {
+  const html = listbox("fixed") + downstream + `<script>
+    const openList = start.onclick;
+    start.onclick = () => {
+      if (!touch) return openList();
+      rest.inert = true;
+      start.setAttribute("aria-expanded", "true");
+      setTimeout(() => {}, 2000);
+    };
+    document.addEventListener("keydown", e => {
+      if (touch && e.key === "Escape") {
+        rest.inert = false;
+        start.setAttribute("aria-expanded", "false");
+      }
+    });
+  </script>`;
+  const result = await inspect(html, { ...phone, ...fullPage }, "fixed");
+  expect(result.partial).toBe(false);
+  expect(result.violations.filter(v => v.code === "KEYBOARD_NAV_BROKEN" && v.target.role === "tab")).toHaveLength(2);
+}, 15_000);
+
+function disabledButton(content: string, role = "switch") {
+  return `<button type="button" id="start" role="${role}" aria-disabled="true" aria-checked="false"
+    onclick="this.setAttribute('aria-checked','true')">${content}</button>`;
+}
+
+for (const [name, html, role] of [
+  ["span", disabledButton("<span>Alerts</span>"), "switch"],
+  ["svg", disabledButton('<svg width="48" height="42"><rect width="48" height="42"/></svg>', "checkbox"), "checkbox"],
+  ["below viewport", '<div style="height:1200px"></div>' + disabledButton("Alerts"), "switch"],
+  ["shadow root", `<div id="host"></div><script>host.attachShadow({mode:"open"}).innerHTML =
+    ${JSON.stringify(disabledButton("Alerts"))};</script>`, "switch"],
+  ...["checkbox", "radio"].map(role => [`native ${role}`,
+    `<input type="${role}" id="start" aria-label="Alerts" aria-disabled="true">`, role] as const),
+] as const) {
+  test(`Disabled toggle detects a checked state change with ${name}`, async () => {
+    const result = await inspect(html, fullPage);
+    expect(result.violations.filter(v => v.measured.disabledChanged).map(v => v.target.role)).toEqual([role]);
+  });
+}
+
+test("A nested interactive child is not a safe disabled toggle target", async () => {
+  const result = await inspect(`<div id="start" role="checkbox" aria-disabled="true" aria-checked="false"
+    onclick="this.setAttribute('aria-checked','true')"><button style="width:100%">Inner</button></div>`);
+  expect(result.violations.filter(v => v.measured.disabledChanged)).toEqual([]);
+});
+
+for (const n of [12, 20]) {
+  test(`A disabled control can restore its checked state after ${n} frames`, async () => {
+    const result = await inspect(toggle("restore").replace("setTimeout(() => start.checked = false, 320)",
+      `frames(${n}, () => start.checked = false)`), {}, "restore", toggle("broken"));
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Click preserves disabled state", outcome: "fixed",
+    }));
+    expect(result.violations).toEqual([]);
+  }, 15_000);
+}
+
+test("A disabled toggle that blocks subsequent actions leaves the run incomplete", async () => {
+  const result = await inspect(disabledButton("Alerts").replace("this.setAttribute", "rest.inert = true; this.setAttribute") + downstream, fullPage);
+  expect(result.partial).toBe(true);
+  expect(result.partialReasons).toContain("overlay-cleanup-incomplete");
+});
+
+test("A replacement panel with the same label still represents its inactive tab", async () => {
+  const result = await inspect(onArrow(`first.outerHTML =
+    '<span role="tabpanel" id="first" aria-labelledby="start"></span>'`)
+    .replace('id="first">Alpha', 'id="first" aria-labelledby="start">Alpha'), {}, "exit");
+  expect(result.violations.filter(v => v.measured.inactivePanelExposed)).toHaveLength(1);
+});
+
+test("An unrelated replacement cannot hide a connected panel that lost its ID", async () => {
+  const result = await inspect(onArrow(`const original = first;
+    original.removeAttribute("id");
+    original.insertAdjacentHTML("afterend", '<div role="tabpanel" id="first" hidden></div>')`), {}, "exit");
+  expect(result.violations.filter(v => v.measured.inactivePanelExposed)).toHaveLength(1);
+});

@@ -27,6 +27,21 @@ for (const widget of document.querySelectorAll("[data-reference-tabs]")) {
 }
 
 const byId = (id) => id && document.getElementById(id);
+// A pending hover can deliver interest after Escape dismissed a click preview.
+for (const trigger of document.querySelectorAll("button[interestfor][popovertarget]")) {
+  const id = trigger.getAttribute("interestfor");
+  const preview = byId(id);
+  if (!preview || id !== trigger.getAttribute("popovertarget")) continue;
+  let dismissed = false;
+  preview.addEventListener("beforetoggle", (event) => { dismissed = event.newState === "closed"; });
+  preview.addEventListener("interest", (event) => {
+    if (dismissed) event.preventDefault();
+  });
+  const reset = () => { dismissed = false; };
+  trigger.addEventListener("pointerenter", reset);
+  trigger.addEventListener("focus", reset);
+}
+
 const invokerCommands = "commandForElement" in HTMLButtonElement.prototype;
 const dialogOpeners = new Map();
 for (const opener of document.querySelectorAll('button[command="show-modal"][commandfor], button[aria-haspopup="dialog"][aria-controls]')) {
