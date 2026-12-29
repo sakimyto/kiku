@@ -237,3 +237,25 @@ test("ambiguous touch scrolling appears in the report, pretty output and MCP", a
     server.stop(true);
   }
 }, 20_000);
+
+test("a short modal ignores incidental overflow but counts ambiguous gestures", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const mode = new URL(req.url).pathname.slice(1);
+    const html = mode === "diagonal" ? modal(mode, true) :
+      modal("short", false, `<pre style="overflow:auto;${mode}">${"line".repeat(40)}</pre>`);
+    return new Response(html, { headers: { "Content-Type": "text/html" } });
+  } });
+  const engine = new KikuOracleEngine();
+  try {
+    for (const mode of ["", "diagonal", "scroll-snap-type:x", "touch-action:none", "scroll-behavior:smooth"]) {
+      const result = await engine.verify({ url: server.url.href + mode, emulateIPhone: true,
+        targetSelector: "#open", viewports: ["390x760"] });
+      expect(result.partial, mode).toBe(false);
+      expect(result.violations, mode).toEqual([]);
+      expect(result.summary.skippedTouchModalCount, mode).toBe(mode ? 1 : undefined);
+    }
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20_000);

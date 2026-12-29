@@ -22,6 +22,17 @@ async function replay(page: Page, id: Case, browser: Engine) {
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const start = page.locator("#start");
   switch (id) {
+    case 3726: {
+      await start.click();
+      await page.locator("#start-menu").waitFor();
+      assert.equal(await start.getAttribute("aria-expanded"), "true");
+      const next = page.locator("#next");
+      await next.click();
+      await page.locator("#next-menu").waitFor();
+      await page.waitForTimeout(250);
+      return [await start.getAttribute("aria-expanded"), await page.locator("#start-menu").isVisible(),
+        await next.getAttribute("aria-expanded"), await page.locator("#next-menu").isVisible()];
+    }
     case 1511: {
       await start.focus();
       await start.click();
@@ -288,6 +299,11 @@ async function compare(name: Engine) {
         assert.deepEqual(after.behavior, { cancelled: false, moved: true }, label);
         expected.push("MODAL_SCROLL_BLOCKED");
         assert.equal(failures[0]?.measured.axis, id === 2889 ? "x" : "y", label);
+      } else if (id === 3726) {
+        assert.deepEqual(before.behavior, ["true", true, "true", true], label);
+        assert.deepEqual(after.behavior, ["false", false, "true", true], label);
+        assert.equal(failures[0]?.measured.siblingMenusOpen, 2, label);
+        expected.push("INVALID_ARIA_STATE/click");
       } else if (id === 1511) {
         assert.deepEqual(before.behavior, [true], label);
         assert.deepEqual(after.behavior, [false], label);

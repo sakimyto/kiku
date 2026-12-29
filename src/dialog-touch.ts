@@ -22,7 +22,6 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
     };
     // No overflow is out of scope. A null plan marks an ambiguous gesture.
     const skipped = { plan: null };
-    if (candidates.length > 500) return candidates.some(overflows) ? skipped : undefined;
     const direction = (el: HTMLElement) => {
       if (el.matches("input,select,textarea")) return;
       const style = getComputedStyle(el);
@@ -34,8 +33,18 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
       if (dx >= 120 && dy <= 1 && el.clientWidth >= 160 && scrollable(style.overflowX) &&
           style.direction === "ltr") return "x";
     };
+    const ambiguous = (el: HTMLElement) => {
+      if (!overflows(el)) return false;
+      const style = getComputedStyle(el);
+      return style.touchAction !== "auto" || style.scrollSnapType !== "none" ||
+        style.scrollBehavior !== "auto" ||
+        (el.clientWidth >= 100 && el.clientHeight >= 100 &&
+          el.scrollWidth - el.clientWidth >= 120 && el.scrollHeight - el.clientHeight >= 120);
+    };
+    if (candidates.length > 500) return candidates.some(el => direction(el) || ambiguous(el)) ? skipped : undefined;
     const boxes = candidates.filter(direction);
-    if (boxes.length !== 1) return candidates.some(overflows) ? skipped : undefined;
+    if (boxes.length === 0) return candidates.some(ambiguous) ? skipped : undefined;
+    if (boxes.length > 1) return skipped;
     const area = boxes[0]!;
     const id = area.id;
     const axis = direction(area);

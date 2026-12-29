@@ -98,3 +98,16 @@ test("all indexed actions get a real Chromium replay, including the seven modal 
     ? { ...r, status: "verified-repair", observed: ["scroll"], fixedActions: ["scroll"] } : r);
   expect(() => summarizeReplays(invented)).toThrow();
 });
+
+test("only the paired sibling click can verify the menu repair", () => {
+  expect(oracleCases.some(([id]) => id === 3726)).toBe(true);
+  const paired = rows.map((row): ReplayEvidence => row.id === 3726
+    ? { ...row, status: "verified-repair", observed: ["INVALID_ARIA_STATE/click"],
+        fixedActions: ["Click switches sibling menu"] } : row);
+  const result = summarizeReplays(paired);
+  expect(result).toMatchObject({ verified: 1, verifiedActions: 1, verifiedPairs: 1 });
+  expect(result.referenceOnly).toEqual(expect.arrayContaining([2093, 2213, 2708, 2610, 2712]));
+  expect(result.unverified.some(group => group.control === "Menu" && group.action === "click")).toBe(false);
+  expect(() => summarizeReplays(paired.map(row => row.id === 3726
+    ? { ...row, fixedActions: ["Tab exits menu"] } : row))).toThrow();
+});

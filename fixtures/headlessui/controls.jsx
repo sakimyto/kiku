@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Disclosure, Menu, Popover, RadioGroup, Switch, Tab } from "@headlessui/react";
+import { Dialog, Disclosure, Menu, Popover, RadioGroup, Switch, Tab } from "@headlessui/react";
 
 const id = Number(location.pathname.slice(1));
 function Controls() {
@@ -10,6 +10,29 @@ function Controls() {
   const increment = () => setCount(n => n + 1);
   const calls = <output id="calls">{count}</output>;
 
+  if (id === 2093) {
+    return (
+      <>
+        <button id="outside" tabIndex={1}>Outside</button>
+        <button id="start" onClick={() => update(true)}>Open</button>
+        <Dialog open={changed} onClose={() => update(false)}>
+          <Dialog.Panel>
+            <button id="first" tabIndex={2}>First</button>
+            <button id="last">Last</button>
+          </Dialog.Panel>
+        </Dialog>
+      </>
+    );
+  }
+  if (id === 2213 || id === 2708) {
+    const props = id === 2213 ? { selectedIndex: count, onChange: () => setCount(count - 1) } : {};
+    return (
+      <Tab.Group {...props}>
+        <Tab.List><Tab id="start">A</Tab><Tab>B</Tab></Tab.List>
+        <Tab.Panels><Tab.Panel>Alpha</Tab.Panel><Tab.Panel>Beta</Tab.Panel></Tab.Panels>
+      </Tab.Group>
+    );
+  }
   if (id === 3037 || id === 1887) {
     const names = changed ? ["A", "Q", "B", "C"] : ["A", "B", "C"];
     return (

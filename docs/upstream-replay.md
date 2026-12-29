@@ -1,4 +1,4 @@
-# Replay 44 Headless UI changes
+# Replay 50 Headless UI changes
 
 The Chromium benchmark exercises all 34 combinations of control and action in the [100-change index](#source-index). A replay means the browser tried the action. A reproduction requires the two builds to behave differently. A verified repair also requires kiku to find the failure and confirm the same action after the fix.
 
@@ -12,18 +12,19 @@ bun run bench:upstream
 bun run bench:tabs
 ```
 
-For the 17 shared examples, run `bunx playwright-core install firefox webkit` and then `bun run bench:upstream firefox` or `bun run bench:upstream webkit`. CI runs all three comparisons on Linux. Chromium also runs two touch checks and 25 [direct observations](../scripts/upstream-reference.ts) that depend on fixture-specific events or state.
+For the 18 shared examples, run `bunx playwright-core install firefox webkit` and then `bun run bench:upstream firefox` or `bun run bench:upstream webkit`. CI runs all three comparisons on Linux. Chromium also runs two touch checks and 30 [direct observations](../scripts/upstream-reference.ts) that depend on fixture-specific events or state.
 
 ## What counts as a repair
 
-The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection, scroll movement, events or caret position. For the 19 examples with an oracle comparison, kiku checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Unexpected errors or missing checks fail the run.
+The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection, scroll movement, events or caret position. For the 20 examples with an oracle comparison, kiku checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Unexpected errors or missing checks fail the run.
 
 The runner also serves those builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. Home and End are separate actions in a single repair. Direct observations alone earn no repair credit.
 
-The table lists the 19 comparisons that run the oracle in Chromium. The [complete case list](../scripts/upstream-coverage.ts) also identifies each direct observation and both package versions. These examples cover one library and do not establish a general detection or false-positive rate.
+The table lists the 20 comparisons that run the oracle in Chromium. The [complete case list](../scripts/upstream-coverage.ts) also identifies each direct observation and both package versions. These examples cover one library and do not establish a general detection or false-positive rate.
 
 | Upstream change | React package versions | Behavior under test | Chromium result |
 | --- | --- | --- | --- |
+| [3726](https://github.com/tailwindlabs/headlessui/pull/3726) | 2.2.2 → 2.2.3 | Clicking a second menu closes the first and clears its expanded state | Verified repair |
 | [1673](https://github.com/tailwindlabs/headlessui/pull/1673) | 1.6.6 → 1.7.0 | Tab exits a menu and reaches the next button | Verified repair |
 | [2172](https://github.com/tailwindlabs/headlessui/pull/2172) | 1.7.7 → 1.7.8 | Tab stays inside a dialog with one button | Verified repair |
 | [3704](https://github.com/tailwindlabs/headlessui/pull/3704) | 2.2.2 → 2.2.3 | Escape returns focus to an SVG opener | Verified repair |
@@ -46,15 +47,19 @@ The table lists the 19 comparisons that run the oracle in Chromium. The [complet
 
 ## Reading the results
 
-These runs used Playwright Core 1.66.0. Each row counts the published changes exercised in that engine, including cases where both versions behaved alike. Only the 17 shared fixtures can be compared across engines.
+These runs used Playwright Core 1.66.0. Each row counts the published changes exercised in that engine, including cases where both versions behaved alike. Only the 18 shared fixtures can be compared across engines.
 
 | Browser and environment | Changes tried | Differences reproduced | Repairs verified | Actions verified |
 | --- | ---: | ---: | ---: | ---: |
-| Chromium on macOS | 44 | 43 | 14 | 15 |
-| Firefox on macOS | 17 | 15 | 11 | 11 |
-| WebKit on Linux | 17 | 17 | 12 | 13 |
+| Chromium on macOS | 50 | 49 | 15 | 16 |
+| Firefox on macOS | 18 | 16 | 12 | 12 |
+| WebKit on Linux | Pending CI | — | — | — |
 
-Chromium exercised all 34 indexed combinations, reproduced a difference in 33 and verified a repair in 13. Of the 44 changes, 29 had a direct difference only, and one had no difference for the indexed action. Firefox showed no difference for plain Home and End or for the retained menu item's callback count. Run both kiku revisions against the same fixtures to measure progress.
+Chromium exercised all 34 indexed combinations, reproduced a difference in 33 and verified a repair in 14. Of the 50 changes, 34 had a direct difference only, and one had no difference for the indexed action. Firefox exercised 16 combinations, reproduced a difference in 14 and verified a repair in 11. Four changes had a direct difference only. Plain Home and End and the retained menu item's callback count were unchanged.
+
+For #3726, both menu buttons share a parent and use non-modal menus. The [sibling check](../src/menu-sibling.ts) requires two visible menus and two expanded buttons after the second click. A repair requires the first menu to close and the second to receive focus. The action review must confirm the same pair.
+
+Five more Chromium comparisons use direct observations only. #2093 checks Shift+Tab with positive tab indices, which still trigger a separate finding in both builds. #2213 checks a controlled tab index below zero. #2708 checks the inactive panel's `aria-hidden` value. #2610 disables a combobox as it opens. For #2712, Tab closes the list in both builds. Moving focus directly to another button closes it only in the newer build.
 
 The two touch comparisons use [Chromium phone emulation](action-review.md#check-a-dialog-with-touch). A physical iPhone and Safari may differ. Seven examples exercise modal scrolling, including an input, the backdrop, a static panel, smooth scrolling and dismissing one of two dialogs. The two automatic checks require a cancelled drag and a successful wheel scroll on the same surface and axis. The other five use only direct observations.
 
@@ -78,7 +83,7 @@ An arrow key can also scroll the page. Before clicking the next tab in the same 
 
 ## Source index
 
-The [candidate index](../fixtures/headlessui/candidates.tsv) maps 100 distinct pull requests in the [Headless UI React changelog](https://github.com/tailwindlabs/headlessui/blob/eea57cf46fd6767ed1059012f7073b88eb159fba/packages/@headlessui-react/CHANGELOG.md) to suggested actions. Chromium exercises 44 changes. The other 56 are candidates. To promote a candidate, pin both packages, observe the action independently, then assert the old outcome, the repaired control and the exact delta. Keep a direct-only result if kiku cannot prove the repair.
+The [candidate index](../fixtures/headlessui/candidates.tsv) maps 100 distinct pull requests in the [Headless UI React changelog](https://github.com/tailwindlabs/headlessui/blob/eea57cf46fd6767ed1059012f7073b88eb159fba/packages/@headlessui-react/CHANGELOG.md) to suggested actions. Chromium exercises 50 changes. The other 50 are candidates. To promote a candidate, pin both packages, observe the action independently, then assert the old outcome, the repaired control and the exact delta. Keep a direct-only result if kiku cannot prove the repair.
 
 The [coverage summary](../scripts/upstream-coverage.ts) counts distinct control and action pairs separately from changes. `replayedPairs` includes every attempted combination. `reproducedPairs` requires a measured difference and `verifiedPairs` requires an automatic repair for the action. Several changes may exercise the same pair. Home and End contribute two pairs when both work on that platform.
 
