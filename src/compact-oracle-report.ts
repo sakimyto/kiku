@@ -11,6 +11,7 @@ export function compact(scope: string | undefined, r: KikuOracleReport) {
     ...(r.summary.manifestWidgetsExpected !== null && { expectedWidgets: r.summary.manifestWidgetsExpected }),
     ...(r.summary.widgetsDiscovered !== r.summary.statesExplored && { widgets: r.summary.widgetsDiscovered }),
     ...(r.summary.skippedComplexBackgroundCount && { skippedComplexBackgrounds: r.summary.skippedComplexBackgroundCount }),
+    ...(r.summary.skippedTouchModalCount && { skippedTouchModals: r.summary.skippedTouchModalCount }),
     ...(r.partial && { incomplete: r.partialReasons ?? ["unspecified"] }),
     ...(r.summary.pageErrors?.length && { pageErrors: r.summary.pageErrors }),
     ...(r.summary.suppressedCount && { suppressed: r.summary.suppressedCount }),

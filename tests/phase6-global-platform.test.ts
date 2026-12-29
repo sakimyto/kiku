@@ -25,7 +25,7 @@ let servedHtml = "";
 
 beforeAll(async () => {
   server = Bun.serve({
-    port: 0,
+    hostname: "127.0.0.1", port: 0,
     fetch() {
       return new Response(servedHtml, {
         headers: { "content-type": "text/html; charset=utf-8" },
@@ -471,6 +471,13 @@ export function App() {
         contractPath: join(tmp, "kiku.contract.ts"),
       });
       expect(generateAiRules(contract, "copilot")).toContain("GitHub Copilot Instructions");
+
+      for (const mode of ["contract", "oracle-only"] as const) {
+        const rules = generateAiRules(contract, "agents", { mode });
+        for (const flag of ["--before-url", "--save-actions", "--compare-actions", "--emulate-iphone", "emulateIPhone: true"]) {
+          expect(rules).toContain(flag);
+        }
+      }
 
       const mcpRules = await handleMcpRequest(
         engine,

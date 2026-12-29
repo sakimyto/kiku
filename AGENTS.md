@@ -1,5 +1,7 @@
 # kiku repository principles
 
+[Feature Map](docs/FEATURE_MAP.md)
+
 ## Single vertical axis
 
 **kiku** focuses on one core unit: **Zero-test UI State Oracle × Design Contract**. It catches broken UI states after real user interaction (click, Tab, Shift+Tab, Escape, arrow keys, scroll, dark-mode switch) with 0% false positives on measured Clean Twin benchmarks, deterministic low-token output, source-line attribution, and 1-turn AI convergence via `delta`.

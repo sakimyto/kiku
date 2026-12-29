@@ -143,6 +143,7 @@ function navigationLine(report: KikuOracleReport): string[] {
     report.httpStatus !== undefined && `HTTP ${report.httpStatus}`,
     report.finalUrl,
     report.partialReasons?.join(", "),
+    report.summary.skippedTouchModalCount && `touch scroll skipped (${report.summary.skippedTouchModalCount})`,
   ].filter(Boolean);
   return [...(fields.length ? [fields.join(" · ")] : []), ...(report.summary.pageErrors ?? []).map(message => `Page error: ${message}`)];
 }
@@ -214,8 +215,14 @@ export function formatOracleSarif(report: KikuOracleReport, version = KIKU_VERSI
     version: "2.1.0",
     runs: [
       {
-        ...((report.actionReview || report.partial || report.httpStatus !== undefined || report.finalUrl) && {
-          properties: { actionReview: report.actionReview, pageErrors: report.summary.pageErrors, partial: report.partial, partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl },
+        ...((report.actionReview || report.partial || report.httpStatus !== undefined || report.finalUrl ||
+          report.summary.skippedTouchModalCount || report.deviceProfile) && {
+          properties: {
+            actionReview: report.actionReview, pageErrors: report.summary.pageErrors, partial: report.partial,
+            partialReasons: report.partialReasons, httpStatus: report.httpStatus, finalUrl: report.finalUrl,
+            ...(report.summary.skippedTouchModalCount ? { skippedTouchModalCount: report.summary.skippedTouchModalCount } : {}),
+            ...(report.deviceProfile ? { deviceProfile: report.deviceProfile } : {}),
+          },
         }),
         tool: {
           driver: {

@@ -194,6 +194,8 @@ Escape uses a bounded initial observation even when browser paint frames stall. 
 
 ### Compare complete runs
 
+If a dialog opener unmounts, kiku keeps testing a linked panel or the one dialog observed opening on that click. If the opener disappears during startup or the panel is ambiguous, the report is partial (`widget-unavailable`). [Dialog rechecks](tests/controlled-modal.test.ts) verify that an untested Escape action cannot clear a previous finding.
+
 A partial run does not emit a `delta` or overwrite the prior complete baseline. A crawl exposes an aggregate `delta` only when every route has a comparable baseline. For dialog focus, menu navigation and Escape failures, kiku requires the same action on the same browser, viewport, trigger and panel. Missing evidence produces `modal-recheck-incomplete` or `overlay-recheck-incomplete` and preserves the previous baseline. Across the same set of requested viewports, a finding keeps its ID until it clears at every width. Its `viewport` field lists the widths still affected. Each browser, viewport set and URL fragment has its own baseline. The first complete run in a new scope or after upgrading a snapshot without a scope establishes that baseline. Returning to a previous scope resumes comparison with its last complete run. If report limits hide a previously reported finding that is still present, `delta-truncated` also withholds the comparison.
 
 Run `bun run bench:menu-repair` to replay the Chromium experiment comparing full and compact MCP reply text across a menu Escape repair. Use `--live` to enter one source edit per arm. [Method and results](docs/concept-and-design.md#menu-repair-experiment)
@@ -262,25 +264,27 @@ To crawl a running test app with mutation blocking enabled:
 
 With `crawl: "true"`, both `verify` and `audit` accept a positive integer for `max-routes`. Only `verify` accepts `block-mutations` (`probe-only` or `always`).
 
-## Beta and feedback
+## Demos and feedback
 
-Check the opt-in npm beta with `npx @sakimyto/kiku@beta --version`. Use `@sakimyto/kiku@beta` in place of `@sakimyto/kiku` in the verification commands below. The default npm channel stays on the stable release.
+Both demos use the latest stable release from npm. Run `npx -y @sakimyto/kiku@latest --version` to check the version.
 
-### Try the npm beta on a known failure
+### Find a focus bug in the public demo
 
 Run these two commands in an empty directory with Node.js 20+. The first installs Chromium. The second opens the public kiku demo and checks a deliberately broken dialog.
 
 ```sh
 npx -y playwright-core@1.65.2 install chromium
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare ten pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1.
 
-Run a local repair demo with kiku 0.1.11-beta.0 or later. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
+From a checkout, [replay 50 Headless UI changes](docs/upstream-replay.md) with `bun run bench:upstream`. The report separates behavior observed directly in Chromium from repairs kiku can verify. To check a dialog that scrolls with a wheel but ignores touch, [compare local builds with `--emulate-iphone`](docs/action-review.md#check-a-dialog-with-touch) (Chromium emulation only; not tested on a physical iPhone or Safari).
+
+Run the repair demo locally. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
 
 ```sh
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
 ```
 
 ### Replay a missed bug locally
@@ -296,7 +300,7 @@ npx kiku feedback pack capsule.json --replay
 
 An `ofp/1` capsule can also use `kind: "package"` to name a public npm package, a pinned version, and an optional pinned repaired version. kiku validates the capsule locally and reports its `known.verdict` as `untracked`. Local replay supports only the built-in presets. It never installs the package, and `--replay` on a package capsule exits 2 after validation.
 
-[Join the beta](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+[Share a test result](https://kiku.sakimyto.com/#beta) · [Public report form](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 Your AI can prepare a draft. Sharing is optional. GitHub publishes your username and the four choices you approve. Leave out identifying details and skip the report if the account must stay private.
 

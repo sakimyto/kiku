@@ -31,15 +31,21 @@ function plan(previous: Data, files: string[]) {
   return selection(focus, files);
 }
 
-type Selection = { focus: Focus; tests: string[]; benchmark?: "corpus-recheck" | "size-history"; unavailable?: string };
+const benchmarks = { mcp: "corpus-recheck", output: "size-history", browser: "upstream", supply: undefined } as const;
+const evidenceKeys = { "corpus-recheck": "recheck", "size-history": "sizeHistory", upstream: "upstream" } as const;
+type Selection = { focus: Focus; tests: string[]; benchmark?: keyof typeof evidenceKeys; unavailable?: string };
 function selection(focus: Focus, files: string[]): Selection {
   const tests = suites[focus].map(name => `tests/${name}.test.ts`);
-  for (const name of focus === "mcp" ? ["mcp-compact"] : focus === "browser" ? ["menu-selection", "size-probe", "controlled-modal"] : []) {
+  const browser = ["menu-selection", "size-probe", "controlled-modal", "popup-keyboard", "upstream-coverage",
+    "dialog-touch", "dialog-siblings", "menu-typeahead", "listbox-inert"];
+  for (const name of focus === "mcp" ? ["mcp-compact"] : focus === "browser" ? browser : []) {
     const test = `tests/${name}.test.ts`;
     if (files.includes(test)) tests.push(test);
   }
-  const name = focus === "mcp" ? "corpus-recheck" : focus === "output" ? "size-history" : undefined;
-  const ready = name && files.includes(`scripts/${name}-experiment.ts`);
+  const name = benchmarks[focus];
+  const ready = name === "upstream"
+    ? files.includes("scripts/bench-upstream.ts") && files.includes("scripts/upstream-coverage.ts")
+    : name && files.includes(`scripts/${name}-experiment.ts`);
   return { focus, tests, ...(ready ? { benchmark: name } : name ? { unavailable: name } : {}) };
 }
 
@@ -87,7 +93,10 @@ function collect(dir: string, date: string, base: string, chosen: Selection) {
     step = "tests";
     run("test", "--reporter=junit", "--reporter-outfile", xml, ...tests);
     summary.counts = suiteCounts(readFileSync(xml, "utf8"), tests);
-    if (benchmark) {
+    if (benchmark === "upstream") {
+      step = benchmark;
+      summary.upstream = upstreamReceipt(JSON.parse(run("run", "scripts/bench-upstream.ts", "chromium")));
+    } else if (benchmark) {
       step = benchmark;
       const rows = run("run", "scripts/" + benchmark + "-experiment.ts").trim().split("\n").map(line => JSON.parse(line));
       if (benchmark === "corpus-recheck") {
@@ -111,8 +120,71 @@ function rotationPassed(claim: Data, measured: Data) {
     isDeepStrictEqual(measured.tests, claim.tests) && counts.length === claim.tests.length && counts.every(positive);
 }
 
+// Save only counts and public change IDs. Raw DOM observations, labels and
+// browser diagnostics stay out of the resumable receipt.
+export function upstreamReceipt(report: unknown) {
+  if (!object(report) || report.browser !== "chromium" || !Array.isArray(report.rows) ||
+      !Array.isArray(report.uncovered) || !Array.isArray(report.manualOnly) || !Array.isArray(report.notReproduced)) {
+    throw Error("Missing replay evidence");
+  }
+  const { indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly, notReproduced } = report;
+  // Older pinned bases have only the uncovered inventory. Never treat a
+  // missing measurement as zero or save page text in a receipt.
+  const { unverified, referenceOnly, reproducedPairs, verifiedPairs } = report;
+  let coverage;
+  if (["unverified", "referenceOnly", "reproducedPairs", "verifiedPairs"].some(key => key in report)) {
+    if (!Array.isArray(unverified) || !Array.isArray(referenceOnly) || !positive(verifiedPairs) ||
+        verifiedPairs + unverified.length !== pairs || new Set(referenceOnly).size !== referenceOnly.length ||
+        referenceOnly.some(id => !manualOnly.includes(id) && !notReproduced.includes(id))) {
+      throw Error("Invalid replay coverage");
+    }
+    const gaps = unverified.map(group => {
+      if (!object(group) || !Array.isArray(group.ids) || !group.ids.length || !group.ids.every(positive) ||
+          new Set(group.ids).size !== group.ids.length) throw Error("Invalid unverified group");
+      return group.ids.filter(id => manualOnly.includes(id));
+    });
+    coverage = { reproducedPairs, verifiedPairs, nextUnverified: gaps.find(ids => ids.length) ?? [] };
+  }
+  const result = { pass: true, indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly,
+    notReproduced, nextCandidates: report.uncovered.length ? report.uncovered[0]?.ids : [], ...coverage };
+  const ids = new Set<number>();
+  let actions = 0;
+  for (const row of report.rows) {
+    if (!object(row) || !positive(row.id) || ids.has(row.id) || !Array.isArray(row.fixedActions) ||
+        !Array.isArray(row.observed)) throw Error("Invalid replay row");
+    const expected = manualOnly.includes(row.id) ? "manual-only" : notReproduced.includes(row.id) ? "not-reproduced" : "verified-repair";
+    if (row.status !== expected || !!row.fixedActions.length !== (expected === "verified-repair") ||
+        !!row.observed.length !== !!row.fixedActions.length) throw Error("Inconsistent replay row");
+    actions += row.fixedActions.length;
+    ids.add(row.id);
+  }
+  if (!benchmarkPassed("upstream", result) || ids.size !== total || actions !== verifiedActions ||
+      ![...manualOnly, ...notReproduced].every(id => ids.has(id)) ||
+      !positive(replayedPairs) || pairs !== replayedPairs + report.uncovered.length ||
+      result.nextCandidates.some((id: number) => ids.has(id))) throw Error("Invalid replay totals");
+  return result;
+}
+
 function benchmarkPassed(name: unknown, evidence: unknown) {
   if (!object(evidence) || evidence.pass !== true) return false;
+  if (name === "upstream") {
+    const { indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly, notReproduced, nextCandidates } = evidence;
+    if (!Array.isArray(manualOnly) || !Array.isArray(notReproduced) || !Array.isArray(nextCandidates)) return false;
+    if ("verifiedPairs" in evidence || "reproducedPairs" in evidence || "nextUnverified" in evidence) {
+      const { verifiedPairs, reproducedPairs, nextUnverified } = evidence;
+      if (!positive(verifiedPairs) || !positive(reproducedPairs) || !positive(replayedPairs) ||
+          !positive(verifiedActions) || verifiedPairs > verifiedActions || verifiedPairs > reproducedPairs ||
+          reproducedPairs > replayedPairs || !Array.isArray(nextUnverified) ||
+          nextUnverified.some(id => !manualOnly.includes(id)) || new Set(nextUnverified).size !== nextUnverified.length ||
+          (verifiedPairs === pairs && nextUnverified.length)) return false;
+    }
+    const ids = [...manualOnly, ...notReproduced, ...nextCandidates];
+    return ids.every(positive) && new Set(ids).size === ids.length &&
+      positive(indexed) && positive(total) && total <= indexed && positive(reproduced) && total === reproduced + notReproduced.length &&
+      positive(verified) && reproduced === verified + manualOnly.length && positive(verifiedActions) && verifiedActions >= verified &&
+      positive(pairs) && positive(replayedPairs) && pairs >= replayedPairs &&
+      (pairs === replayedPairs) === !nextCandidates.length && nextCandidates.length <= indexed - total;
+  }
   if (name === "corpus-recheck") return positive(evidence.full) && positive(evidence.changes) &&
     evidence.changes * 100 <= evidence.full;
   return name === "size-history" && evidence.baselineDecisions === 0 && evidence.sizeDecisions === 2;
@@ -120,9 +192,9 @@ function benchmarkPassed(name: unknown, evidence: unknown) {
 
 function measuredResult(claim: Data, measurement: Data, cached: boolean) {
   const { checks } = measurement;
-  const benchmark = claim.benchmark === "corpus-recheck" ? measurement.recheck : measurement.sizeHistory;
+  const key = evidenceKeys[claim.benchmark as keyof typeof evidenceKeys];
   const verified = rotationPassed(claim, measurement) && object(checks) && security.every(k => checks[k] === "clear") &&
-    (!claim.benchmark || benchmarkPassed(claim.benchmark, benchmark));
+    (!claim.benchmark || benchmarkPassed(claim.benchmark, measurement[key]));
   const status = object(checks) && Object.values(checks).includes("finding") ? "finding" : verified ? "clear" : "unverified";
   return { action: "measured", status, cached, measurement };
 }
@@ -186,8 +258,8 @@ function grade(claim: Data, draft: Data, measured?: Data) {
     if (tested.requiredLocalGates !== "pass" || !object(moat) || !positive(moat.seeded) || moat.seeded < 10 ||
       moat.detected !== moat.seeded || moat.cleanTwinFalsePositives !== 0) gaps.add("oracle");
   }
-  if (claim.benchmark === "corpus-recheck" || claim.benchmark === "size-history") {
-    const key = claim.benchmark === "corpus-recheck" ? "recheck" : "sizeHistory";
+  if (typeof claim.benchmark === "string" && Object.hasOwn(evidenceKeys, claim.benchmark)) {
+    const key = evidenceKeys[claim.benchmark as keyof typeof evidenceKeys];
     if ((claim.version === 3 && !isDeepStrictEqual(measured?.[key], tested[key])) ||
         !benchmarkPassed(claim.benchmark, tested[key])) gaps.add(claim.benchmark);
   }
@@ -286,7 +358,7 @@ export function daily(command: Command, { root, date, base, files }: Context): D
     if (claim.version === 3 && measured) {
       draft.checks ??= measured.checks;
       draft.tested = { rotation: rotationPassed(claim, measured) ? "pass" : "fail", recheck: measured.recheck,
-        sizeHistory: measured.sizeHistory, ...(object(draft.tested) ? draft.tested : {}) };
+        sizeHistory: measured.sizeHistory, upstream: measured.upstream, ...(object(draft.tested) ? draft.tested : {}) };
     }
     const verdict = grade(claim, draft, measured);
     if (command === "record") {

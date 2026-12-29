@@ -285,3 +285,39 @@ describe("root-cause clustering & anti-starvation prioritization", () => {
     expect(pretty).toContain("[error] FOCUS_OBSCURED x2 — .site-header (e.g. #a, #b)");
   });
 });
+
+test("dialog repairs group only the same action, direction, axis and target across viewports", () => {
+  const examples: OracleViolation[] = [
+    ...["x", "y"].map(axis => makeViolation({ code: "MODAL_SCROLL_BLOCKED", measured: { axis } })),
+    makeViolation({ code: "MODAL_SCROLL_BLOCKED", selector: "#other", measured: { axis: "x" } }),
+    makeViolation({ code: "FOCUS_NOT_MOVED_IN" }),
+    makeViolation({ code: "FOCUS_TRAP_ESCAPE", measured: { direction: "forward" } }),
+    makeViolation({ code: "FOCUS_TRAP_ESCAPE", measured: { direction: "backward" } }),
+    makeViolation({ code: "ESCAPE_NOT_CLOSED" }),
+    makeViolation({ code: "FOCUS_NOT_RESTORED" }),
+  ];
+  const groups = buildRootCauseGroups(examples.flatMap(v => [v, { ...v, viewport: "390x760" }]));
+  expect(groups).toHaveLength(examples.length);
+  expect(groups.every(g => g.count === 2 && !g.suggestedAction.startsWith("Fix "))).toBe(true);
+  for (const group of groups.filter(g => g.code === "MODAL_SCROLL_BLOCKED")) {
+    expect(group.suggestedAction).toMatch(/touchmove.*preventDefault\(\).*background/);
+    expect(group.sharedTarget).toContain(group.affectedSelectors[0]!);
+  }
+  expect(classifyRootCause(makeViolation({ code: "MODAL_SCROLL_BLOCKED" }))).toBeNull();
+});
+
+test("keyboard grouping separates the key, widget and observed failure mechanism", () => {
+  const measurements: OracleViolation["measured"][] = [
+    { key: "ArrowDown" }, { key: "ArrowDown", pointerOverride: 1 }, { key: "Tab" },
+    { key: "Tab", focusLost: 1 }, { key: "Tab", inert: 1 }, { key: "typeahead" },
+    { key: "typeahead", hiddenPrefix: 1 }, { key: "Home" }, { key: "End" }, { key: "Enter/Space" },
+    { key: "Home", role: "tab" }, { key: "Home", role: "combobox" },
+  ];
+  const findings = measurements.map(measured => makeViolation({ code: "KEYBOARD_NAV_BROKEN", measured }));
+  const groups = buildRootCauseGroups([...findings, ...findings], { maxGroups: 20 });
+  expect(groups).toHaveLength(findings.length);
+  expect(groups.every(g => g.count === 2)).toBe(true);
+  expect(groups.some(g => g.suggestedAction.includes("pointerenter"))).toBe(true);
+  expect(groups.some(g => g.suggestedAction.includes("aria-hidden"))).toBe(true);
+  expect(classifyRootCause(makeViolation({ code: "KEYBOARD_NAV_BROKEN" }))).toBeNull();
+});

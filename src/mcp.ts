@@ -65,13 +65,14 @@ const urlOrReplay = [{ required: ["url"], ...freshRequest }, replayOnly] as cons
 export const KIKU_MCP_TOOLS = [
   {
     name: "kiku_verify",
-    description: "Verify UI states. Compact receipt → ifMatch. Send recheck alone for changes or remembered compact.",
+    description: "Verify UI states. iPhone emulation requires one URL and Chromium.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         ...verifyReplyFields,
         url: { type: "string" },
+        emulateIPhone: { type: "boolean" },
         crawl: { type: "boolean" },
         maxRoutes: { type: "number" },
         routes: { type: "array", items: { type: "string" } },
@@ -798,6 +799,10 @@ export async function handleMcpRequest(
         const browser = optionalBrowser(args["browser"]);
         const allowRedirects = args["allowRedirects"] === true ? true : undefined;
         const routesArg = Array.isArray(args["routes"]) ? args["routes"].map(String) : undefined;
+        const emulateIPhone = args.emulateIPhone === true;
+        if (emulateIPhone && (args.crawl === true || routesArg !== undefined || (browser && browser !== "chromium"))) {
+          throw new Error("emulateIPhone requires Chromium and a single verify URL");
+        }
         if (args.format === "changes" && args.crawl !== true && routesArg?.length === 0) {
           throw new Error("format changes requires a nonempty routes list when supplied");
         }
@@ -822,7 +827,7 @@ export async function handleMcpRequest(
             }, routeReplay)
           : routesArg !== undefined
             ? await engine.verifyRoutes(url, routesArg, commonOpts, routeReplay)
-            : await engine.verify({ url, ...commonOpts }, replay);
+            : await engine.verify({ url, ...commonOpts, emulateIPhone }, replay);
         return verificationResult(engine, name, id, args, commonOpts.contract, report, prior);
       }
 
@@ -1083,6 +1088,7 @@ export async function handleMcpRequest(
               const recheck = await engine.verify({
                 url: verifyUrl,
                 viewports: cachedCtx?.viewports ? [...cachedCtx.viewports] : [violation.viewport],
+                emulateIPhone: cachedCtx?.emulateIPhone,
                 browser: cachedCtx?.browser,
                 contract: cachedCtx?.contract,
                 allowRedirects: cachedCtx?.allowRedirects,

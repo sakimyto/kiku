@@ -469,9 +469,9 @@ for (const browser of ["chromium", "firefox", "webkit"] as const) {
         const ids = first.violations.filter(v => v.code === "COMPUTED_CONTRAST_FAIL").map(v => v.id).sort();
         expect(ids).toHaveLength(design ? 2 : 1);
         set(render(400));
-        const pending = await verify();
-        expect(pending.delta?.fixed).toEqual([]);
-        expect(pending.delta?.remaining.slice().sort()).toEqual(ids);
+        const stalledReport = await verify();
+        expect(stalledReport.delta?.fixed).toEqual([]);
+        expect(stalledReport.delta?.remaining.slice().sort()).toEqual(ids);
         set(render(400).replaceAll("#ddd", "#111"));
         expect((await verify()).delta?.fixed.slice().sort()).toEqual(ids);
       }

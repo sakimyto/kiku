@@ -97,6 +97,7 @@ test("the built CLI offers every beta form choice, with no report data in the li
   ]);
   const defaults: Record<string, string[]> = {
     FOCUS_TRAP_ESCAPE: ["modal", "tab", "activation"],
+    MODAL_SCROLL_BLOCKED: ["modal", "scroll", "activation"],
     FOCUS_NOT_MOVED_IN: ["modal", "click", "activation"],
     ESCAPE_NOT_CLOSED: ["modal", "escape", "activation"],
     NESTED_ESCAPE_CLOSED_PARENT: ["modal", "escape", "activation"],

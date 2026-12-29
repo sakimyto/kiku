@@ -52,6 +52,14 @@ export const COMPLIANCE_CLAUSE_MAP: Readonly<
     en301549: "9.2.4.11",
     jisX8341: "WCAG 2.2 SC 2.4.11",
   },
+  MODAL_SCROLL_BLOCKED: {
+    category: "visual-geometry",
+    wcagSc: null,
+    wcagLevel: null,
+    wcagTitle: null,
+    en301549: null,
+    jisX8341: null,
+  },
   FOCUS_NOT_MOVED_IN: {
     category: "accessibility",
     wcagSc: "2.4.3",

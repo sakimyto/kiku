@@ -122,7 +122,7 @@ test("MCP Registry publish workflow uses checksum-pinned mcp-publisher and GitHu
 
 for (const lang of ["en", "ja"] as const) {
   const file = lang === "en" ? "README.md" : "README.ja.md";
-  test(`${file} connects agents and shows the measured comparison before beta feedback`, () => {
+  test(`${file} connects agents and shows the measured comparison before the demos and feedback section`, () => {
     const readme = read(file);
     const kit = generateSetupKit({ stack: "html", tool: "cursor", lang });
     const config = JSON.parse(kit.files.find(f => f.id === "mcp")!.content);
@@ -138,6 +138,6 @@ for (const lang of ["en", "ja"] as const) {
     expect(snippet(".vscode/mcp.json")).toEqual({ servers: { kiku: { type: "stdio", command, args } } });
     const row = readme.search(/^\|.*`kiku_verify`.*`10 \/ 10`/m);
     expect(row).toBeGreaterThanOrEqual(0);
-    expect(readme.indexOf(lang === "en" ? "## Beta and feedback" : "## ベータ版とフィードバック")).toBeGreaterThan(row);
+    expect(readme.indexOf(lang === "en" ? "## Demos and feedback" : "## デモとフィードバック")).toBeGreaterThan(row);
   });
 }

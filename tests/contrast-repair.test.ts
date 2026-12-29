@@ -3,7 +3,7 @@ import { parseCssColor } from "../src/color.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 import { contrastRepair } from "../src/contrast-repair.ts";
 
-// Reference for neutral sRGB only. No library luminance, contrast or ranking code.
+// Reference for neutral sRGB; no library luminance, contrast or ranking code.
 function lightness(byte: number) {
   const v = byte / 255;
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;

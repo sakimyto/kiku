@@ -1,7 +1,22 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Menu, Dialog, Combobox, Listbox, Tab } from "@headlessui/react";
+import { Menu, Dialog, Combobox, Listbox, Popover, Tab } from "@headlessui/react";
 const buttons = ["A", "B", "C"];
+
+function FilteredList() {
+  const [query, setQuery] = useState("");
+  const options = React.useMemo(() => ["A1", "B2", "C2"].filter((v) => v.includes(query)), [query]);
+  return (
+    <Combobox virtual={query ? { options } : undefined}>
+      <Combobox.Input aria-label="Filter" id="start" onChange={(event) => setQuery(event.target.value)} />
+      <Combobox.Options id="panel" className="filtered">
+        {query
+          ? ({ option }) => <Combobox.Option value={option}>{option}</Combobox.Option>
+          : options.map((v) => <Combobox.Option key={v} value={v}>{v}</Combobox.Option>)}
+      </Combobox.Options>
+    </Combobox>
+  );
+}
 function DeferredOptions() {
   const [ready, setReady] = useState(false);
   React.useEffect(() => {
@@ -65,7 +80,67 @@ function App() {
   return (
     <main>
       <button id="before">Before</button>
-      {[1673, 3766, 3768].includes(id) ? (
+      {id === 3726 ? (
+        ["start", "next"].map((name, index) => (
+          <Menu key={name}>
+            <Menu.Button id={name}>{index ? "Edit" : "File"}</Menu.Button>
+            <Menu.Items modal={false} id={name + "-menu"} style={{ position: "absolute", top: 80, left: index * 240 }}>
+              {buttons.map(b => <Menu.Item key={b}><button type="button">{b}</button></Menu.Item>)}
+            </Menu.Items>
+          </Menu>
+        ))
+      ) : id === 2471 ? (
+        <Menu>
+          <Menu.Button id="start">Tools</Menu.Button>
+          <Menu.Items id="panel">
+            {["Alpha", "Bravo", "Charlie"].map((name, i) => (
+              <Menu.Item key={name}>
+                <button type="button" id={name}>
+                  {i === 1 && <span aria-hidden="true">X</span>}{name}
+                </button>
+              </Menu.Item>
+            ))}
+          </Menu.Items>
+        </Menu>
+      ) : id === 3466 ? (
+        <Listbox value="A" onChange={() => {}}>
+          <Listbox.Button id="start">Choose</Listbox.Button>
+          <section>
+            <Listbox.Options id="panel" style={{ position: "absolute", top: 100 }}>
+              {buttons.map(b => <Listbox.Option key={b} id={b} value={b}>{b}</Listbox.Option>)}
+            </Listbox.Options>
+          </section>
+        </Listbox>
+      ) : id === 3239 ? (
+        <Popover>
+          <Popover.Button id="start">Browse</Popover.Button>
+          <Popover.Panel id="panel" portal>
+            <a href="#profile" id="profile">Profile</a>
+            <a href="#settings" id="settings">Settings</a>
+          </Popover.Panel>
+        </Popover>
+      ) : id === 3769 ? (
+        <Menu>
+          <Menu.Button id="start">Tools</Menu.Button>
+          <Menu.Items id="panel" style={{ height: 144, overflow: "auto" }}>
+            {["A", "B", "C", "D", "E", "F"].map((item) => (
+              <Menu.Item key={item}>
+                <button type="button" style={{ display: "block" }}>{item}</button>
+              </Menu.Item>
+            ))}
+          </Menu.Items>
+        </Menu>
+      ) : id === 3236 ? (
+        <FilteredList />
+      ) : id === 3791 ? (
+        <Combobox immediate>
+          <Combobox.Input aria-label="Filter" id="start" />
+          <Combobox.Button id="toggle">Choose</Combobox.Button>
+          <Combobox.Options id="panel">
+            {buttons.map((item) => <Combobox.Option key={item} value={item}>{item}</Combobox.Option>)}
+          </Combobox.Options>
+        </Combobox>
+      ) : [1673, 3766, 3768].includes(id) ? (
         <Menu>
           <Menu.Button id="start">Options</Menu.Button>
           <Menu.Items id="panel" unmount={id !== 3766}>
@@ -157,6 +232,14 @@ function App() {
               <Dialog.Title>Options</Dialog.Title>
               {id === 1424 ? (
                 <ChildPanel />
+              ) : id === 1511 ? (
+                <Combobox value="A" onChange={() => {}}>
+                  <Combobox.Input aria-label="Search" />
+                  <Combobox.Options>
+                    <Combobox.Option value="A">A</Combobox.Option>
+                    <Combobox.Option value="B">B</Combobox.Option>
+                  </Combobox.Options>
+                </Combobox>
               ) : id === 3389 ? (
                 <details>
                   <summary id="inside">Details</summary>More

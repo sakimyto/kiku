@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { daily, jstDate, suiteCounts } from "../scripts/audit/daily-loop.ts";
+import { daily, jstDate, suiteCounts, upstreamReceipt } from "../scripts/audit/daily-loop.ts";
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
@@ -240,17 +240,89 @@ test("streamed measure refuses the wrong checkout and reports the failed step wi
   expect(JSON.parse(run("measure").stdout.toString())).toMatchObject({ cached: true, status: "unverified" });
 });
 
-test("the browser rotation includes controlled modal regressions only on bases that carry them", () => {
+function reachBrowserDay() {
   for (const day of [date, "2026-12-14", "2026-12-15"]) {
     daily("claim", config(day));
     baseline(day);
     write(day, "draft", quiet);
     expect(daily("record", config(day)).status).toBe("no-candidate");
   }
+  return "2026-12-16";
+}
+
+test("replay receipts reject inconsistent rows and omit the underlying page data", () => {
+  const rows = [
+    { id: 10, status: "verified-repair", fixedActions: ["Enter"], observed: ["private DOM"] },
+    { id: 12, status: "manual-only", fixedActions: [], observed: [] },
+    { id: 13, status: "not-reproduced", fixedActions: [], observed: [] },
+  ];
+  const report = { browser: "chromium", rows, indexed: 5, total: 3, reproduced: 2, verified: 1, verifiedActions: 1,
+    manualOnly: [12], notReproduced: [13], pairs: 2, replayedPairs: 1, uncovered: [{ ids: [15, 16] }] };
+  const result = upstreamReceipt(report);
+  expect(result.nextCandidates).toEqual([15, 16]);
+  expect(JSON.stringify(result)).not.toContain("private DOM");
+  expect(upstreamReceipt({ ...report, replayedPairs: 2, uncovered: [] }).nextCandidates).toEqual([]);
+  // All actions attempted still leaves direct-only changes to investigate.
+  const all = { ...report, replayedPairs: 2, uncovered: [], verifiedPairs: 1, reproducedPairs: 2,
+    unverified: [{ control: "private label", ids: [15, 13, 12] }], referenceOnly: [12, 13] };
+  const filled = upstreamReceipt(all);
+  expect(filled).toMatchObject({ verifiedPairs: 1, reproducedPairs: 2, nextCandidates: [], nextUnverified: [12] });
+  expect(JSON.stringify(filled)).not.toContain("private");
+  for (const invalid of [
+    { verifiedPairs: 2 }, { verifiedPairs: 0 }, { reproducedPairs: 3 }, { unverified: [] },
+    { unverified: [{ ids: [12, 12] }] }, { referenceOnly: [11] }, { referenceOnly: [13, 13] },
+  ]) expect(() => upstreamReceipt({ ...all, ...invalid })).toThrow();
+  for (const invalid of [
+    { rows: rows.slice(1) }, { rows: [rows[0], rows[1], rows[1]] }, { browser: "firefox" }, { verifiedActions: 2 },
+    { rows: [{ ...rows[0], observed: [] }, ...rows.slice(1)] }, { manualOnly: [15] },
+    { uncovered: [{ ids: [10] }] }, { uncovered: [] },
+  ]) expect(() => upstreamReceipt({ ...report, ...invalid })).toThrow();
+});
+
+test("the browser rotation includes controlled modal regressions only on bases that carry them", () => {
+  const day = reachBrowserDay();
   const file = "tests/controlled-modal.test.ts";
-  const day = "2026-12-16";
   const prior = daily("inspect", config(day));
   expect(prior.focus).toBe("browser");
   expect(prior.tests).not.toContain(file);
   expect(daily("claim", config(day, [file])).tests).toEqual([...(prior.tests as string[]), file]);
+});
+
+test("the browser rotation includes the interaction regressions once present", () => {
+  const day = reachBrowserDay();
+  const tests = ["dialog-touch", "dialog-siblings", "menu-typeahead", "listbox-inert"]
+    .map(name => "tests/" + name + ".test.ts");
+  expect(daily("inspect", config(day, tests)).tests).toEqual(expect.arrayContaining(tests));
+});
+
+test("the browser rotation records only a measured replay and keeps uncovered actions separate", () => {
+  const day = reachBrowserDay();
+  const files = ["scripts/bench-upstream.ts", "scripts/upstream-coverage.ts",
+    "tests/popup-keyboard.test.ts", "tests/upstream-coverage.test.ts"];
+  const context = config(day, files);
+  expect(daily("inspect", config(day, files.slice(0, 1)))).toMatchObject({ unavailable: "upstream" });
+  const claim = daily("claim", context);
+  expect(claim.benchmark).toBe("upstream");
+  expect(claim.tests).toEqual(expect.arrayContaining(files.slice(2)));
+  const upstream = { pass: true, indexed: 100, total: 14, reproduced: 14, verified: 9, verifiedActions: 10,
+    pairs: 34, replayedPairs: 13, manualOnly: [2145, 3236, 3766, 3768, 3791], notReproduced: [], nextCandidates: [3796, 2891] };
+  write(day, "draft", { ...quiet, tested: { ...quiet.tested, upstream } });
+  baseline(day);
+  expect(daily("check", context).status).toBe("unverified");
+  baseline(day, { upstream: { ...upstream, verifiedActions: 11 } });
+  expect(daily("check", context).status).toBe("unverified");
+  write(day, "draft", quiet);
+  for (const corrupt of [
+    { reproduced: 15 }, { verified: 10 }, { verifiedActions: 8 }, { replayedPairs: 35 },
+    { nextCandidates: [] }, { nextCandidates: ["not an id"] }, { manualOnly: [2145, 3236, 3766, 3768, 3768] },
+  ]) {
+    baseline(day, { upstream: { ...upstream, ...corrupt } });
+    expect(daily("check", context).status).toBe("unverified");
+  }
+  baseline(day, { upstream });
+  expect(daily("measure", context)).toMatchObject({ cached: true, status: "clear" });
+  expect(daily("record", context).status).toBe("no-candidate");
+  expect(read(day).tested.upstream).toEqual(upstream);
+  expect(daily("inspect", context).action).toBe("skip");
+  expect(daily("inspect", config("2026-12-17")).focus).toBe("mcp");
 });

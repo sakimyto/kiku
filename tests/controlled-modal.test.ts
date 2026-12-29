@@ -240,6 +240,30 @@ test("a declared dialog that no longer opens cannot confirm an Escape repair", a
   }
 }, 25_000);
 
+test("removing a declared opener does not change the Escape action used for a repair", async () => {
+  const declared = (fault: Fault) => drawer(fault).replace('id="open"', 'id="open" aria-haspopup="dialog"');
+  let html = declared("escape");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    new Response(html, { headers: { "content-type": "text/html" } }) });
+  const verify = () => engine.verify({ url: server.url.origin, viewports: ["375x812"], timeoutBudgetMs: 6000 });
+  try {
+    const first = await verify();
+    const id = first.violations.find(v => v.code === "ESCAPE_NOT_CLOSED")!.id;
+    html = declared("escape").replace("trigger.after(panel);", "trigger.replaceWith(panel);");
+    const broken = await verify();
+    expect(broken.partialReasons).toBeUndefined();
+    expect(broken.delta).toEqual({ fixed: [], remaining: [id], newlyIntroduced: [] });
+    html = declared("escape").replace("trigger.after(panel);", "trigger.remove(); return;");
+    const missing = await verify();
+    expect(missing.partialReasons).toContain("widget-unavailable");
+    expect(missing.delta).toBeUndefined();
+    html = declared("none");
+    expect((await verify()).delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    server.stop(true);
+  }
+}, 30_000);
+
 test("a saved route comparison still requires its own failed action after an intervening repair", async () => {
   const contract = await parseContractBoundary({ contractInput: { extends: "minimal" } });
   let html = drawer("escape");

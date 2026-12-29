@@ -693,6 +693,7 @@ const commands: Readonly<Record<string, CommandFlags>> = {
     browser: liveFlags.browser, "allow-redirects": bool },
   lift: { write: bool }, check: { ...staticFlags, ...reportFlags, fix: bool, "fix-dry-run": bool },
   verify: { ...contractFlags, ...reportFlags, ...liveFlags, target: value, mode: ["route", "component"],
+    "emulate-iphone": bool,
     "block-mutations": ["probe-only", "always"], routes: value,
     "before-url": value, "save-actions": value, "compare-actions": value },
   "probe-menu": { target: value, budget: value },
@@ -906,7 +907,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(await import("./ofp.ts")).betaDraftHelp,
         "  kiku demo [--format pretty|json]  Verify a local dialog before and after a repair in Chromium",
         "  kiku verify <url> [--theme path] [--design path] [--tokens path] [--contract path] [--cmd \"npm run dev\"] [--crawl] [--max-routes N] [--routes /,/settings] [--budget <ms>] [--browser chromium|firefox|webkit] [--allow-redirects] [--screenshots-dir dir] [--report-html path] [--format json|pretty|sarif|compact]  Probe live UI states",
-        "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare keyboard checks on local builds",
+        "    [--emulate-iphone]  Use Chromium iPhone emulation to check touch scrolling in dialogs on one route",
+        "    [--before-url <base> | --save-actions <file> | --compare-actions <file>]  Compare interaction checks on local builds",
         "  kiku probe-size <url> --target <selector> --observe <selector> [--min-height <px>] [--viewport WxH] [--budget <ms>]  Check size stability or minimum height after a click",
         "  kiku probe-menu <url> --target <selector> [--budget <ms>]  Compare checked menu items on reopen after Escape and Tab",
         "  kiku audit [target] --url <url> [--cmd \"npm run dev\"] [--crawl] [--include-tests] [--browser chromium|firefox|webkit] [--allow-redirects] [--format json|pretty|sarif|compact] [--screenshots-dir dir] [--report-html path]  Run static and live checks together",
@@ -1911,6 +1913,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const format = parseOutputFormat(rest);
 
       const beforeUrl = getFlag(rest, "--before-url");
+      const emulateIPhone = hasFlag(rest, "--emulate-iphone");
+      if (emulateIPhone && (crawlMode || routesArg !== undefined || (browser && browser !== "chromium"))) {
+        throw new Error("--emulate-iphone requires Chromium and a single verify URL");
+      }
       const save = getFlag(rest, "--save-actions");
       const compare = getFlag(rest, "--compare-actions");
       const review = beforeUrl || save || compare ? await import("./action-review.ts") : undefined;
@@ -1933,7 +1939,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         viewports: viewportsArg ? parseList(viewportsArg) : undefined,
         manifestPath, storageStatePath, targetSelector, mode, blockMutations, acceptBaseline,
         allowRedirects: hasFlag(rest, "--allow-redirects"),
-        timeoutBudgetMs, captureScreenshots, screenshotsDir, contract,
+        timeoutBudgetMs, captureScreenshots, screenshotsDir, contract, emulateIPhone,
       } satisfies Omit<import("./oracle.ts").VerifyOptions, "url">;
 
       return await withManagedServer(

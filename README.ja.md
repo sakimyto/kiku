@@ -262,25 +262,27 @@ kiku probe-size "$PREVIEW" --target '#convert-tab' --observe '#editor' --min-hei
 
 `verify` と `audit` で `crawl: "true"` を指定すると、正の整数の `max-routes` で巡回数を制限できます。`block-mutations` は `verify` 専用で、`probe-only` または `always` を指定できます。
 
-## ベータ版とフィードバック
+## デモとフィードバック
 
-ベータ版は `npx @sakimyto/kiku@beta --version` で確認できます。以下の検査コマンドの `@sakimyto/kiku` を `@sakimyto/kiku@beta` に置き換えると試せます。通常のインストールでは安定版を使います。
+どちらのデモも npm の最新安定版を使います。`npx -y @sakimyto/kiku@latest --version` でバージョンを確認できます。
 
-### 公開デモでベータ版を試す
+### 公開デモでフォーカスの不具合を見つける
 
 Node.js 20 以上を使い、空のディレクトリから実行してください。1行目で Chromium を導入し、2行目で kiku の公開デモに用意したダイアログの不具合を検査します。
 
 ```sh
 npx -y playwright-core@1.65.2 install chromium
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版10組を比較](docs/upstream-replay.md)できます。
+Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。
 
-kiku 0.1.11-beta.0 以降で、修正前後を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
+リポジトリでは `bun run bench:upstream` で [Headless UI の公開修正 50 件](docs/upstream-replay.md)を試せます。Chromium で操作して差が出た件数と、kiku が修正まで自動確認できた件数を分けて表示します。ホイールで動くのに指で動かせないダイアログは、[ローカルで `--emulate-iphone` を付けて比較](docs/action-review.md#check-a-dialog-with-touch)できます（Chromium のエミュレーションのみで、iPhone 実機や Safari では未検証です）。
+
+次のコマンドで修正前後の動作を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
 
 ```sh
-npx -y --package=@sakimyto/kiku@beta --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
+npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 --call "playwright-core install chromium && kiku demo"
 ```
 
 ### 見逃した不具合を手元で再現する
@@ -296,7 +298,7 @@ npx kiku feedback pack capsule.json --replay
 
 `ofp/1` カプセルでは、`kind: "package"` を指定して公開 npm パッケージ、固定バージョン、必要な場合は修正済みの固定バージョンを示せます。kiku はこのカプセルを手元で検査し、`known.verdict` を `untracked` とします。手元の replay が対応するのは組み込みプリセットだけです。パッケージはインストールせず、package カプセルへの `--replay` は検査後に終了コード 2 で終わります。
 
-[ベータ検証に参加](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
+[検査結果を共有する](https://kiku.sakimyto.com/ja/#beta) · [選択式の公開報告](https://github.com/sakimyto/kiku/issues/new?template=beta.yml)
 
 AI に報告案の作成を頼めます。投稿は任意です。確認した4項目と GitHub の投稿者名が公開されます。案件を特定できる情報は含めず、名前を出せない場合は投稿しないでください。
 
