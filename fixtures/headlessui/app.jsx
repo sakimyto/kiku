@@ -80,7 +80,29 @@ function App() {
   return (
     <main>
       <button id="before">Before</button>
-      {id === 3239 ? (
+      {id === 2471 ? (
+        <Menu>
+          <Menu.Button id="start">Tools</Menu.Button>
+          <Menu.Items id="panel">
+            {["Alpha", "Bravo", "Charlie"].map((name, i) => (
+              <Menu.Item key={name}>
+                <button type="button" id={name}>
+                  {i === 1 && <span aria-hidden="true">X</span>}{name}
+                </button>
+              </Menu.Item>
+            ))}
+          </Menu.Items>
+        </Menu>
+      ) : id === 3466 ? (
+        <Listbox value="A" onChange={() => {}}>
+          <Listbox.Button id="start">Choose</Listbox.Button>
+          <section>
+            <Listbox.Options id="panel" style={{ position: "absolute", top: 100 }}>
+              {buttons.map(b => <Listbox.Option key={b} id={b} value={b}>{b}</Listbox.Option>)}
+            </Listbox.Options>
+          </section>
+        </Listbox>
+      ) : id === 3239 ? (
         <Popover>
           <Popover.Button id="start">Browse</Popover.Button>
           <Popover.Panel id="panel" portal>
@@ -201,6 +223,14 @@ function App() {
               <Dialog.Title>Options</Dialog.Title>
               {id === 1424 ? (
                 <ChildPanel />
+              ) : id === 1511 ? (
+                <Combobox value="A" onChange={() => {}}>
+                  <Combobox.Input aria-label="Search" />
+                  <Combobox.Options>
+                    <Combobox.Option value="A">A</Combobox.Option>
+                    <Combobox.Option value="B">B</Combobox.Option>
+                  </Combobox.Options>
+                </Combobox>
               ) : id === 3389 ? (
                 <details>
                   <summary id="inside">Details</summary>More

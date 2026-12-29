@@ -178,3 +178,8 @@ jobs:
       - run: bun run build
       - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/combobox-editing.test.ts tests/tab-activation.test.ts
       - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts tests/listbox-reopen.test.ts tests/ancestor-clipping.test.ts
+      - name: Replay published UI regressions in Firefox and WebKit
+        run: |
+          npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
+          bun run bench:upstream firefox
+          bun run bench:upstream webkit

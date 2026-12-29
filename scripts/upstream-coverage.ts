@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { candidates } from "./upstream-candidates.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
-export const cases = [
+export const oracleCases = [
   [1673, "ui166", "ui170", "Menu Tab"],
   [2172, "ui177", "ui178", "Single-button dialog Tab"],
   [3704, "ui222", "ui223", "SVG opener focus return"],
@@ -18,13 +18,54 @@ export const cases = [
   [3769, "ui226", "ui227", "Menu scroll under a stationary pointer"],
   [3236, "ui203", "ui204", "Filter into a virtual combobox"],
   [3791, "ui227", "ui228", "Immediate combobox open marker"],
+  [2471, "ui1714", "ui1715", "Menu typeahead with hidden decorations"],
+  [3466, "ui215", "ui216", "Reach a listbox inside a sibling wrapper"],
+  [1511, "ui163", "ui164", "Escape from a closed combobox inside a dialog"],
 ] as const;
+
+export const touchCases = [
+  [3796, "ui228", "ui229", "Touch scroll in a second dialog"],
+  [2889, "ui200a1", "ui200", "Pan inside a horizontal scroller"],
+] as const;
+
+// These actions run only on local fixtures. They never authorize an oracle
+// action on an application or count as verified repairs.
+export const referenceCases = [
+  [2891, "ui1717", "ui200", "Drag on a static dialog surface"],
+  [3166, "ui1719", "ui200", "Drag over a dialog input"],
+  [2635, "ui1716", "ui1717", "Smooth scrolling during a modal lock"],
+  [2215, "ui178", "ui179", "Wheel after dismissing the first dialog"],
+  [2100, "ui175", "ui176", "Drag on the backdrop"],
+  [2919, "ui1718", "ui1719", "Cancel a backdrop click"],
+  [2690, "ui1717", "ui1718", "Count dismissals on a single tap"],
+  [2485, "ui1714", "ui1715", "Click in a sibling frame"],
+  [3266, "ui204", "ui210", "Swipe outside a popover"],
+  [3795, "ui228", "ui229", "Swipe from the combobox trigger"],
+  [3792, "ui227", "ui228", "Change immediate mode before focus"],
+  [2272, "ui1710", "ui1711", "Refocus after choosing an option"],
+  [3785, "ui227", "ui228", "Clear a selection after Tab"],
+  [3734, "ui223", "ui224", "Filter after scrolling to the last virtual row"],
+  [3755, "ui224", "ui225", "Tap a listbox over its trigger"],
+  [2265, "ui1712", "ui1713", "Click a switch label"],
+  [3709, "ui222", "ui223", "Follow a link in a field label"],
+  [3465, "ui215", "ui216", "Open a nested disclosure and dismiss it"],
+  [3037, "ui1718", "ui1719", "Insert before a controlled tab"],
+  [2613, "ui1715", "ui1716", "Enter in a form without a submit button"],
+  [2347, "ui1713", "ui1714", "Switch from keyboard to pointer focus"],
+  [2426, "ui1714", "ui1715", "Confirm a composition before searching"],
+  [2069, "ui174", "ui175", "Hold the pointer over a scrolling menu"],
+  [1887, "ui172", "ui173", "Tab to the controlled selection"],
+  [1835, "ui170", "ui171", "Press Space on a radio in a disabled fieldset"],
+] as const;
+export const cases = [...oracleCases, ...touchCases, ...referenceCases] as const;
+const eligible = new Set<number>([...oracleCases, ...touchCases].map(([id]) => id));
 assert.equal(new Set(cases.map(([id]) => id)).size, cases.length);
 for (const [id, old, next] of cases) {
   const source = candidates.find(candidate => candidate.pr === id);
   assert.ok(source, "Missing source for " + id);
   assert.equal(dependencies[next], "npm:@headlessui/react@" + source.version);
-  assert.notEqual(dependencies[old], dependencies[next]);
+  const version = (spec: string) => spec.split("@").at(-1)!;
+  assert.equal(Bun.semver.order(version(dependencies[old]), version(dependencies[next])), -1, "Build order for " + id);
 }
 
 export type ReplayEvidence = {
@@ -34,17 +75,47 @@ export type ReplayEvidence = {
   fixedActions: string[];
 };
 
+const repairs: Readonly<Partial<Record<number, readonly [string, string]>>> = {
+  1511: ["ESCAPE_NOT_CLOSED", "Escape closes panel"],
+  3796: ["MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],
+  2889: ["MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],
+  2471: ["KEYBOARD_NAV_BROKEN/typeahead", "Menu typeahead"],
+  3466: ["KEYBOARD_NAV_BROKEN/Tab", "Tab exits listbox"],
+  1673: ["KEYBOARD_NAV_BROKEN/Tab", "Tab exits menu"],
+  2172: ["FOCUS_TRAP_ESCAPE", "Shift+Tab containment"],
+  3389: ["FOCUS_TRAP_ESCAPE", "Shift+Tab containment"],
+  3704: ["FOCUS_NOT_RESTORED", "Escape returns focus"],
+  1424: ["NESTED_ESCAPE_CLOSED_PARENT", "Escape preserves parent"],
+  3721: ["KEYBOARD_NAV_BROKEN/ArrowUp", "Listbox keyboard reopen"],
+  3239: ["KEYBOARD_NAV_BROKEN/Tab", "Tab enters popover"],
+  3769: ["KEYBOARD_NAV_BROKEN/ArrowDown", "Arrow scrolls menu"],
+};
+
+export function expectedRepairActions(id: number, observed: readonly string[]) {
+  if (id === 3798) {
+    return observed.map(code => {
+      assert.ok(code === "KEYBOARD_NAV_BROKEN/Home" || code === "KEYBOARD_NAV_BROKEN/End");
+      return code.split("/")[1] + " caret";
+    }).sort();
+  }
+  const repair = repairs[id];
+  assert.deepEqual(observed, repair ? [repair[0]] : [], "Unexpected findings for " + id);
+  return repair ? [repair[1]] : [];
+}
+
 // Count repairs by published change and inventory by control/action. One fix
 // can exercise multiple keys. A manual observation never verifies a repair.
-export function summarizeReplays(rows: readonly ReplayEvidence[]) {
+export function summarizeReplays(rows: readonly ReplayEvidence[], browser: "chromium" | "firefox" | "webkit" = "chromium") {
+  const required = browser === "chromium" ? cases : oracleCases;
   const ids = new Set(rows.map(row => row.id));
-  assert.ok(rows.length === cases.length && ids.size === cases.length && cases.every(([id]) => ids.has(id)),
+  assert.ok(rows.length === required.length && ids.size === required.length && required.every(([id]) => ids.has(id)),
     "Every published case needs exactly one result");
   for (const row of rows) {
     const verified = row.status === "verified-repair";
     assert.ok((verified || row.status === "manual-only" || row.status === "not-reproduced") &&
-      verified === !!row.observed.length && verified === !!row.fixedActions.length &&
+      (!verified || eligible.has(row.id)) && verified === !!row.observed.length && verified === !!row.fixedActions.length &&
       new Set(row.fixedActions).size === row.fixedActions.length, "Inconsistent repair evidence for " + row.id);
+    if (verified) assert.deepEqual(row.fixedActions, expectedRepairActions(row.id, row.observed));
   }
 
   const pairs = new Map<string, { control: string; action: string; ids: number[] }>();
@@ -57,8 +128,17 @@ export function summarizeReplays(rows: readonly ReplayEvidence[]) {
     }
   }
   // Stable ties and IDs retain the candidate index's release order.
-  const uncovered = [...pairs.values()].filter(group => !group.ids.some(id => ids.has(id)))
-    .sort((a, b) => b.ids.length - a.ids.length);
+  const ranked = [...pairs.values()].sort((a, b) => b.ids.length - a.ids.length);
+  const uncovered = ranked.filter(group => !group.ids.some(id => ids.has(id)));
+  const results = new Map(rows.map(row => [row.id, row]));
+  const matched = (group: (typeof ranked)[number], requireRepair: boolean) => group.ids.some(id => {
+    const row = results.get(id);
+    if (!row || row.status === "not-reproduced") return false;
+    if (row.status === "manual-only") return !requireRepair;
+    // A platform can implement only one of the two native caret keys.
+    return id !== 3798 || row.fixedActions.includes(group.action + " caret");
+  });
+  const unverified = ranked.filter(group => !matched(group, true));
   const matching = (status: ReplayEvidence["status"]) => rows.filter(r => r.status === status)
     .map(r => r.id).sort((a, b) => a - b);
   const notReproduced = matching("not-reproduced");
@@ -72,6 +152,10 @@ export function summarizeReplays(rows: readonly ReplayEvidence[]) {
     notReproduced,
     pairs: pairs.size,
     replayedPairs: pairs.size - uncovered.length,
+    reproducedPairs: ranked.filter(group => matched(group, false)).length,
+    verifiedPairs: pairs.size - unverified.length,
+    referenceOnly: rows.filter(row => !eligible.has(row.id)).map(row => row.id).sort((a, b) => a - b),
     uncovered,
+    unverified,
   };
 }

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MIT
+import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { Combobox, Listbox } from "@headlessui/react";
+
+const id = Number(location.pathname.slice(1));
+const rows = Array.from({ length: 100 }, (_, i) => "Row " + (i + 1));
+
+function Fields() {
+  const [value, change] = useState(id === 3785 ? "Alpha" : null);
+  const [open, toggle] = useState(false);
+  const [inputs, increment] = useState(0);
+  const [query, search] = useState("");
+  const filtered = React.useMemo(() => rows.filter(row => row.includes(query)), [query]);
+
+  if (id === 3755) {
+    return (
+      <Listbox value={0} onChange={() => {}}>
+        <Listbox.Button id="start">Pick</Listbox.Button>
+        <Listbox.Options style={{ position: "absolute", top: 0, left: 0, padding: 0, margin: 0 }}>
+          <Listbox.Option value={0}>Alpha</Listbox.Option>
+          <Listbox.Option value={1}>Bravo</Listbox.Option>
+        </Listbox.Options>
+      </Listbox>
+    );
+  }
+
+  const virtual = id === 3734;
+  const props = virtual ? { virtual: { options: filtered } } : id === 3792 ? { immediate: open } : {};
+  const field = (
+    <Combobox value={value} onChange={change} {...props}>
+      <Combobox.Input aria-label="Find" className="search" displayValue={v => v ?? (id === 3785 ? "Empty" : "")}
+        onChange={event => virtual ? search(event.target.value) : increment(n => n + 1)} />
+      <Combobox.Button className="picker">Choose</Combobox.Button>
+      <Combobox.Options style={{ height: 145, overflowY: "auto", padding: 0, margin: 0 }}>
+        {virtual
+          ? ({ option }) => <Combobox.Option value={option}>{option}</Combobox.Option>
+          : ["Alpha", "Bravo", "Charlie"].map(x => <Combobox.Option key={x} value={x}>{x}</Combobox.Option>)}
+      </Combobox.Options>
+    </Combobox>
+  );
+  return (
+    <main id="start" style={id === 3795 ? { height: 2600, paddingTop: 240 } : {}}>
+      {field}
+      <button id="reset" onClick={() => { change(null); toggle(true); }}>Reset</button>
+      <output id="value">{value ?? "Empty"}</output>
+      <output id="inputs">{inputs}</output>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<Fields/>);

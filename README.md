@@ -267,7 +267,9 @@ npx -y playwright-core@1.65.2 install chromium
 npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1. [Compare 14 pairs of released Headless UI builds](docs/upstream-replay.md) with `bun run bench:upstream` from a checkout.
+Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1.
+
+From a checkout, [replay 44 Headless UI changes](docs/upstream-replay.md) with `bun run bench:upstream`. The report separates behavior observed directly in Chromium from repairs kiku can verify. To check a dialog that scrolls with a wheel but ignores touch, [compare local builds with `--emulate-iphone`](docs/action-review.md#check-a-dialog-with-touch) (Chromium emulation only; not tested on a physical iPhone or Safari).
 
 Run the repair demo locally. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
 

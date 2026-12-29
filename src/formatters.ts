@@ -143,6 +143,7 @@ function navigationLine(report: KikuOracleReport): string[] {
     report.httpStatus !== undefined && `HTTP ${report.httpStatus}`,
     report.finalUrl,
     report.partialReasons?.join(", "),
+    report.summary.skippedTouchModalCount && `touch scroll skipped (${report.summary.skippedTouchModalCount})`,
   ].filter(Boolean);
   return [...(fields.length ? [fields.join(" · ")] : []), ...(report.summary.pageErrors ?? []).map(message => `Page error: ${message}`)];
 }

@@ -29,6 +29,27 @@ async function run(cmd: string[], env = {}) {
 const verify = (url: string, ...args: string[]) => run(["node", join(root, "dist/cli.js"),
   "verify", url, "--budget", "6000", ...args]);
 
+test("phone and desktop action recordings stay distinct at the same viewport", async () => {
+  const server = app(() => checkout(12));
+  try {
+    const url = server.url.href;
+    const path = join(cwd, "phone.json");
+    const phone = ["--emulate-iphone", "--viewports", "390x760"];
+    const saved = await verify(url, ...phone, "--save-actions", path);
+    expect(JSON.parse(saved.out).deviceProfile, saved.err).toBe("chromium-iphone");
+    expect(JSON.parse(saved.out).actionReview.status).toBe("saved");
+    const other = await verify(url, "--viewports", "390x760", "--compare-actions", path);
+    expect(JSON.parse(other.out).actionReview.reason).toBe("scope-changed");
+    for (const args of [["--browser", "firefox"], ["--crawl"], ["--routes", "/"]]) {
+      const invalid = await verify(url, ...phone, ...args);
+      expect(invalid.status).toBe(2);
+      expect(invalid.err + invalid.out).toContain("--emulate-iphone requires Chromium");
+    }
+  } finally {
+    server.stop(true);
+  }
+}, 30_000);
+
 test("replay a local recording across processes, including removal and wrong scope", async () => {
   let html = checkout(12);
   const server = app(() => html);

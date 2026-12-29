@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cases, summarizeReplays, type ReplayEvidence } from "../scripts/upstream-coverage.ts";
+import { cases, oracleCases, summarizeReplays, type ReplayEvidence } from "../scripts/upstream-coverage.ts";
 import { candidates } from "../scripts/upstream-candidates.ts";
 
 // Exercise accounting independently of the browser runner. Synthetic results
@@ -14,7 +14,7 @@ test("a published comparison keeps one row per fix, including misses and browser
   ]));
   const input = rows.map((row): ReplayEvidence => {
     if (row.id === 3798) return { id: row.id, status: "verified-repair",
-      fixedActions: ["End caret", "Home caret"], observed: ["End", "Home"] };
+      fixedActions: ["End caret", "Home caret"], observed: ["KEYBOARD_NAV_BROKEN/End", "KEYBOARD_NAV_BROKEN/Home"] };
     if (row.id === 3766) return { ...row, status: "not-reproduced" };
     return row;
   });
@@ -47,4 +47,54 @@ test("a missing, duplicate or unsupported repair cannot inflate the benchmark", 
     [{ ...row!, status: "verified-repair" as const }, ...rest],
     [{ ...row!, fixedActions: ["Tab"] }, ...rest],
   ]) expect(() => summarizeReplays(broken)).toThrow();
+});
+
+test("a platform with only one native caret key cannot verify the other key or claim touch coverage", () => {
+  const common = oracleCases.map(([id]): ReplayEvidence => id === 3798
+    ? { id, status: "verified-repair", fixedActions: ["End caret"], observed: ["KEYBOARD_NAV_BROKEN/End"] }
+    : { id, status: "manual-only", fixedActions: [], observed: [] });
+  const report = summarizeReplays(common, "webkit");
+  expect(report.verifiedPairs).toBe(1);
+  expect(report.reproducedPairs).toBe(report.replayedPairs - 1);
+  expect(report.unverified.some(r => r.control === "Combobox" && r.action === "Home")).toBe(true);
+  expect(report.unverified.some(r => r.control === "Combobox" && r.action === "End")).toBe(false);
+  expect(report.uncovered.find(r => r.control === "Modal or drawer" && r.action === "scroll")?.ids)
+    .toEqual([3796, 2891, 2889, 3166, 2635, 2215, 2100]);
+  expect(() => summarizeReplays(common)).toThrow();
+  expect(() => summarizeReplays(rows, "firefox")).toThrow();
+});
+
+test("a different action, a fabricated finding or a reference observation cannot certify a repair", () => {
+  for (const [id, code, action] of [
+    [3798, "KEYBOARD_NAV_BROKEN/End", "Home caret"],
+    [2471, "KEYBOARD_NAV_BROKEN/Tab", "Menu typeahead"],
+    [3796, "MODAL_SCROLL_BLOCKED", "Escape returns focus"],
+    [3766, "KEYBOARD_NAV_BROKEN/Tab", "Tab exits menu"],
+    [3734, "MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],
+  ] as const) {
+    const wrong = rows.map((r): ReplayEvidence => r.id === id
+      ? { ...r, status: "verified-repair", observed: [code], fixedActions: [action] } : r);
+    expect(() => summarizeReplays(wrong), String(id)).toThrow();
+  }
+});
+
+test("all indexed actions get a real Chromium replay, including the seven modal scroll changes", () => {
+  const report = summarizeReplays(rows);
+  expect(report.pairs).toBe(34);
+  expect(report.replayedPairs).toBe(34);
+  expect(report.uncovered).toEqual([]);
+  expect(report.reproducedPairs).toBe(34);
+  expect(report.verifiedPairs).toBe(0);
+  expect(report.unverified).toHaveLength(34);
+  const scroll = report.unverified.find(r => r.control === "Modal or drawer" && r.action === "scroll")!;
+  expect(scroll.ids).toEqual([3796, 2891, 2889, 3166, 2635, 2215, 2100]);
+  expect(rows.map(r => r.id)).toEqual(expect.arrayContaining(scroll.ids));
+  const unchanged = rows.map((r): ReplayEvidence => scroll.ids.includes(r.id)
+    ? { ...r, status: "not-reproduced" } : r);
+  expect(summarizeReplays(unchanged)).toMatchObject({
+    replayedPairs: 34, reproducedPairs: 33, verifiedPairs: 0,
+  });
+  const invented = rows.map((r): ReplayEvidence => r.id === 2891
+    ? { ...r, status: "verified-repair", observed: ["scroll"], fixedActions: ["scroll"] } : r);
+  expect(() => summarizeReplays(invented)).toThrow();
 });

@@ -262,6 +262,16 @@ test("replay receipts reject inconsistent rows and omit the underlying page data
   expect(result.nextCandidates).toEqual([15, 16]);
   expect(JSON.stringify(result)).not.toContain("private DOM");
   expect(upstreamReceipt({ ...report, replayedPairs: 2, uncovered: [] }).nextCandidates).toEqual([]);
+  // All actions attempted still leaves direct-only changes to investigate.
+  const all = { ...report, replayedPairs: 2, uncovered: [], verifiedPairs: 1, reproducedPairs: 2,
+    unverified: [{ control: "private label", ids: [15, 13, 12] }], referenceOnly: [12, 13] };
+  const filled = upstreamReceipt(all);
+  expect(filled).toMatchObject({ verifiedPairs: 1, reproducedPairs: 2, nextCandidates: [], nextUnverified: [12] });
+  expect(JSON.stringify(filled)).not.toContain("private");
+  for (const invalid of [
+    { verifiedPairs: 2 }, { verifiedPairs: 0 }, { reproducedPairs: 3 }, { unverified: [] },
+    { unverified: [{ ids: [12, 12] }] }, { referenceOnly: [11] }, { referenceOnly: [13, 13] },
+  ]) expect(() => upstreamReceipt({ ...all, ...invalid })).toThrow();
   for (const invalid of [
     { rows: rows.slice(1) }, { rows: [rows[0], rows[1], rows[1]] }, { browser: "firefox" }, { verifiedActions: 2 },
     { rows: [{ ...rows[0], observed: [] }, ...rows.slice(1)] }, { manualOnly: [15] },
@@ -276,6 +286,13 @@ test("the browser rotation includes controlled modal regressions only on bases t
   expect(prior.focus).toBe("browser");
   expect(prior.tests).not.toContain(file);
   expect(daily("claim", config(day, [file])).tests).toEqual([...(prior.tests as string[]), file]);
+});
+
+test("the browser rotation includes the interaction regressions once present", () => {
+  const day = reachBrowserDay();
+  const tests = ["dialog-touch", "dialog-siblings", "menu-typeahead", "listbox-inert"]
+    .map(name => "tests/" + name + ".test.ts");
+  expect(daily("inspect", config(day, tests)).tests).toEqual(expect.arrayContaining(tests));
 });
 
 test("the browser rotation records only a measured replay and keeps uncovered actions separate", () => {

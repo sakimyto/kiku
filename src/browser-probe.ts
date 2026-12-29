@@ -4715,9 +4715,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     if (kind === "dialog") {
       const dialogSel = 'dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]';
-      const openDialog =
-        (idRoot !== document && typeof idRoot.querySelector === "function" ? idRoot.querySelector(dialogSel) : null) ||
-        document.querySelector(dialogSel);
+      // An unmounted portal can leave an older dialog as the first match.
+      // Explicit targets above still resolve even if they were already open.
+      const prior = priorDialogs.get(trigger);
+      const openDialog = visibleDialogs(idRoot).find(el => el.matches(dialogSel) && !prior?.has(el));
       if (openDialog) {
         const positioner = openDialog.closest('[data-slot="positioner"]') || openDialog;
         return { panel: openDialog, positioner };
@@ -9222,6 +9223,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     const panelRect = panel.getBoundingClientRect();
     const panelStyle = getComputedStyle(panel);
     const posEl = positioner || panel;
+    const buttonListbox = panel.matches('[role="listbox"][tabindex="0"]') &&
+      trigger.matches('button[aria-haspopup="listbox"][aria-expanded="true"]') &&
+      !!panel.id && trigger.getAttribute("aria-controls") === panel.id;
+    const inertListbox = buttonListbox && !!panel.closest("[inert]");
 
     // 1. Reduced motion check
     const parseMaxMs = (str) => {
@@ -12425,7 +12430,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
               [panelRect.right - inset, panelRect.bottom - inset],
             ];
 
-      const panelHitTestable = getComputedStyle(panel).pointerEvents !== "none";
+      // Hit testing skips inert subtrees. A hit on the layer behind these
+      // options cannot establish that something covers them.
+      const panelHitTestable = !inertListbox && getComputedStyle(panel).pointerEvents !== "none";
       for (const [px, py] of samplePoints) {
         if (!panelHitTestable) break;
         if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
@@ -12509,6 +12516,8 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       nonModalNativeDialog: panel.tagName === "DIALOG" && !actualModal,
       inFlowDisclosure,
       guardedPopover,
+      buttonListbox,
+      inertListbox,
       virtualMenu: panel.matches('[role="menu"][tabindex="0"]') &&
         trigger.matches('button[aria-haspopup="menu"], button[aria-haspopup="true"]') &&
         trigger.getAttribute("aria-expanded") === "true" && !!panel.id &&
