@@ -11,7 +11,7 @@ type Observation = Record<string, boolean | string | number | null>;
 
 function example(id: Id) {
   if ([3796, 2891, 2889, 3166, 2635, 2215, 2100, 2919, 2690].includes(id)) return "dialogs";
-  if ([3795, 3792, 2272, 3785, 3734, 3755, 2426].includes(id)) return "fields";
+  if ([2610, 2712, 3795, 3792, 2272, 3785, 3734, 3755, 2426].includes(id)) return "fields";
   return id === 3709 ? "label" : "controls";
 }
 
@@ -134,6 +134,32 @@ async function fields({ page, id, old }: Session): Promise<Observation> {
   const input = page.locator(".search");
   const list = page.getByRole("listbox");
   const reset = page.locator("#reset");
+  if (id === 2610 || id === 2712) {
+    const show = async () => {
+      await page.locator("#start").click();
+      await list.waitFor();
+      assert.ok(await list.getByRole("option").isVisible());
+    };
+    await show();
+    if (id === 2610) {
+      assert.ok(await input.isDisabled());
+      const expanded = await input.getAttribute("aria-expanded");
+      assert.equal(expanded, old ? null : "true");
+      return { expanded, listVisible: true };
+    }
+    await page.locator(".search:focus").waitFor();
+    await page.keyboard.press("Tab");
+    await list.waitFor({ state: "hidden" });
+    await show();
+    await page.locator(".search:focus").waitFor();
+    await page.locator("#next").focus();
+    await page.waitForTimeout(120);
+    const visibleAfterBlur = await list.isVisible();
+    assert.equal(visibleAfterBlur, old);
+    assert.equal(await input.getAttribute("aria-expanded"), String(old));
+    // Only Tab is indexed. Direct focus transfer checks the published blur fix separately.
+    return { visibleAfterTab: false };
+  }
   if (id === 3755) {
     await page.locator("#start").tap();
     await page.waitForTimeout(200);
@@ -221,6 +247,31 @@ async function controls({ page, id, old }: Session): Promise<Observation> {
   const start = page.locator("#start");
   const count = async () => Number(await page.locator("#calls").textContent());
   switch (id) {
+    case 2093: {
+      await start.click();
+      await page.locator("#first:focus").waitFor();
+      await page.keyboard.press("Shift+Tab");
+      await page.waitForTimeout(120);
+      const focused = await page.evaluate(() => document.activeElement?.id);
+      assert.equal(focused, old ? "outside" : "last");
+      return { focused };
+    }
+    case 2213:
+    case 2708: {
+      assert.equal(await start.getAttribute("aria-selected"), "true");
+      const panel = await start.getAttribute("aria-controls");
+      assert.ok(panel);
+      await start.press(id === 2213 ? "ArrowLeft" : "ArrowRight");
+      await page.waitForTimeout(120);
+      const selected = await page.getByRole("tab", { selected: true }).innerText();
+      assert.equal(selected, id === 2213 && old ? "A" : "B");
+      if (id === 2213) return { selected };
+      const inactive = page.locator('[role="tabpanel"][tabindex="-1"]');
+      assert.equal(await inactive.getAttribute("id"), panel);
+      const hidden = await inactive.getAttribute("aria-hidden");
+      assert.equal(hidden, old ? null : "true");
+      return { selected, hidden };
+    }
     case 3037:
     case 1887: {
       await start.click();

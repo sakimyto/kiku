@@ -4,6 +4,7 @@ import { candidates } from "./upstream-candidates.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
 export const oracleCases = [
+  [3726, "ui222", "ui223", "Click switches sibling menu"],
   [1673, "ui166", "ui170", "Menu Tab"],
   [2172, "ui177", "ui178", "Single-button dialog Tab"],
   [3704, "ui222", "ui223", "SVG opener focus return"],
@@ -31,6 +32,11 @@ export const touchCases = [
 // These actions run only on local fixtures. They never authorize an oracle
 // action on an application or count as verified repairs.
 export const referenceCases = [
+  [2093, "ui175", "ui176", "Shift+Tab across positive tab indices"],
+  [2213, "ui177", "ui178", "Wrap a controlled tab index below zero"],
+  [2708, "ui1717", "ui1718", "Hide the inactive tab panel from assistive technology"],
+  [2610, "ui1715", "ui1716", "Disable a combobox on opening"],
+  [2712, "ui1717", "ui1718", "Move focus away from an open combobox"],
   [2891, "ui1717", "ui200", "Drag on a static dialog surface"],
   [3166, "ui1719", "ui200", "Drag over a dialog input"],
   [2635, "ui1716", "ui1717", "Smooth scrolling during a modal lock"],
@@ -76,6 +82,7 @@ export type ReplayEvidence = {
 };
 
 const repairs: Readonly<Partial<Record<number, readonly [string, string]>>> = {
+  3726: ["INVALID_ARIA_STATE/click", "Click switches sibling menu"],
   1511: ["ESCAPE_NOT_CLOSED", "Escape closes panel"],
   3796: ["MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],
   2889: ["MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],
@@ -141,7 +148,7 @@ export function summarizeReplays(rows: readonly ReplayEvidence[], browser: "chro
   const unverified = ranked.filter(group => !matched(group, true));
   const matching = (status: ReplayEvidence["status"]) => rows.filter(r => r.status === status)
     .map(r => r.id).sort((a, b) => a - b);
-  const notReproduced = matching("not-reproduced");
+  const notReproduced = candidates.map(c => c.pr).filter(id => results.get(id)?.status === "not-reproduced");
   return {
     indexed: candidates.length,
     total: rows.length,

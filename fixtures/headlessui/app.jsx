@@ -80,7 +80,16 @@ function App() {
   return (
     <main>
       <button id="before">Before</button>
-      {id === 2471 ? (
+      {id === 3726 ? (
+        ["start", "next"].map((name, index) => (
+          <Menu key={name}>
+            <Menu.Button id={name}>{index ? "Edit" : "File"}</Menu.Button>
+            <Menu.Items modal={false} id={name + "-menu"} style={{ position: "absolute", top: 80, left: index * 240 }}>
+              {buttons.map(b => <Menu.Item key={b}><button type="button">{b}</button></Menu.Item>)}
+            </Menu.Items>
+          </Menu>
+        ))
+      ) : id === 2471 ? (
         <Menu>
           <Menu.Button id="start">Tools</Menu.Button>
           <Menu.Items id="panel">

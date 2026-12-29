@@ -13,6 +13,18 @@ function Fields() {
   const [query, search] = useState("");
   const filtered = React.useMemo(() => rows.filter(row => row.includes(query)), [query]);
 
+  if (id === 2610 || id === 2712) {
+    return (
+      <>
+        <Combobox disabled={id === 2610 && open}>
+          <Combobox.Input className="search" aria-label="Find" />
+          <Combobox.Button id="start" onClick={() => toggle(true)}>Choose</Combobox.Button>
+          <Combobox.Options><Combobox.Option value="A">Alpha</Combobox.Option></Combobox.Options>
+        </Combobox>
+        <button id="next">Next</button>
+      </>
+    );
+  }
   if (id === 3755) {
     return (
       <Listbox value={0} onChange={() => {}}>

@@ -221,6 +221,11 @@ for (const browser of engines) {
             const trigger = panel.previousElementSibling;
             const [first, last] = panel.children;
             trigger.onclick = () => {
+              for (const other of document.querySelectorAll('[role="menu"][id]')) {
+                if (other === panel) continue;
+                other.hidden = true;
+                other.previousElementSibling.setAttribute('aria-expanded', 'false');
+              }
               panel.hidden = false;
               trigger.setAttribute('aria-expanded', 'true');
               (panel.id === 'radios' ? last : first).focus();

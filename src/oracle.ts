@@ -11,6 +11,7 @@ import { probeComboboxEditing } from "./combobox-editing.ts";
 import { probeDialogTouch } from "./dialog-touch.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
 import { probeListboxTab } from "./listbox-tab.ts";
+import { probeMenuSibling } from "./menu-sibling.ts";
 import { probeMenuScroll } from "./menu-scroll.ts";
 import { probeMenuTypeahead } from "./menu-typeahead.ts";
 import { probeMenuTab } from "./menu-tab.ts";
@@ -718,6 +719,12 @@ function buildFixHints(
         ],
       };
     case "INVALID_ARIA_STATE":
+      if (measured?.siblingMenusOpen) {
+        return {
+          cause,
+          suggestedActions: ["Close the previous menu and set its trigger’s aria-expanded to false when opening a sibling menu."],
+        };
+      }
       return {
         cause,
         suggestedActions: [
@@ -847,6 +854,7 @@ const panelActionLabels = {
   return: "Escape returns focus",
   parent: "Escape preserves parent",
   "listbox-reopen": "Listbox keyboard reopen",
+  "menu-sibling": "Click switches sibling menu",
   "menu-scroll": "Arrow scrolls menu",
   "menu-typeahead": "Menu typeahead",
   "listbox-tab": "Tab exits listbox",
@@ -5478,6 +5486,26 @@ export class KikuOracleEngine {
                 const tab = await probeListboxTab(page, w.triggerSelector, inspection.panelSelector, tabKey, true);
                 if (!(await onWidgetDocument())) return;
                 if (tab === "exited") notePanelCheck("listbox-tab", false);
+              }
+              if (isPrimary && depth === 1 && w.kind === "menu" && inspection.panelRole === "menu" &&
+                  inspection.panelSelector && focus.status === "restored" && remaining() > 1250) {
+                const siblings = widgets.filter(other => other.kind === "menu" && other.id !== w.id);
+                if (siblings.length && await beforeAction("cleanup")) {
+                  const pair = await probeMenuSibling(page, w.triggerSelector, inspection.panelSelector,
+                    siblings.map(other => other.triggerSelector));
+                  if (!(await onWidgetDocument())) return;
+                  if (pair) notePanelCheck("menu-sibling", pair.broken, panelRole, pair.item);
+                  if (pair?.broken) {
+                    record({
+                      code: "INVALID_ARIA_STATE",
+                      severity: "error",
+                      target: { selector: w.triggerSelector, role: "button", textPreview: w.textPreview,
+                        sourceHint: w.sourceHint, classes: [] },
+                      measured: { siblingMenusOpen: 2, key: "click" },
+                      cause: "Clicking another menu button left both sibling menus visible and both triggers expanded",
+                    }, vp.label, [...statePath, "Escape", stepLabel, "click(" + pair.target + ")"]);
+                  }
+                }
               }
               if (missedReturn) {
                 record(
