@@ -141,6 +141,7 @@ type BetaCode = keyof typeof COMPLIANCE_CLAUSE_MAP;
 type BetaDefaults = readonly [BetaChoice<"widget">, BetaChoice<"action">, BetaChoice<"timing">];
 const betaDefaults: Partial<Record<BetaCode, BetaDefaults>> = {
   FOCUS_TRAP_ESCAPE: ["modal", "tab", "activation"],
+  MODAL_SCROLL_BLOCKED: ["modal", "scroll", "activation"],
   FOCUS_NOT_MOVED_IN: ["modal", "click", "activation"],
   ESCAPE_NOT_CLOSED: ["modal", "escape", "activation"],
   NESTED_ESCAPE_CLOSED_PARENT: ["modal", "escape", "activation"],

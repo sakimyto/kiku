@@ -98,6 +98,7 @@ export type InvariantId =
   | "panel-within-viewport"
   | "panel-not-clipped-by-ancestor-overflow"
   | "panel-above-backdrop-layer"
+  | "modal-content-scrolls-by-touch"
   | "focus-moves-inside-panel-on-open"
   | "escape-closes-and-restores-focus"
   | "escape-closes-innermost-only"
@@ -131,6 +132,7 @@ export type ViolationCode =
   | "VIEWPORT_CLIPPING"
   | "ANCESTOR_CLIPPING"
   | "OVERLAY_OCCLUDED"
+  | "MODAL_SCROLL_BLOCKED"
   | "FOCUS_NOT_MOVED_IN"
   | "FOCUS_TRAP_ESCAPE"
   | "ESCAPE_NOT_CLOSED"
@@ -166,6 +168,7 @@ export const INVARIANT_TO_VIOLATIONS = {
   "panel-within-viewport": ["VIEWPORT_CLIPPING"],
   "panel-not-clipped-by-ancestor-overflow": ["ANCESTOR_CLIPPING"],
   "panel-above-backdrop-layer": ["OVERLAY_OCCLUDED"],
+  "modal-content-scrolls-by-touch": ["MODAL_SCROLL_BLOCKED"],
   "focus-moves-inside-panel-on-open": ["FOCUS_NOT_MOVED_IN", "FOCUS_TRAP_ESCAPE"],
   "escape-closes-and-restores-focus": ["ESCAPE_NOT_CLOSED", "FOCUS_NOT_RESTORED"],
   "escape-closes-innermost-only": ["NESTED_ESCAPE_CLOSED_PARENT"],
@@ -200,6 +203,7 @@ export const VIOLATION_TO_INVARIANT: Readonly<Record<ViolationCode, InvariantId>
   VIEWPORT_CLIPPING: "panel-within-viewport",
   ANCESTOR_CLIPPING: "panel-not-clipped-by-ancestor-overflow",
   OVERLAY_OCCLUDED: "panel-above-backdrop-layer",
+  MODAL_SCROLL_BLOCKED: "modal-content-scrolls-by-touch",
   FOCUS_NOT_MOVED_IN: "focus-moves-inside-panel-on-open",
   FOCUS_TRAP_ESCAPE: "focus-moves-inside-panel-on-open",
   ESCAPE_NOT_CLOSED: "escape-closes-and-restores-focus",
@@ -419,7 +423,9 @@ export interface ActionReview {
 }
 
 export interface KikuOracleReport {
-  /** Explicit keyboard checks compared between builds or saved for a future review. */
+  /** Chromium emulation only. No claim about a physical device. */
+  readonly deviceProfile?: "chromium-iphone";
+  /** Explicit interaction checks compared between builds or saved for a future review. */
   readonly actionReview?: ActionReview;
   /** Main-document navigation for the first requested viewport. */
   readonly httpStatus?: number;

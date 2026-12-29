@@ -265,7 +265,9 @@ npx -y playwright-core@1.65.2 install chromium
 npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku verify https://kiku.sakimyto.com/demo-broken --block-mutations always --budget 6000 --format pretty
 ```
 
-Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。リポジトリでは `bun run bench:upstream` で [Headless UI の実配布版10組を比較](docs/upstream-replay.md)できます。
+Tab でフォーカスがダイアログの背後に移り、`FOCUS_TRAP_ESCAPE` が表示されます。エラーを検出するため終了コードは 1 です。
+
+リポジトリでは `bun run bench:upstream` で [Headless UI の公開修正 44 件](docs/upstream-replay.md)を試せます。Chromium で操作して差が出た件数と、kiku が修正まで自動確認できた件数を分けて表示します。ホイールで動くのに指で動かせないダイアログは、[ローカルで `--emulate-iphone` を付けて比較](docs/action-review.md#check-a-dialog-with-touch)できます。
 
 次のコマンドで修正前後の動作を手元で検査できます。未導入の場合は Chromium をインストールします。ダイアログのボタン名を変えた段階では問題が残り、Tab と Shift+Tab の移動を直すと解消します。指摘は `1 → 1 → 0`、成功時の終了コードは 0 です。
 

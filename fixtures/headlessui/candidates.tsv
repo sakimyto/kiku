@@ -63,8 +63,8 @@ pr	version	control	action	probe
 2471	1.7.15	Menu	input	Search for items by typing a prefix
 2485	1.7.15	Tooltip or popover	click	Switch focus to a sibling iframe
 2492	1.7.15	Tooltip or popover	Tab	Move focus within portalled content
+2426	1.7.15	Combobox	Enter	Confirm text during IME composition
 2347	1.7.14	Button or link	click	Check the focus ring after a pointer press
-2426	1.7.14	Combobox	Enter	Confirm text during IME composition
 2265	1.7.13	Checkbox, radio or switch	click	Toggle a switch using its label
 2322	1.7.13	Modal or drawer	Tab	Reach an allowed root inside a trap
 2326	1.7.13	Modal or drawer	Escape	Dismiss to the opening button in Safari

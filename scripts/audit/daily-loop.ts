@@ -36,7 +36,8 @@ const evidenceKeys = { "corpus-recheck": "recheck", "size-history": "sizeHistory
 type Selection = { focus: Focus; tests: string[]; benchmark?: keyof typeof evidenceKeys; unavailable?: string };
 function selection(focus: Focus, files: string[]): Selection {
   const tests = suites[focus].map(name => `tests/${name}.test.ts`);
-  const browser = ["menu-selection", "size-probe", "controlled-modal", "popup-keyboard", "upstream-coverage"];
+  const browser = ["menu-selection", "size-probe", "controlled-modal", "popup-keyboard", "upstream-coverage",
+    "dialog-touch", "dialog-siblings", "menu-typeahead", "listbox-inert"];
   for (const name of focus === "mcp" ? ["mcp-compact"] : focus === "browser" ? browser : []) {
     const test = `tests/${name}.test.ts`;
     if (files.includes(test)) tests.push(test);
@@ -127,8 +128,25 @@ export function upstreamReceipt(report: unknown) {
     throw Error("Missing replay evidence");
   }
   const { indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly, notReproduced } = report;
+  // Older pinned bases have only the uncovered inventory. Never treat a
+  // missing measurement as zero or save page text in a receipt.
+  const { unverified, referenceOnly, reproducedPairs, verifiedPairs } = report;
+  let coverage;
+  if (["unverified", "referenceOnly", "reproducedPairs", "verifiedPairs"].some(key => key in report)) {
+    if (!Array.isArray(unverified) || !Array.isArray(referenceOnly) || !positive(verifiedPairs) ||
+        verifiedPairs + unverified.length !== pairs || new Set(referenceOnly).size !== referenceOnly.length ||
+        referenceOnly.some(id => !manualOnly.includes(id) && !notReproduced.includes(id))) {
+      throw Error("Invalid replay coverage");
+    }
+    const gaps = unverified.map(group => {
+      if (!object(group) || !Array.isArray(group.ids) || !group.ids.length || !group.ids.every(positive) ||
+          new Set(group.ids).size !== group.ids.length) throw Error("Invalid unverified group");
+      return group.ids.filter(id => manualOnly.includes(id));
+    });
+    coverage = { reproducedPairs, verifiedPairs, nextUnverified: gaps.find(ids => ids.length) ?? [] };
+  }
   const result = { pass: true, indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly,
-    notReproduced, nextCandidates: report.uncovered.length ? report.uncovered[0]?.ids : [] };
+    notReproduced, nextCandidates: report.uncovered.length ? report.uncovered[0]?.ids : [], ...coverage };
   const ids = new Set<number>();
   let actions = 0;
   for (const row of report.rows) {
@@ -152,6 +170,14 @@ function benchmarkPassed(name: unknown, evidence: unknown) {
   if (name === "upstream") {
     const { indexed, total, reproduced, verified, verifiedActions, pairs, replayedPairs, manualOnly, notReproduced, nextCandidates } = evidence;
     if (!Array.isArray(manualOnly) || !Array.isArray(notReproduced) || !Array.isArray(nextCandidates)) return false;
+    if ("verifiedPairs" in evidence || "reproducedPairs" in evidence || "nextUnverified" in evidence) {
+      const { verifiedPairs, reproducedPairs, nextUnverified } = evidence;
+      if (!positive(verifiedPairs) || !positive(reproducedPairs) || !positive(replayedPairs) ||
+          !positive(verifiedActions) || verifiedPairs > verifiedActions || verifiedPairs > reproducedPairs ||
+          reproducedPairs > replayedPairs || !Array.isArray(nextUnverified) ||
+          nextUnverified.some(id => !manualOnly.includes(id)) || new Set(nextUnverified).size !== nextUnverified.length ||
+          (verifiedPairs === pairs && nextUnverified.length)) return false;
+    }
     const ids = [...manualOnly, ...notReproduced, ...nextCandidates];
     return ids.every(positive) && new Set(ids).size === ids.length &&
       positive(indexed) && positive(total) && total <= indexed && positive(reproduced) && total === reproduced + notReproduced.length &&

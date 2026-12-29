@@ -315,3 +315,4 @@ Phase 0 の静的 HTML 実証から実戦 SPA へ踏み出すため、5 つの�
 | `aesthetics-prose-measure` | `EXCESSIVE_PROSE_MEASURE` |
 | `aesthetics-no-ai-slop` | `AI_SLOP_PATTERN` |
 | `keyboard-navigation-works` | `KEYBOARD_NAV_BROKEN` |
+| `modal-content-scrolls-by-touch` | `MODAL_SCROLL_BLOCKED` |

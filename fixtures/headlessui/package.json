@@ -8,17 +8,51 @@
     "react-dom": "18.3.1",
     "ui161": "npm:@headlessui/react@1.6.1",
     "ui162": "npm:@headlessui/react@1.6.2",
+    "ui163": "npm:@headlessui/react@1.6.3",
+    "ui164": "npm:@headlessui/react@1.6.4",
     "ui166": "npm:@headlessui/react@1.6.6",
     "ui170": "npm:@headlessui/react@1.7.0",
+    "ui171": "npm:@headlessui/react@1.7.1",
+    "ui1710": "npm:@headlessui/react@1.7.10",
+    "ui1711": "npm:@headlessui/react@1.7.11",
+    "ui1712": "npm:@headlessui/react@1.7.12",
+    "ui1713": "npm:@headlessui/react@1.7.13",
+    "ui1714": "npm:@headlessui/react@1.7.14",
+    "ui1715": "npm:@headlessui/react@1.7.15",
+    "ui1716": "npm:@headlessui/react@1.7.16",
+    "ui1717": "npm:@headlessui/react@1.7.17",
+    "ui1718": "npm:@headlessui/react@1.7.18",
+    "ui1719": "npm:@headlessui/react@1.7.19",
+    "ui172": "npm:@headlessui/react@1.7.2",
+    "ui173": "npm:@headlessui/react@1.7.3",
+    "ui174": "npm:@headlessui/react@1.7.4",
+    "ui175": "npm:@headlessui/react@1.7.5",
+    "ui176": "npm:@headlessui/react@1.7.6",
     "ui177": "npm:@headlessui/react@1.7.7",
     "ui178": "npm:@headlessui/react@1.7.8",
+    "ui179": "npm:@headlessui/react@1.7.9",
+    "ui200": "npm:@headlessui/react@2.0.0",
+    "ui200a1": "npm:@headlessui/react@2.0.0-alpha.1",
     "ui203": "npm:@headlessui/react@2.0.3",
     "ui204": "npm:@headlessui/react@2.0.4",
+    "ui210": "npm:@headlessui/react@2.1.0",
+    "ui215": "npm:@headlessui/react@2.1.5",
+    "ui216": "npm:@headlessui/react@2.1.6",
     "ui222": "npm:@headlessui/react@2.2.2",
     "ui223": "npm:@headlessui/react@2.2.3",
+    "ui224": "npm:@headlessui/react@2.2.4",
+    "ui225": "npm:@headlessui/react@2.2.5",
     "ui226": "npm:@headlessui/react@2.2.6",
     "ui227": "npm:@headlessui/react@2.2.7",
     "ui228": "npm:@headlessui/react@2.2.8",
     "ui229": "npm:@headlessui/react@2.2.9"
+  },
+  "overrides": {
+    "ui223": {
+      "@tanstack/react-virtual": "3.13.6"
+    },
+    "ui224": {
+      "@tanstack/react-virtual": "3.13.9"
+    }
   }
 }

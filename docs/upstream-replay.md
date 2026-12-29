@@ -1,4 +1,6 @@
-# Replay 14 published UI fixes
+# Replay 44 Headless UI changes
+
+The Chromium benchmark exercises all 34 combinations of control and action in the [100-change index](#source-index). A replay means the browser tried the action. A reproduction requires the two builds to behave differently. A verified repair also requires kiku to find the failure and confirm the same action after the fix.
 
 Run from a checkout with Bun, npm and Node.js 20+. The [Headless UI fixture](../fixtures/headlessui/app.jsx) uses React 18.3.1 and pinned releases of Headless UI React. The [tab controls](../fixtures/headlessui/tabs.jsx) use Radix UI Tabs 1.2.4. The fixture has its own lockfile. Its dependencies stay outside the kiku npm package.
 
@@ -10,15 +12,15 @@ bun run bench:upstream
 bun run bench:tabs
 ```
 
-For additional engines, run `bunx playwright-core install firefox webkit` and pass `firefox` or `webkit` after `bench:upstream`. CI runs the Chromium comparison and exercises the [combobox](../tests/combobox-editing.test.ts) and [tab regression controls](../tests/tab-activation.test.ts) across three engines.
+For the 17 shared examples, run `bunx playwright-core install firefox webkit` and then `bun run bench:upstream firefox` or `bun run bench:upstream webkit`. CI runs all three comparisons on Linux. Chromium also runs two touch checks and 25 [direct observations](../scripts/upstream-reference.ts) that depend on fixture-specific events or state.
 
 ## What counts as a repair
 
-The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection or caret position. kiku then checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Errors or missing checks fail the run.
+The [runner](../scripts/bench-upstream.ts) builds both releases of each example in memory and serves them over loopback. A separate Playwright session records focus, visibility, selection, scroll movement, events or caret position. For the 19 examples with an oracle comparison, kiku checks each revision at the same URL and viewport using one engine. The runner requires complete reports, the expected old findings, a clean repaired control and an exact match between old IDs and the repair delta. Unexpected errors or missing checks fail the run.
 
-The runner also serves the two builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. In Chromium the nine repairs cover ten actions because Home and End are checked separately. The five direct-only examples must have no verified repairs.
+The runner also serves those builds on separate loopback ports for [PR action review](action-review.md). A second oracle engine checks the action names in `fixedActions` independently of the original session's delta. Home and End are separate actions in a single repair. Direct observations alone earn no repair credit.
 
-The following results were observed on macOS in Chromium with Playwright Core 1.66.0. The upstream links identify the fixes. These are independent examples built from the published packages. Selecting 14 cases from one library cannot establish a general detection or false-positive rate.
+The table lists the 19 comparisons that run the oracle in Chromium. The [complete case list](../scripts/upstream-coverage.ts) also identifies each direct observation and both package versions. These examples cover one library and do not establish a general detection or false-positive rate.
 
 | Upstream change | React package versions | Behavior under test | Chromium result |
 | --- | --- | --- | --- |
@@ -36,12 +38,35 @@ The following results were observed on macOS in Chromium with Playwright Core 1.
 | [3769](https://github.com/tailwindlabs/headlessui/pull/3769) | 2.2.6 → 2.2.7 | ArrowDown keeps the next item highlighted as a menu scrolls under a stationary pointer | Verified repair |
 | [3236](https://github.com/tailwindlabs/headlessui/pull/3236) | 2.0.3 → 2.0.4 | Typing a filter switches to virtual options without crashing | Direct replay only |
 | [3791](https://github.com/tailwindlabs/headlessui/pull/3791) | 2.2.7 → 2.2.8 | Escape clears the open marker on an immediate combobox | Direct replay only |
+| [2471](https://github.com/tailwindlabs/headlessui/pull/2471) | 1.7.14 → 1.7.15 | Typing the visible initial finds a menu item with a decorative prefix | Verified repair |
+| [3466](https://github.com/tailwindlabs/headlessui/pull/3466) | 2.1.5 → 2.1.6 | Options in a sibling wrapper receive focus and Tab exits the list | Verified repair |
+| [1511](https://github.com/tailwindlabs/headlessui/pull/1511) | 1.6.3 → 1.6.4 | Escape reaches a dialog after its combobox closes | Verified repair |
+| [3796](https://github.com/tailwindlabs/headlessui/pull/3796) | 2.2.8 → 2.2.9 | A vertical drag scrolls the second of two dialogs | Verified repair |
+| [2889](https://github.com/tailwindlabs/headlessui/pull/2889) | 2.0.0-alpha.1 → 2.0.0 | A horizontal drag scrolls content inside a dialog | Verified repair |
 
-Chromium reproduced all 14 differences and verified nine repairs automatically. Firefox reproduced 12 and verified eight. Firefox showed no difference for plain Home and End or the retained menu item's callback count. The denominator includes both non-reproductions. This 14-case run has no verified WebKit result.
+## Reading the results
+
+These runs used Playwright Core 1.66.0. Each row counts the published changes exercised in that engine, including cases where both versions behaved alike. Only the 17 shared fixtures can be compared across engines.
+
+| Browser and environment | Changes tried | Differences reproduced | Repairs verified | Actions verified |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium on macOS | 44 | 43 | 14 | 15 |
+| Firefox on macOS | 17 | 15 | 11 | 11 |
+| WebKit on Linux | 17 | 17 | 12 | 13 |
+
+Chromium exercised all 34 indexed combinations, reproduced a difference in 33 and verified a repair in 13. Of the 44 changes, 29 had a direct difference only, and one had no difference for the indexed action. Firefox showed no difference for plain Home and End or for the retained menu item's callback count. Run both kiku revisions against the same fixtures to measure progress.
+
+The two touch comparisons use [Chromium phone emulation](action-review.md#check-a-dialog-with-touch). A physical iPhone and Safari may differ. Seven examples exercise modal scrolling, including an input, the backdrop, a static panel, smooth scrolling and dismissing one of two dialogs. The two automatic checks require a cancelled drag and a successful wheel scroll on the same surface and axis. The other five use only direct observations.
+
+For [#1835](https://github.com/tailwindlabs/headlessui/pull/1835), clicking a radio in a disabled fieldset stopped selecting it in 1.7.1. Space still selects it on both builds. The test checks both paths and keeps the indexed Space action in `notReproduced`.
 
 The separate typing replay for #3236 requires the old build to raise a TypeError and lose the input. The repaired build must keep the input and filtered option visible. The oracle does not type this value into applications. For #3791, the input and button control the same listbox. Escape correctly leaves focus in the input in both versions. Only the direct replay checks the library's stale styling marker.
 
-The earlier seven examples used a different setup. For example, the nested menu now consumes Escape and the trigger tracks the ID the dialog actually rendered. Reversing the tabs exposes a controlled index mismatch, and deferring option registration exposes the listbox race. Run both kiku versions against the same fixtures for comparisons.
+## Package boundaries
+
+- [#2889](https://github.com/tailwindlabs/headlessui/pull/2889) uses the affected 2.0.0-alpha.1 prerelease. A comparison with 1.7.19 misses the regression. [#2891](https://github.com/tailwindlabs/headlessui/pull/2891) uses 1.7.17 because the 1.7.18 backport already changes the behavior. Differences across releases can include other changes.
+- [#3734](https://github.com/tailwindlabs/headlessui/pull/3734) scrolls to the last virtual option, then filters to an empty list. The fixture pins `@tanstack/react-virtual` to 3.13.6 and 3.13.9 under the respective Headless UI packages. Resolving both to a common later version hides the old deferred exception.
+- The changelog lists [#2426](https://github.com/tailwindlabs/headlessui/pull/2426) under 1.7.14. In the published packages, 1.7.14 still notifies during composition. The index uses 1.7.15, where the notification waits for the commit.
 
 ## Normal tab controls
 
@@ -53,9 +78,11 @@ An arrow key can also scroll the page. Before clicking the next tab in the same 
 
 ## Source index
 
-The [candidate index](../fixtures/headlessui/candidates.tsv) maps 100 distinct pull requests in the [Headless UI React changelog](https://github.com/tailwindlabs/headlessui/blob/eea57cf46fd6767ed1059012f7073b88eb159fba/packages/@headlessui-react/CHANGELOG.md) to suggested browser actions. Only the 14 rows above run in the replay. Each runnable pair is checked against its indexed release. To promote another candidate, pin both packages, define an independent observation, then assert the old outcome, the repaired control and the exact delta. Keep a direct-only result if kiku cannot prove the repair.
+The [candidate index](../fixtures/headlessui/candidates.tsv) maps 100 distinct pull requests in the [Headless UI React changelog](https://github.com/tailwindlabs/headlessui/blob/eea57cf46fd6767ed1059012f7073b88eb159fba/packages/@headlessui-react/CHANGELOG.md) to suggested actions. Chromium exercises 44 changes. The other 56 are candidates. To promote a candidate, pin both packages, observe the action independently, then assert the old outcome, the repaired control and the exact delta. Keep a direct-only result if kiku cannot prove the repair.
 
-The [coverage summary](../scripts/upstream-coverage.ts) counts distinct control and action pairs separately from fixes. The index contains 34 pairs. The replay exercises 13. For example, Home and End contribute two pairs but one published fix. A pair with a direct-only replay is exercised even though no repair was verified. `manualOnly` and `notReproduced` list those distinct gaps by change ID. `uncovered` groups the remaining pairs by candidate count, preserving release order for ties. These counts describe this index, with no claim about all possible UI states.
+The [coverage summary](../scripts/upstream-coverage.ts) counts distinct control and action pairs separately from changes. `replayedPairs` includes every attempted combination. `reproducedPairs` requires a measured difference and `verifiedPairs` requires an automatic repair for the action. Several changes may exercise the same pair. Home and End contribute two pairs when both work on that platform.
+
+`referenceOnly` identifies cases that run solely in the comparison fixture. `manualOnly` lists differences observed without an automatic repair. `notReproduced` lists actions with no difference. The `uncovered` and `unverified` groups rank remaining work by candidate count, preserving release order for ties.
 
 ## Why editing keys need a native control
 
