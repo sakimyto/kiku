@@ -103,8 +103,9 @@ function buildArchetypes(origin: string): ReadonlyArray<{
   readonly id: string;
   readonly framework: string;
   readonly cleanHtml: string;
-  readonly brokenHtml: string;
-  readonly liveRepairCss?: string;
+  // Use the same DOM and controls throughout a live repair. The independent
+  // clean control may have different targets, so it cannot prove a fix.
+  readonly liveHtml: (fixed: boolean) => string;
   readonly expectedBugs: readonly ViolationCode[];
   readonly expectSourceAttribution: boolean;
 }> {
@@ -158,8 +159,8 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           });
         </script>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>React 19 Radix Broken</title><style>${BASE_CLEAN_CSS}
-        .modal-panel { position: fixed; top: 72px; left: 16px; right: 16px; max-width: 420px; margin: 0 auto; padding: 20px; border-radius: 12px; background: var(--card); color: #1e293b; border: 1px solid var(--border); z-index: 40; display: flex; flex-direction: column; gap: 12px; }
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>React 19 Radix Broken</title><style>${BASE_CLEAN_CSS}
+        .modal-panel { position: fixed; top: 72px; left: 16px; right: 16px; max-width: 420px; margin: 0 auto; padding: 20px; border-radius: 12px; background: var(--card); color: ${fixed ? "var(--ink)" : "#1e293b"}; border: 1px solid var(--border); z-index: 40; display: flex; flex-direction: column; gap: 12px; }
       </style></head><body>
         <main>
           <h1>Workspace Billing</h1>
@@ -167,7 +168,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
         </main>
         <div id="radix-dlg" role="dialog" aria-modal="true" aria-labelledby="radix-title" data-radix-dialog-content class="modal-panel" hidden>
           <h2 id="radix-title">Upgrade Seat Allocation</h2>
-          <p id="radix-dark-broken" style="color:#334155;">Dark mode forgets light text token inside portaled modal.</p>
+          <p id="radix-dark-broken" style="color:${fixed ? "var(--muted)" : "#334155"};">Dark mode forgets light text token inside portaled modal.</p>
           <div class="row">
             <button id="radix-cancel" type="button">Cancel</button>
             <button id="radix-save" type="button">Confirm Seats</button>
@@ -186,7 +187,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           btn.addEventListener("click", () => { dlg.hidden = false; btn.setAttribute("aria-expanded", "true"); cancel.focus(); });
           dlg.addEventListener("keydown", (e) => {
             if (e.key === "Escape") { e.preventDefault(); close(); }
-            // Asymmetric trap: handles forward Tab, forgets Shift+Tab!
+            ${fixed ? 'if (e.key === "Tab" && e.shiftKey && document.activeElement === cancel) { e.preventDefault(); save.focus(); }' : ""}
             if (e.key === "Tab" && !e.shiftKey && document.activeElement === save) { e.preventDefault(); cancel.focus(); }
           });
         </script>
@@ -194,13 +195,6 @@ function buildArchetypes(origin: string): ReadonlyArray<{
     },
     {
       id: "nextjs-app-router-glass",
-      // Keep the same ten Tab stops for the repair experiment. The independent
-      // clean control uses two different buttons and cannot attest this repair.
-      liveRepairCss: `
-        html { scroll-padding: 88px 0 96px !important; }
-        body { padding-bottom: 120px; }
-        #faint-glass { color: #0f172a !important; }
-      `,
       framework: "Next.js App Router Sticky Header + Glassmorphism",
       expectSourceAttribution: true,
       expectedBugs: ["COMPUTED_CONTRAST_FAIL", "FOCUS_OBSCURED"],
@@ -229,9 +223,9 @@ function buildArchetypes(origin: string): ReadonlyArray<{
         </main>
         <aside class="cookie-bar" aria-label="Privacy notice"><span>Telemetry cookies enabled.</span></aside>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Next.js Broken</title><style>${BASE_CLEAN_CSS}
-        html { scroll-padding-top: 0 !important; scroll-padding-bottom: 0 !important; }
-        body { padding-bottom: 12px; }
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Next.js Broken</title><style>${BASE_CLEAN_CSS}
+        html { scroll-padding: ${fixed ? "88px 0 96px" : "0"} !important; }
+        body { padding-bottom: ${fixed ? 120 : 12}px; }
         .sticky-nav { position: sticky; top: 0; z-index: 30; height: 76px; padding: 0 16px; display: flex; align-items: center; background: rgba(15, 23, 42, 0.96); color: #f8fafc; }
         .hero-backdrop { padding: 28px 20px; border-radius: 14px; background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%); }
         .glass-card { padding: 20px; border-radius: 12px; background: rgba(255, 255, 255, 0.25); backdrop-filter: blur(14px); color: #94a3b8; }
@@ -243,7 +237,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           <h1>Edge Telemetry</h1>
           <section class="hero-backdrop">
             <div class="glass-card" data-source-loc="app/dashboard/page.tsx:24">
-              <p id="faint-glass" data-source-loc="app/dashboard/page.tsx:26" style="color:#94a3b8;">Translucent glass card becomes unreadable over light gradient.</p>
+              <p id="faint-glass" data-source-loc="app/dashboard/page.tsx:26" style="color:${fixed ? "#0f172a" : "#94a3b8"};">Translucent glass card becomes unreadable over light gradient.</p>
             </div>
           </section>
           ${Array.from({ length: 10 }, (_, i) => `<div class="item-row"><button id="nx-btn-${i + 1}" type="button" data-source-loc="app/dashboard/page.tsx:${30 + i}">Region ${i + 1}</button></div>`).join("")}
@@ -326,7 +320,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           });
         </script>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vue 3 Broken</title><style>${BASE_CLEAN_CSS}
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vue 3 Broken</title><style>${BASE_CLEAN_CSS}
         .panel-box { padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
         .dlg { position: fixed; top: 72px; left: 16px; right: 16px; max-width: 400px; margin: 0 auto; padding: 20px; background: #ffffff; border: 1px solid #334155; border-radius: 12px; z-index: 40; display: flex; flex-direction: column; gap: 12px; }
         .pop { position: fixed; top: 170px; left: 24px; right: 24px; max-width: 320px; margin: 0 auto; padding: 14px; background: #ffffff; border: 1px solid #334155; border-radius: 10px; z-index: 50; }
@@ -349,8 +343,8 @@ function buildArchetypes(origin: string): ReadonlyArray<{
             <button id="v-close-modal" type="button">Done</button>
           </div>
         </div>
-        <div id="v-pop" role="dialog" aria-label="Metadata Help" class="pop" hidden>
-          <p id="v-pop-bad-copy" style="color:#cbd5e1;background:#ffffff;">Depth-3 faint hint only visible after Tab 2 -> Modal -> Help.</p>
+        <div id="v-pop" role="dialog" aria-label="Metadata Help" class="pop" ${fixed ? 'tabindex="-1"' : ""} hidden>
+          <p id="v-pop-bad-copy" style="color:${fixed ? "#334155" : "#cbd5e1"};background:#ffffff;">Depth-3 faint hint only visible after Tab 2 -> Modal -> Help.</p>
         </div>
         <script>
           const markVue = (el) => { el.__vueParentComponent = { type: { __file: "src/views/SecuritySettings.vue" } }; };
@@ -374,9 +368,14 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           const pop = document.getElementById("v-pop");
           [openM, modal, closeM, openP, pop, document.getElementById("v-pop-bad-copy")].forEach(markVue);
           openM.addEventListener("click", () => { modal.hidden = false; openM.setAttribute("aria-expanded", "true"); openP.focus(); });
-          openP.addEventListener("click", () => { pop.hidden = false; openP.setAttribute("aria-expanded", "true"); });
+          openP.addEventListener("click", () => { pop.hidden = false; openP.setAttribute("aria-expanded", "true"); ${fixed ? "pop.focus();" : ""} });
           document.addEventListener("keydown", (e) => {
-            // Bug: Escape closes BOTH nested popover AND parent modal simultaneously!
+            ${fixed ? `
+            if (!pop.hidden && e.key === "Tab") { e.preventDefault(); pop.focus(); return; }
+            if (!pop.hidden && e.key === "Escape") {
+              e.preventDefault(); pop.hidden = true; openP.setAttribute("aria-expanded", "false");
+              openP.focus(); return;
+            }` : ""}
             if (e.key === "Escape" && (!pop.hidden || !modal.hidden)) {
               pop.hidden = true; openP.setAttribute("aria-expanded", "false");
               modal.hidden = true; openM.setAttribute("aria-expanded", "false");
@@ -410,15 +409,15 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           </div>
         </main>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Astro Broken</title><style>${BASE_CLEAN_CSS}
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Astro Broken</title><style>${BASE_CLEAN_CSS}
         .hero-grad-bad { padding: 28px 20px; border-radius: 14px; background: linear-gradient(90deg, #fef08a 0%, #bae6fd 100%); color: #ffffff; }
-        .fixed-zoom-clip { width: 380px; max-width: 100%; height: 32px; line-height: 1.4; overflow: hidden; border: 1px solid #334155; padding: 0 8px; }
-        .rigid-zoom-row { display: flex; flex-wrap: nowrap; gap: 2rem; }
-        .rigid-zoom-item { flex: 0 0 22rem; padding: 12px; border: 1px solid #334155; }
+        .fixed-zoom-clip { width: 380px; max-width: 100%; ${fixed ? "min-height: 32px;" : "height: 32px; overflow: hidden;"} line-height: 1.4; border: 1px solid #334155; padding: 0 8px; }
+        .rigid-zoom-row { display: flex; flex-wrap: ${fixed ? "wrap" : "nowrap"}; gap: 2rem; }
+        .rigid-zoom-item { flex: ${fixed ? "1 1" : "0 0"} 22rem; padding: 12px; border: 1px solid #334155; }
       </style></head><body>
         <main>
           <section class="hero-grad-bad" data-astro-source-file="src/pages/index.astro" data-astro-source-loc="14:4">
-            <h1 id="bad-grad-title" data-astro-source-file="src/pages/index.astro" data-astro-source-loc="15:6" style="color:#ffffff;">White title over bright pastel gradient</h1>
+            <h1 id="bad-grad-title" data-astro-source-file="src/pages/index.astro" data-astro-source-loc="15:6" style="color:${fixed ? "#0f172a" : "#ffffff"};">White title over bright pastel gradient</h1>
           </section>
           <div id="astro-zoom-clip" class="fixed-zoom-clip" data-astro-source-file="src/pages/index.astro" data-astro-source-loc="20:6">Compact metric badge text that wraps onto two lines at 200 percent</div>
           <div class="rigid-zoom-row" data-astro-source-file="src/pages/index.astro" data-astro-source-loc="22:6">
@@ -510,8 +509,8 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           });
         </script>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Svelte 5 Broken</title><style>${BASE_CLEAN_CSS}
-        #hover-bad:hover { background: #e2e8f0; color: #f8fafc; }
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Svelte 5 Broken</title><style>${BASE_CLEAN_CSS}
+        #hover-bad:hover { background: #e2e8f0; color: ${fixed ? "#0f172a" : "#f8fafc"}; }
         form { padding: 16px; border: 1px solid var(--border); border-radius: 10px; max-width: 460px; display: flex; flex-direction: column; gap: 10px; }
         .menu-box { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; max-width: 240px; }
       </style></head><body>
@@ -530,8 +529,8 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           </details>
           <form id="sv-broken-form" action="/api/mutate" method="post" novalidate>
             <label for="sv-url">Endpoint email</label>
-            <input id="sv-url" name="email" type="email" required aria-errormessage="missing-sv-err">
-            <p id="sv-bad-err" style="color:#fca5a5;background:#ffffff;" hidden>Invalid email address.</p>
+            <input id="sv-url" name="email" type="email" required aria-errormessage="${fixed ? "sv-bad-err" : "missing-sv-err"}">
+            <p id="sv-bad-err" style="color:${fixed ? "#991b1b" : "#fca5a5"};background:#ffffff;" hidden>Invalid email address.</p>
             <button id="sv-submit" type="submit">Register Alert</button>
           </form>
         </main>
@@ -542,12 +541,19 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           const mb = document.getElementById("sv-menu-btn");
           const menu = document.getElementById("sv-menu");
           mb.addEventListener("click", () => { menu.hidden = false; mb.setAttribute("aria-expanded", "true"); document.getElementById("sv-m1").focus(); });
-          // Menu forgets ArrowDown handler + Escape handler
+          ${fixed ? `menu.addEventListener("keydown", e => {
+            const items = [...menu.querySelectorAll('[role="menuitem"]')];
+            const i = items.indexOf(document.activeElement);
+            if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+            if (e.key === "ArrowUp") { e.preventDefault(); items[(i + items.length - 1) % items.length].focus(); }
+            if (e.key === "Escape") { e.preventDefault(); menu.hidden = true; mb.setAttribute("aria-expanded", "false"); mb.focus(); }
+          });` : ""}
           const bf = document.getElementById("sv-broken-form");
           const inp = document.getElementById("sv-url");
           const err = document.getElementById("sv-bad-err");
-          bf.addEventListener("submit", () => {
-            inp.setAttribute("aria-invalid", "yes");
+          bf.addEventListener("submit", e => {
+            ${fixed ? "e.preventDefault();" : ""}
+            inp.setAttribute("aria-invalid", "${fixed ? "true" : "yes"}");
             err.hidden = false;
           });
         </script>
@@ -609,7 +615,7 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           hidRoot.innerHTML = '<button aria-haspopup="dialog" aria-controls="h-d">Hidden</button><div id="h-d" role="dialog">Hidden</div>';
         </script>
       </body></html>`,
-      brokenHtml: `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lit Shadow Broken</title><style>${BASE_CLEAN_CSS}</style></head><body>
+      liveHtml: fixed => `<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lit Shadow Broken</title><style>${BASE_CLEAN_CSS}</style></head><body>
         <main>
           <h1>Web Components Catalog</h1>
           <div id="dialog-host"></div>
@@ -619,14 +625,13 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           root.innerHTML = \`
             <style>
               button { min-width: 44px; min-height: 44px; padding: 10px 16px; border-radius: 8px; border: 1px solid #334155; background: #ffffff; color: #0f172a; font-size: 15px; }
-              /* Faint 1.47:1 focus ring violates WCAG 2.2 3:1 non-text contrast */
-              button:focus-visible { outline: 3px solid #cbd5e1; outline-offset: 2px; }
+              button:focus-visible { outline: 3px solid ${fixed ? "#1d4ed8" : "#cbd5e1"}; outline-offset: 2px; }
               #sl-dlg { position: fixed; top: 80px; left: 16px; right: 16px; max-width: 360px; margin: 0 auto; padding: 20px; border-radius: 12px; background: #ffffff; border: 1px solid #334155; z-index: 40; }
               [hidden] { display: none !important; }
             </style>
             <button id="sl-open" type="button" aria-haspopup="dialog" aria-controls="sl-dlg" aria-expanded="false">Open Shadow Dialog</button>
             <div id="sl-dlg" role="dialog" aria-modal="true" aria-label="Broken Shadow Dialog" hidden>
-              <p id="bad-sl-copy" style="color:#cbd5e1;background:#ffffff;">Low-contrast copy inside open ShadowRoot dialog.</p>
+              <p id="bad-sl-copy" style="color:${fixed ? "#334155" : "#cbd5e1"};background:#ffffff;">Low-contrast copy inside open ShadowRoot dialog.</p>
               <button id="bad-sl-action" type="button">Confirm</button>
             </div>
           \`;
@@ -635,8 +640,15 @@ function buildArchetypes(origin: string): ReadonlyArray<{
           openB.addEventListener("click", () => {
             dlgB.hidden = false;
             openB.setAttribute("aria-expanded", "true");
-            // Forgets to move focus inside and ignores Escape!
+            ${fixed ? 'root.getElementById("bad-sl-action").focus();' : ""}
           });
+          ${fixed ? `const action = root.getElementById("bad-sl-action");
+          const close = () => { dlgB.hidden = true; openB.setAttribute("aria-expanded", "false"); openB.focus(); };
+          action.addEventListener("click", close);
+          dlgB.addEventListener("keydown", e => {
+            if (e.key === "Escape") { e.preventDefault(); close(); }
+            if (e.key === "Tab") { e.preventDefault(); action.focus(); }
+          });` : ""}
         </script>
       </body></html>`,
     },
@@ -677,10 +689,7 @@ export function serveCorpus(beforeLiveVisit?: (id: string) => Promise<void> | vo
             visits.set(entry.id, (visits.get(entry.id) ?? 0) + 1);
             await beforeLiveVisit?.(entry.id);
           }
-          const html = isBroken ? entry.brokenHtml
-            : match[2] === "live" && entry.liveRepairCss
-              ? entry.brokenHtml.replace("</style>", entry.liveRepairCss + "</style>")
-              : entry.cleanHtml;
+          const html = match[2] === "clean" ? entry.cleanHtml : entry.liveHtml(!isBroken);
           return new Response(html, {
             headers: { "content-type": "text/html; charset=utf-8" },
           });

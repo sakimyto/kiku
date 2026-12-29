@@ -46,7 +46,7 @@ export function interactionRepair(v: OracleViolation): string | undefined {
   }
 }
 
-function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
+export function resolveContrastTheme(statePath: readonly string[], defaultTheme: string): string {
   const explicit = statePath.find((step) => step.startsWith("theme:"));
   if (explicit) {
     const name = explicit.slice("theme:".length).trim();

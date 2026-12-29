@@ -5,6 +5,10 @@
 - Detect menu searches that match hidden decorations and listboxes blocked by an inert wrapper. Keep an existing dialog separate when checking Escape in a second dialog.
 - Add opt-in [Chromium touch checks](docs/action-review.md#check-a-dialog-with-touch) to single-URL `verify` and MCP `kiku_verify`. `MODAL_SCROLL_BLOCKED` requires a cancelled drag and a successful wheel scroll on the same axis.
 - [Replay 50 Headless UI changes](docs/upstream-replay.md) across the 34 control and action combinations in the candidate index. Report reproductions and automatic repairs separately.
+- Keep observing a pending Escape handler when fast Firefox or WebKit frames finish before a short close timer. The 120 ms observation deadline stays in place.
+- Check light and dark text on the initial page and in opened panels at every requested viewport. Keep a failed dynamic check open when the text cannot be measured again.
+- Accept explicit `--theme`, `--design`, `--tokens` and `--contract` inputs to `verify`. Resolve CSS aliases across local imports and refresh MCP evidence after a palette edit.
+- Include contrast repair candidates in compact and changes replies. Check each failing background and the local value of CSS variables. Reserve room for repeat verification IDs in dense reports.
 
 ## [0.1.18] - 2026-12-24
 
