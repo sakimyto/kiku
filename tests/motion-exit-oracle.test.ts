@@ -980,7 +980,7 @@ for (const browser of ["chromium", "webkit"] as const) {
             popoverDelayed: await snapshot(345, 352, "popoverDelayed"),
             late: await snapshot(351, 352),
             popoverLate: await snapshot(351, 352, "popover"),
-            outstandingFrames: frames.size,
+            outstandingFrames: await new Promise<number>(resolve => setTimeout(() => resolve(frames.size), 0)),
           };
         });
         const closed = { stillOpen: false };
