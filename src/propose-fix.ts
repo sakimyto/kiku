@@ -495,14 +495,30 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
 
 function safeHtmlContext(prefix: string, isButton: boolean): boolean {
   const ancestors: string[] = [];
-  const tag = /<(\/?)([a-z][^\s/>]*|!doctype)(?=[\s/>])/iy;
+  const rawTextTags = ["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"];
+  const tag = /<(\/?)([a-z][^\s/>]*)(?=[\s/>])/iy;
   const attribute = /[^\s"'=<>`/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/y;
   let offset = 0;
   while ((offset = prefix.indexOf("<", offset)) !== -1) {
     if (prefix.startsWith("<!--", offset)) {
-      const end = prefix.indexOf("-->", offset + 4);
+      if (prefix.startsWith("<!-->", offset)) {
+        offset += 5;
+      } else if (prefix.startsWith("<!--->", offset)) {
+        offset += 6;
+      } else {
+        const end = /--!?>/g;
+        end.lastIndex = offset + 4;
+        if (!end.test(prefix)) return false;
+        offset = end.lastIndex;
+      }
+      continue;
+    }
+    if (prefix.startsWith("<![CDATA[", offset)) return false;
+    if (prefix.startsWith("<!", offset) || prefix.startsWith("<?", offset) ||
+        (prefix.startsWith("</", offset) && !/[a-zA-Z]/.test(prefix[offset + 2] ?? ""))) {
+      const end = prefix.indexOf(">", offset + 2);
       if (end < 0) return false;
-      offset = end + 3;
+      offset = end + 1;
       continue;
     }
 
@@ -527,29 +543,39 @@ function safeHtmlContext(prefix: string, isButton: boolean): boolean {
     if (offset === prefix.length) return false;
     offset++;
 
-    if (name === "button" || name === "a") {
+    if (!match[1] && (name === "plaintext" || name === "noscript")) return false;
+    if (name === "button" || name === "a" || (isButton && name.includes("-"))) {
       if (match[1]) {
         if (ancestors.pop() !== name) return false;
       } else {
         ancestors.push(name);
       }
-    } else if (!match[1] && ["script", "style", "textarea", "title"].includes(name)) {
-      const close = new RegExp(`</${name}\\s*>`, "ig");
+    } else if (!match[1] && rawTextTags.includes(name)) {
+      const close = new RegExp(`</${name}(?=[\\s/>])`, "ig");
       close.lastIndex = offset;
-      if (!close.test(prefix)) return false;
-      offset = close.lastIndex;
+      const end = close.exec(prefix);
+      if (!end) return false;
+      // Let the tag scanner consume the end tag, including any quoted attributes.
+      offset = end.index;
     }
   }
   return !isButton || ancestors.length === 0;
 }
 
 function safeKeyboardContext(
-  sourceText: string, tagStart: number, tagEnd: number, isJsx: boolean, isButton: boolean, filePath: string,
+  sourceText: string, tagStart: number, tagEnd: number, isButton: boolean, filePath: string,
 ): boolean {
-  if (!isJsx) return safeHtmlContext(sourceText.slice(0, tagStart), isButton);
+  if (/\.html?$/i.test(filePath)) return safeHtmlContext(sourceText.slice(0, tagStart), isButton);
 
-  const kind = /\.tsx$/i.test(filePath) ? ts.ScriptKind.TSX : ts.ScriptKind.JSX;
+  let kind: ts.ScriptKind;
+  if (/\.tsx$/i.test(filePath)) kind = ts.ScriptKind.TSX;
+  else if (/\.[cm]?ts$/i.test(filePath)) kind = ts.ScriptKind.TS;
+  else if (/\.(?:[cm]?js|jsx)$/i.test(filePath)) kind = ts.ScriptKind.JSX;
+  else return false;
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, kind);
+  const diagnostics = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
+  if ((diagnostics?.length ?? 0) > 0) return false;
+
   function findOpening(node: ts.Node): ts.JsxOpeningElement | undefined {
     if (node.pos > tagStart || node.end < tagEnd) return;
     if (ts.isJsxOpeningElement(node) && node.getStart(sf) === tagStart && node.getEnd() === tagEnd) return node;
@@ -558,10 +584,10 @@ function safeKeyboardContext(
   const opening = findOpening(sf);
   if (!opening) return false;
   if (!isButton) return true;
-  for (let node: ts.Node = opening.parent; node; node = node.parent) {
+  for (let node: ts.Node = opening.parent.parent; node; node = node.parent) {
     if (!ts.isJsxElement(node)) continue;
     const name = node.openingElement.tagName;
-    if (ts.isIdentifier(name) && (name.text === "button" || name.text === "a")) return false;
+    if (!ts.isIdentifier(name) || !/^[a-z][a-z0-9]*$/.test(name.text) || name.text === "button" || name.text === "a") return false;
   }
   return true;
 }
@@ -953,7 +979,7 @@ export function proposeRuntimeFixFromText(options: {
     const tag = patched.keyboardTag;
     if (!tag || !safeKeyboardContext(
       sourceText, keyboardLineStart + tag.start, keyboardLineStart + tag.end,
-      isJsx, violation.measured.key === "Enter/Space", filePath,
+      violation.measured.key === "Enter/Space", filePath,
     )) patched = null;
   }
 
