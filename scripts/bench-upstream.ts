@@ -253,7 +253,9 @@ async function compare(name: Engine) {
     if (name === "chromium") {
       for (const comparison of referenceCases) {
         const url = new URL("/" + comparison[0], server.url).href;
-        rows.push(await referenceReplay(browser, url, comparison, serveExample));
+        const row = await referenceReplay(browser, url, comparison, serveExample);
+        if (row.id === 2712 || row.id === 1835) assert.equal(row.status, "not-reproduced", row.label);
+        rows.push(row);
       }
     }
     const comparisons = name === "chromium" ? [...touchCases, ...oracleCases] as const : oracleCases;

@@ -157,7 +157,8 @@ async function fields({ page, id, old }: Session): Promise<Observation> {
     const visibleAfterBlur = await list.isVisible();
     assert.equal(visibleAfterBlur, old);
     assert.equal(await input.getAttribute("aria-expanded"), String(old));
-    return { visibleAfterTab: false, visibleAfterBlur };
+    // Only Tab is indexed. Direct focus transfer checks the published blur fix separately.
+    return { visibleAfterTab: false };
   }
   if (id === 3755) {
     await page.locator("#start").tap();

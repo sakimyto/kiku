@@ -247,15 +247,40 @@ test("a short modal ignores incidental overflow but counts ambiguous gestures", 
   } });
   const engine = new KikuOracleEngine();
   try {
-    for (const mode of ["", "diagonal", "scroll-snap-type:x", "touch-action:none", "scroll-behavior:smooth"]) {
+    for (const mode of ["", "touch-action:manipulation", "diagonal", "scroll-snap-type:x", "touch-action:none", "scroll-behavior:smooth"]) {
       const result = await engine.verify({ url: server.url.href + mode, emulateIPhone: true,
         targetSelector: "#open", viewports: ["390x760"] });
       expect(result.partial, mode).toBe(false);
       expect(result.violations, mode).toEqual([]);
-      expect(result.summary.skippedTouchModalCount, mode).toBe(mode ? 1 : undefined);
+      expect(result.summary.skippedTouchModalCount, mode).toBe(mode && mode !== "touch-action:manipulation" ? 1 : undefined);
     }
   } finally {
     await engine.close();
     server.stop(true);
   }
 }, 20_000);
+
+for (const [name, css] of [
+  ["vertical scroll with horizontal overflow", "#content{width:300px}"],
+  ["140px vertical scrollbox", "#area{height:140px}"],
+  ["100px vertical scroll range", "#content{height:310px}"],
+  ["RTL horizontal scroll", "#area{direction:rtl}#content{width:1100px;height:144px}"],
+  ["horizontal scroll with vertical overflow", "#content{width:1100px;height:240px}"],
+]) {
+  test(`touch reports a skipped modal for ${name}`, async () => {
+    const html = modal("broken", false, `<style>${css}</style>`);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }) });
+    const engine = new KikuOracleEngine();
+    try {
+      const report = await engine.verify({ url: server.url.href, emulateIPhone: true,
+        targetSelector: "#open", viewports: ["390x760"] });
+      expect(report.partial).toBe(false);
+      expect(report.violations).toEqual([]);
+      expect(report.summary.skippedTouchModalCount).toBe(1);
+    } finally {
+      await engine.close();
+      server.stop(true);
+    }
+  }, 10_000);
+}

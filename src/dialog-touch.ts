@@ -36,10 +36,11 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
     const ambiguous = (el: HTMLElement) => {
       if (!overflows(el)) return false;
       const style = getComputedStyle(el);
-      return style.touchAction !== "auto" || style.scrollSnapType !== "none" ||
+      return !["auto", "manipulation"].includes(style.touchAction) || style.scrollSnapType !== "none" ||
         style.scrollBehavior !== "auto" ||
-        (el.clientWidth >= 100 && el.clientHeight >= 100 &&
-          el.scrollWidth - el.clientWidth >= 120 && el.scrollHeight - el.clientHeight >= 120);
+        (el.clientWidth >= 100 && el.clientHeight >= 100 && !direction(el) &&
+          ((el.scrollHeight - el.clientHeight >= 100 && scrollable(style.overflowY)) ||
+           (el.scrollWidth - el.clientWidth >= 100 && scrollable(style.overflowX))));
     };
     if (candidates.length > 500) return candidates.some(el => direction(el) || ambiguous(el)) ? skipped : undefined;
     const boxes = candidates.filter(direction);

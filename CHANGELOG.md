@@ -4,7 +4,7 @@
 
 - Detect menu searches that match hidden decorations and listboxes blocked by an inert wrapper. Keep an existing dialog separate when checking Escape in a second dialog.
 - Add opt-in [Chromium touch checks](docs/action-review.md#check-a-dialog-with-touch) to single-URL `verify` and MCP `kiku_verify`. `MODAL_SCROLL_BLOCKED` requires a cancelled drag and a successful wheel scroll on the same axis.
-- [Replay 44 Headless UI changes](docs/upstream-replay.md) across the 34 control and action combinations in the candidate index. Report reproductions and automatic repairs separately.
+- [Replay 50 Headless UI changes](docs/upstream-replay.md) across the 34 control and action combinations in the candidate index. Report reproductions and automatic repairs separately.
 
 ## [0.1.18] - 2026-12-24
 

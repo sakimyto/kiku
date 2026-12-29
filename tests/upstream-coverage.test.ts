@@ -111,3 +111,14 @@ test("only the paired sibling click can verify the menu repair", () => {
   expect(() => summarizeReplays(paired.map(row => row.id === 3726
     ? { ...row, fixedActions: ["Tab exits menu"] } : row))).toThrow();
 });
+
+test("unindexed blur and click differences cannot count as Tab and Space reproductions", () => {
+  const input = rows.map((row): ReplayEvidence => row.id === 2712 || row.id === 1835
+    ? { ...row, status: "not-reproduced" } : row);
+  const result = summarizeReplays(input);
+  expect(result).toMatchObject({
+    total: 50, reproduced: 48, notReproduced: [2712, 1835],
+    pairs: 34, replayedPairs: 34, reproducedPairs: 33,
+  });
+  expect(summarizeReplays([...input].reverse())).toEqual(result);
+});

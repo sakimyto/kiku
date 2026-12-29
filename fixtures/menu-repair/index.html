@@ -19,6 +19,12 @@
     const menu = document.getElementById(trigger.getAttribute("aria-controls"));
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
     trigger.addEventListener("click", () => {
+      for (const otherTrigger of trigger.parentElement.querySelectorAll(':scope > [aria-haspopup="menu"][aria-expanded="true"]')) {
+        if (otherTrigger === trigger) continue;
+        const otherMenu = document.getElementById(otherTrigger.getAttribute("aria-controls"));
+        otherMenu.hidden = true;
+        otherTrigger.setAttribute("aria-expanded", "false");
+      }
       trigger.setAttribute("aria-expanded", "true");
       menu.hidden = false;
       items[0].focus();

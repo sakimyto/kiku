@@ -51,15 +51,15 @@ These runs used Playwright Core 1.66.0. Each row counts the published changes ex
 
 | Browser and environment | Changes tried | Differences reproduced | Repairs verified | Actions verified |
 | --- | ---: | ---: | ---: | ---: |
-| Chromium on macOS | 50 | 49 | 15 | 16 |
+| Chromium on macOS | 50 | 48 | 15 | 16 |
 | Firefox on macOS | 18 | 16 | 12 | 12 |
-| WebKit on Linux | Pending CI | — | — | — |
+| WebKit on Linux | 18 | 18 | 13 | 14 |
 
-Chromium exercised all 34 indexed combinations, reproduced a difference in 33 and verified a repair in 14. Of the 50 changes, 34 had a direct difference only, and one had no difference for the indexed action. Firefox exercised 16 combinations, reproduced a difference in 14 and verified a repair in 11. Four changes had a direct difference only. Plain Home and End and the retained menu item's callback count were unchanged.
+Chromium exercised all 34 indexed combinations, reproduced a difference in 33 and verified a repair in 14. Of the 50 changes, 33 had a direct difference only, and two had no difference for the indexed action. Firefox exercised 16 combinations, reproduced a difference in 14 and verified a repair in 11. Four changes had a direct difference only. Plain Home and End and the retained menu item's callback count were unchanged.
 
 For #3726, both menu buttons share a parent and use non-modal menus. The [sibling check](../src/menu-sibling.ts) requires two visible menus and two expanded buttons after the second click. A repair requires the first menu to close and the second to receive focus. The action review must confirm the same pair.
 
-Five more Chromium comparisons use direct observations only. #2093 checks Shift+Tab with positive tab indices, which still trigger a separate finding in both builds. #2213 checks a controlled tab index below zero. #2708 checks the inactive panel's `aria-hidden` value. #2610 disables a combobox as it opens. For #2712, Tab closes the list in both builds. Moving focus directly to another button closes it only in the newer build.
+Five more Chromium comparisons use direct observations only. #2093 checks Shift+Tab with positive tab indices, which still trigger a separate finding in both builds. #2213 checks a controlled tab index below zero. #2708 checks the inactive panel's `aria-hidden` value. #2610 disables a combobox as it opens. For #2712, Tab closes the list in both builds. Moving focus directly to another button closes it only in the newer build. The test checks that blur behavior separately and records the indexed Tab action in `notReproduced`.
 
 The two touch comparisons use [Chromium phone emulation](action-review.md#check-a-dialog-with-touch). A physical iPhone and Safari may differ. Seven examples exercise modal scrolling, including an input, the backdrop, a static panel, smooth scrolling and dismissing one of two dialogs. The two automatic checks require a cancelled drag and a successful wheel scroll on the same surface and axis. The other five use only direct observations.
 

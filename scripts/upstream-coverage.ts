@@ -148,7 +148,7 @@ export function summarizeReplays(rows: readonly ReplayEvidence[], browser: "chro
   const unverified = ranked.filter(group => !matched(group, true));
   const matching = (status: ReplayEvidence["status"]) => rows.filter(r => r.status === status)
     .map(r => r.id).sort((a, b) => a - b);
-  const notReproduced = matching("not-reproduced");
+  const notReproduced = candidates.map(c => c.pr).filter(id => results.get(id)?.status === "not-reproduced");
   return {
     indexed: candidates.length,
     total: rows.length,
