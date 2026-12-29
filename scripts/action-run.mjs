@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { actionSummary } from "./action-summary.mjs";
+import { actionSummary, skippedTouchSummary } from "./action-summary.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -84,6 +84,11 @@ try {
   choice("MODE", "check", ["check", "verify", "audit"]);
   const browser = choice("BROWSER", "chromium", ["chromium", "firefox", "webkit"]);
   const install = choice("INSTALL_BROWSER", "auto", ["auto", "true", "false"]);
+  const crawl = choice("CRAWL", "false", ["true", "false"]) === "true";
+  const emulateIphone = choice("EMULATE_IPHONE", "false", ["true", "false"]) === "true";
+  if (emulateIphone && (mode !== "verify" || browser !== "chromium" || crawl || input("ROUTES"))) {
+    throw new Error("emulate-iphone requires verify with Chromium and no crawl or routes");
+  }
   const target = input("TARGET", ".");
   const url = input("URL");
   if (live && !/^https?:\/\//i.test(url)) throw new Error("Live checks require an HTTP(S) url");
@@ -93,6 +98,7 @@ try {
   const viewports = input("VIEWPORTS");
   if ((before || recording || viewports) && mode !== "verify") throw new Error("Action comparison and viewports require verify");
   if (before && recording) throw new Error("Choose either before-url or compare-actions");
+  if (emulateIphone) args.push("--emulate-iphone");
   if (before) args.push("--before-url=" + before);
   if (recording) args.push("--compare-actions=" + recording);
   if (viewports) args.push("--viewports=" + viewports);
@@ -102,7 +108,6 @@ try {
     if (mode === "verify") args.push("--routes=" + input("ROUTES"));
     if (mode === "audit") throw new Error("routes is supported by verify only");
   }
-  const crawl = choice("CRAWL", "false", ["true", "false"]) === "true";
   const maxRoutes = input("MAX_ROUTES");
   const blockMutations = choice("BLOCK_MUTATIONS", "", ["", "probe-only", "always"]);
   if (crawl && !live) throw new Error("crawl requires verify or audit");
@@ -145,10 +150,13 @@ try {
   }
   process.exitCode = status;
   const report = JSON.parse(output);
+  const properties = report.runs[0]?.properties;
   if (before || recording) {
-    const review = report.runs[0]?.properties?.actionReview;
-    reviewSummary = actionSummary(review);
+    const review = properties?.actionReview;
+    reviewSummary = actionSummary(review, properties);
     if (review.status === "incomplete" && !status) process.exitCode = status = 3;
+  } else if (emulateIphone) {
+    reviewSummary = skippedTouchSummary(properties);
   }
   for (const run of report.runs) {
     for (const result of run.results ?? []) {

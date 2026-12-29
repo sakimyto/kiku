@@ -73,6 +73,8 @@ With both builds running, this step uses the built kiku checkout at `./tools/kik
     working-directory: ./tools/kiku
 ```
 
+For modal touch scrolling, add `emulate-iphone: "true"` under `with` and omit `viewports` for the phone default. Use Chromium in `verify` mode without `crawl` or `routes`. Record baselines with `--emulate-iphone`. The comparison summary counts skipped touch checks. SARIF includes `deviceProfile` and any `skippedTouchModalCount` in `runs[0].properties`.
+
 For a trusted recording on the runner, replace `before-url` with `compare-actions` and its path relative to the working directory. The step summary lists up to 20 checks, with missing actions and failures first. Simple element IDs are visible. Complex selectors are represented by short identifiers. See `runs[0].properties.actionReview` in the SARIF file for the full comparison. An older CLI without comparison support fails the step.
 
 For assistants, run `npx kiku init --ai all` in a project with kiku installed to generate rules for AGENTS.md, Claude, Cursor and Copilot. Existing files are skipped by default. Bare `--ai` still selects AGENTS.md and Cursor. Ask the assistant to report the target, viewport, action and outcome. The JSON field is `actionReview`.

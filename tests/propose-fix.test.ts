@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { chromium } from "playwright-core";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { reportChecks } from "../src/oracle-delta.ts";
 import { proposeRuntimeFixFromText, type RuntimeFixProposal } from "../src/propose-fix.ts";
 import { VIOLATION_TO_INVARIANT, type OracleViolation } from "../src/types.ts";
 
@@ -393,4 +395,432 @@ describe("propose-fix 2.0: multi-line JSX, class helpers, dark-mode preservation
       rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+test("interaction proposals target the observed handler and recheck the same interaction without source", () => {
+  const cases: [OracleViolation["code"], OracleViolation["measured"], RegExp][] = [
+    ["MODAL_SCROLL_BLOCKED", { axis: "y" }, /touchmove.*preventDefault\(\).*background/],
+    ["FOCUS_NOT_MOVED_IN", {}, /focus.*inside/i],
+    ["FOCUS_TRAP_ESCAPE", { direction: "backward" }, /Shift\+Tab.*first.*last/],
+    ["ESCAPE_NOT_CLOSED", {}, /Escape.*topmost/],
+    ["FOCUS_NOT_RESTORED", {}, /opener.*focus\(\)/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Home", role: "combobox" }, /Home.*preventDefault\(\).*caret/],
+    ["KEYBOARD_NAV_BROKEN", { key: "End", role: "combobox" }, /End.*preventDefault\(\).*caret/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Home", role: "tab" }, /first tab/],
+    ["KEYBOARD_NAV_BROKEN", { key: "typeahead", hiddenPrefix: 1 }, /typeahead.*aria-hidden/],
+    ["KEYBOARD_NAV_BROKEN", { key: "ArrowDown", pointerOverride: 1 }, /pointerenter.*pointer moves/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Tab", focusLost: 1 }, /focus.*popover.*guard/],
+    ["KEYBOARD_NAV_BROKEN", { key: "Tab", defaultPrevented: 1 }, /Tab.*preventDefault\(\)/],
+  ];
+  for (const [code, measured, hint] of cases) {
+    const { proposal, updatedSource } = proposeRuntimeFixFromText({
+      violation: makeViolation(code, { measured }), filePath: null, line: null, sourceText: null,
+    });
+    expect(proposal).toMatchObject({ patchAvailable: false, applied: false, confidence: "manual" });
+    expect(updatedSource).toBeNull();
+    expect(proposal.suggestedActions.join(" ")).toMatch(hint);
+    expect(proposal.nextStep).toContain("--before-url");
+    expect(proposal.nextStep).toContain("{ recheck }");
+    if (code === "MODAL_SCROLL_BLOCKED") {
+      expect(proposal.nextStep).toContain("--emulate-iphone");
+      expect(proposal.nextStep).toContain("emulateIPhone: true");
+    }
+  }
+});
+
+test("only a matching, complete role button can be converted to a native button", () => {
+  const propose = (sourceText: string, tag = "div") => proposeRuntimeFixFromText({
+    violation: makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag } }),
+    filePath: "Card.tsx", line: 1, sourceText,
+  });
+  for (const tag of ["div", "span"]) {
+    const source = `  <${tag} role="button" id="target-el" onClick={save}>Save</${tag}>`;
+    const result = propose(source, tag);
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe('  <button type="button" id="target-el" onClick={save}>Save</button>');
+    expect(result.proposal.nextStep).toContain("--before-url");
+  }
+  const trigger = '<div id="target-el" role="button" tabIndex={0} aria-haspopup="dialog" onClick={show}>Open</div>';
+  expect(propose(trigger).updatedSource).toBe('<button type="button" id="target-el" tabIndex={0} aria-haspopup="dialog" onClick={show}>Open</button>');
+  for (const attr of ['href="/"', 'type="submit"', "disabled", 'aria-disabled="true"', "inert", "{...props}",
+    "onKeyDown={open}", 'role="button"', 'tabIndex="-1"', 'title=" role=button "']) {
+    expect(propose(`<div id="target-el" role="button" ${attr}>Save</div>`).updatedSource).toBeNull();
+  }
+  for (const source of [
+    '<div id="other" role="button">Save</div>', '<div id="target-el" role="button">Save</span>',
+    '<div id="target-el" role="button">\nSave\n</div>', '<div id="target-el" role="button"><a>Save</a></div>',
+    '<div id="target-el" role="button">Save</div><span/>', '<div id="target-el" data-role="button">Save</div>',
+    '<span id="target-el" role="button">Save</span>',
+  ]) expect(propose(source).proposal).toMatchObject({ patchAvailable: false, confidence: "manual" });
+});
+
+describe("native button conversion context", () => {
+  const target = '<div id="target-el" role="button">Save</div>';
+  const violation = makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag: "div" } });
+  for (const [open, close] of [
+    ["<button>", "</button>"], ['<a href="/x">', "</a>"], ["{/*", "*/}"], ["/*", "*/"], ["<!--", "-->"],
+    ["<button>{/* </button> */}", "</button>"], ['<a title=">" href="/x">', "</a>"],
+  ] as const) {
+    test(`refuses a target within ${open}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation, filePath: open === "<!--" ? "Card.html" : "Card.tsx", line: 2,
+        sourceText: [open, target, close].join("\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false, confidence: "manual" });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+  test("allows a sibling after closed comments and closed or self-closing controls", () => {
+    const prefix = '<><button>Other</button> <a href="/x">Link</a> {/* <button> */} <button onClick={() => save()} /> <a />\n';
+    const result = proposeRuntimeFixFromText({ violation, filePath: "Card.tsx", line: 2, sourceText: prefix + target + "\n</>" });
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe(prefix + '<button type="button" id="target-el">Save</button>\n</>');
+  });
+});
+
+describe("keyboard patch context", () => {
+  const button = '<div id="target-el" role="button">Save</div>';
+  const listbox = '<div id="lst" role="listbox" inert>';
+  const convert = makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag: "div" } });
+  const removeInert = makeViolation("KEYBOARD_NAV_BROKEN", {
+    target: { selector: "#lst", role: "listbox", textPreview: "Opts", sourceHint: null, classes: [] },
+    measured: { key: "Tab", role: "listbox", inert: 1 },
+  });
+
+  for (const [ext, prefix, suffix] of [
+    ["js", "/*", "*/"], ["js", "<button>{/* </button> */}", "</button>"],
+    ["mjs", "/*", "*/"], ["cjs", "const example = `", "`;"],
+    ["tsx", "<>{/* ", "</>"], ["jsx", "<button><span></button>;", ""],
+    ["html", "<my-control>", "</my-control>"], ["html", "<x-one></x-two>", ""],
+    ["html", "<![CDATA[", "]]>"], ["html", "<plaintext>", ""], ["html", "<noscript>", "</noscript>"],
+  ] as const) {
+    test(`refuses a button in Card.${ext} after ${prefix}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: `Card.${ext}`, line: 2, sourceText: [prefix, button, suffix].join("\n"),
+      });
+      expect(result.proposal).toMatchObject({ patchAvailable: false, applied: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const ext of ["ts", "mts", "cts", "astro", "mdx", "md", "vue", "svelte", "unknown"]) {
+    test(`refuses JSX keyboard patches in .${ext}`, () => {
+      for (const [violation, sourceText] of [[convert, button], [removeInert, listbox + "\n</div>"]] as const) {
+        const result = proposeRuntimeFixFromText({ violation, filePath: `View.${ext}`, line: 1, sourceText });
+        expect(result.proposal).toMatchObject({ patchAvailable: false, applied: false });
+        expect(result.updatedSource).toBeNull();
+      }
+    });
+  }
+
+  for (const name of ["Button", "A", "Link", "UI.Button", "my-control"]) {
+    test(`refuses a button beneath an opaque <${name}> ancestor`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: "Card.tsx", line: 2,
+        sourceText: `<${name}><section>\n${button}\n</section></${name}>`,
+      });
+      expect(result.proposal).toMatchObject({ patchAvailable: false, applied: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const [name, prop] of [
+    ["Button", "icon"], ["button", "children"], ["a", "children"],
+    ["A", "icon"], ["UI.Button", "icon"], ["my-control", "slot"],
+  ] as const) {
+    test(`refuses button conversion in a self-closing <${name}> prop`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: "Card.tsx", line: 2,
+        sourceText: `<${name} ${prop}={(\n${button}\n)} />`,
+      });
+      expect(result.proposal).toMatchObject({ patchAvailable: false, applied: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  test("allows button conversion in a self-closing <section> prop", () => {
+    const result = proposeRuntimeFixFromText({
+      violation: convert, filePath: "Card.tsx", line: 2,
+      sourceText: `<section header={(\n${button}\n)} />`,
+    });
+    expect(result.proposal).toMatchObject({ patchAvailable: true, applied: false });
+    expect(result.updatedSource).toBe('<section header={(\n<button type="button" id="target-el">Save</button>\n)} />');
+  });
+
+  for (const [name, prop] of [["Button", "icon"], ["button", "children"]] as const) {
+    test(`MCP apply leaves a self-closing <${name}> prop unchanged`, async () => {
+      const source = `<${name} ${prop}={(\n<div id="t" role="button">Save</div>\n)} />`;
+      const dir = mkdtempSync(join(process.cwd(), "kiku-ancestor-"));
+      const file = join(dir, "Card.tsx");
+      const engine = new KikuOracleEngine();
+      engine.getCachedViolation = () => ({ ...convert, target: { ...convert.target, selector: "#t" } });
+      try {
+        writeFileSync(file, source);
+        const response = await handleMcpRequest(engine, {
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "kiku_propose_fix", arguments: { violationId: convert.id, filePath: file, line: 2, apply: true } },
+        });
+        expect(response.result).toMatchObject({ structuredContent: { patchAvailable: false, applied: false } });
+        expect(readFileSync(file, "utf8")).toBe(source);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await engine.close();
+      }
+    });
+  }
+
+  for (const [filePath, violation, target] of [
+    ["Card.js", convert, '<div id="t" role="button">Save</div>'],
+    ["Options.js", removeInert, listbox + "\n</div>"],
+  ] as const) {
+    test(`MCP apply leaves commented markup in ${filePath} unchanged`, async () => {
+      const source = `/*\n${target}\n*/`;
+      const dir = mkdtempSync(join(process.cwd(), "kiku-comment-"));
+      const file = join(dir, filePath);
+      const engine = new KikuOracleEngine();
+      engine.getCachedViolation = () => ({
+        ...violation, target: { ...violation.target, selector: filePath === "Card.js" ? "#t" : "#lst" },
+      });
+      try {
+        writeFileSync(file, source);
+        const response = await handleMcpRequest(engine, {
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "kiku_propose_fix", arguments: { violationId: violation.id, filePath: file, line: 2, apply: true } },
+        });
+        expect(response.result).toMatchObject({ structuredContent: { patchAvailable: false, applied: false } });
+        expect(readFileSync(file, "utf8")).toBe(source);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await engine.close();
+      }
+    });
+  }
+
+  const htmlCases = [
+    ["<button><iframe></button></iframe>", false], ["<button><xmp></button></xmp>", false],
+    ["<!--><button><!-- -->", false], ["<!---><button><!-- -->", false],
+    ["<!-- a --!><button><!-- b -->", false], ["<button><? </button> ?>", false],
+    ["<iframe><button></iframe>", true], ["<xmp><button></xmp>", true],
+    ["<? <button> ?>", true], ["<!foo <button> >", true], ["</1 <button> >", true],
+    ['<iframe><a></IFRAME data-end="> <button>">', true],
+  ] as const;
+
+  for (const [prefix, safe] of htmlCases) {
+    test(`HTML ${safe ? "allows" : "refuses"} button conversion after ${prefix}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: "Card.html", line: 2, sourceText: prefix + "\n" + button,
+      });
+      expect(result.proposal).toMatchObject({ patchAvailable: safe, applied: false });
+      expect(result.updatedSource).toBe(safe ? prefix + '\n<button type="button" id="target-el">Save</button>' : null);
+    });
+  }
+
+  test("HTML button proposals agree with Chromium DOMParser on comment and raw text boundaries", async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const sources = htmlCases.map(([prefix]) => prefix + "\n" + button);
+      const safe = await page.evaluate(inputs => inputs.map(html => {
+        const el = new DOMParser().parseFromString(html, "text/html").getElementById("target-el");
+        return !!el && !el.closest("button, a");
+      }), sources);
+      expect(safe).toEqual(htmlCases.map(([, expected]) => expected));
+      expect(sources.map(sourceText => proposeRuntimeFixFromText({
+        violation: convert, filePath: "Card.html", line: 2, sourceText,
+      }).proposal.patchAvailable)).toEqual(safe);
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+
+  for (const [ext, prefix, suffix] of [
+    ["tsx", '<><input accept="image/*" /><button>{/* c */}', "</button></>"],
+    ["tsx", '<><input accept="image/*" /><a>{/* c */}', "</a></>"],
+    ["tsx", 'const glob = "src/*"; const view = <button>{/* c */}', "</button>"],
+    ["tsx", "// src/*\nconst view = <button>{/* c */}", "</button>"],
+    ["tsx", 'const marker = "<!--"; const view = <button>{"-->"}', "</button>"],
+    ["tsx", '<button>{"</button>"}', "</button>"],
+    ["html", "<a href=/docs/>", "</a>"],
+    ["html", "<button />", "</button>"],
+    ["html", '<input accept="image/*"><button><style>/* c */</style>', "</button>"],
+  ] as const) {
+    test(`refuses a nested button after ${prefix}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: `Card.${ext}`, line: prefix.split("\n").length + 1,
+        sourceText: [prefix, button, suffix].join("\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const [ext, prefix, suffix] of [
+    ["js", "const view = <section>\n", "\n</section>;"],
+    ["mjs", "export default (\n", "\n);"],
+    ["cjs", "module.exports = (\n", "\n);"],
+    ["htm", "<!DOCTYPE html><my-control></my-control>\n", ""],
+    ["tsx", '<><input accept="image/*" />\n', "\n</>"],
+    ["tsx", "function f<A>(x: A) { return x; }\r\nconst view = (\n", "\r\n);"],
+    ["jsx", "<><button>Other</button><a>Link</a>\r\n", "\r\n</>"],
+    ["html", '<input accept="image/*"><button>Other</button><a>Link</a>\n', ""],
+    ["html", `<div title='> <a>' data-note="<button>"></div><STYLE>/* <a> */</STYLE >\n`, ""],
+  ] as const) {
+    test(`allows a sibling after ${prefix.trim()}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: `Card.${ext}`, line: prefix.split("\n").length,
+        sourceText: prefix + "  " + button + suffix,
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(prefix + '  <button type="button" id="target-el">Save</button>' + suffix);
+    });
+  }
+
+  test("preserves an inline JSX click handler when converting the button", () => {
+    const result = proposeRuntimeFixFromText({
+      violation: convert, filePath: "Card.tsx", line: 1,
+      sourceText: '<div id="target-el" role="button" onClick={() => setOpen(true)}>Save</div>',
+    });
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe('<button type="button" id="target-el" onClick={() => setOpen(true)}>Save</button>');
+  });
+
+  for (const [ext, open, close] of [
+    ["js", "/*", "*/"], ["html", "<iframe>", "</iframe>"], ["html", "<xmp>", "</xmp>"],
+    ["html", "<noembed>", "</noembed>"], ["html", "<noframes>", "</noframes>"],
+    ["html", "<![CDATA[", "]]>"], ["html", "<?", "?>"], ["html", "<!foo", ">"],
+    ["html", "<plaintext>", ""], ["html", "<noscript>", "</noscript>"],
+    ["tsx", "<>{/*", "*/}</>"], ["html", "<!--", "-->"],
+    ["tsx", "const example = `", "`;"], ["jsx", "/*", "*/"],
+    ["html", "<script>", "</script>"], ["html", "<STYLE>", "</style>"],
+    ["html", "<textarea>", "</textarea>"], ["html", "<title>", "</title>"],
+    ["html", "<div title='", "'></div>"],
+  ] as const) {
+    test(`keeps inert on listbox text inside ${open} in ${ext}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: removeInert, filePath: `Options.${ext}`, line: 2,
+        sourceText: [open, listbox, "</div>", close].join("\r\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const ext of ["js", "jsx", "tsx", "html"]) {
+    test(`removes inert from a live listbox in ${ext}`, () => {
+      const sourceText = listbox + "\n</div>";
+      const result = proposeRuntimeFixFromText({ violation: removeInert, filePath: `Options.${ext}`, line: 1, sourceText });
+      expect(result.proposal).toMatchObject({ patchAvailable: true, applied: false });
+      expect(result.updatedSource).toBe(sourceText.replace(" inert>", ">"));
+    });
+  }
+
+  for (const [ext, prefix, tab] of [
+    ["tsx", "const view = (", "tabIndex={0}"],
+    ["html", '<script>"<button>"</script><!-- example -->', 'tabindex="0"'],
+  ] as const) {
+    test(`removes inert from a real CRLF listbox in ${ext}`, () => {
+      const sourceText = `${prefix}\r\n  <ul id="lst" role="listbox" ${tab} inert>\r\n  </ul>\r\n${ext === "tsx" ? ");" : ""}`;
+      const result = proposeRuntimeFixFromText({ violation: removeInert, filePath: `Options.${ext}`, line: 2, sourceText });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(sourceText.replace(" inert>", ">"));
+    });
+  }
+});
+
+test("listbox proposals preserve zero tab stops and reject unrelated attributes or evidence", () => {
+  const propose = (sourceText: string, code: OracleViolation["code"] = "KEYBOARD_NAV_BROKEN") =>
+    proposeRuntimeFixFromText({
+      violation: makeViolation(code, {
+        target: { selector: "#lst", role: "listbox", textPreview: "Opts", sourceHint: null, classes: [] },
+        measured: { key: "Tab", role: "listbox", inert: 1 },
+      }),
+      filePath: "Options.tsx", line: 1, sourceText,
+    });
+  for (const attr of ["tabIndex={1}", 'tabIndex="1"', 'href="/x"', 'tabIndex={0} href="/x"']) {
+    expect(propose(`<div id="lst" role="listbox" ${attr} inert>\n</div>`).updatedSource).toBeNull();
+  }
+  for (const tag of ["div", "ul", "ol"]) {
+    for (const attr of ["tabIndex={0}", 'tabIndex="0"', "tabIndex='0'"]) {
+      const opening = `<${tag} id="lst" role="listbox" ${attr} aria-label="Opts"`;
+      const source = opening + ` inert>\n</${tag}>`;
+      expect(propose(source, "OVERLAY_OCCLUDED").proposal.patchAvailable).toBe(false);
+      const result = propose(source);
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(opening + `>\n</${tag}>`);
+    }
+  }
+});
+
+test("Chromium verifies the proposed listbox repair against the measured Tab failure", async () => {
+  const opening = '<div id="lst" role="listbox" tabindex="0" aria-label="Opts" inert>';
+  let html = `<!doctype html><style>button,[role=option]{min-width:70px;min-height:48px}</style>
+    <button type="button" id="open" aria-haspopup="listbox" aria-controls="lst" aria-expanded="false">Options</button>
+    <section hidden>
+      ${opening}
+        <div id="one" role="option">One</div><div id="two" role="option">Two</div>
+      </div>
+    </section>
+    <button id="next">Next</button>
+    <script>
+      const trigger = document.querySelector("#open"), list = document.querySelector("#lst");
+      const group = list.parentElement;
+      function toggle(show) {
+        group.hidden = !show;
+        trigger.setAttribute("aria-expanded", String(show));
+        list.setAttribute("aria-activedescendant", "one");
+        (show ? list : trigger).focus();
+      }
+      trigger.onclick = () => toggle(group.hidden);
+      trigger.onkeydown = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); toggle(true); }
+      };
+      list.onkeydown = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); list.setAttribute("aria-activedescendant", "two"); }
+        if (e.key === "Escape") { e.preventDefault(); toggle(false); }
+        if (e.key === "Tab") { e.preventDefault(); toggle(false); document.querySelector("#next").focus(); }
+      };
+    </script>`;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response(html, { headers: { "content-type": "text/html" } }) });
+  const engine = new KikuOracleEngine();
+  const options = { url: server.url.href, browser: "chromium", targetSelector: "#open", viewports: ["900x700"], timeoutBudgetMs: 7000 } as const;
+  try {
+    const previousReport = await engine.verify(options);
+    expect(previousReport.partial).toBe(false);
+    expect(previousReport.violations).toHaveLength(1);
+    const violation = previousReport.violations[0]!;
+    expect(violation).toMatchObject({
+      code: "KEYBOARD_NAV_BROKEN", target: { selector: "#lst" }, measured: { key: "Tab", role: "listbox", inert: 1 },
+    });
+    const result = proposeRuntimeFixFromText({
+      violation, filePath: "Options.html", line: html.split("\n").findIndex(line => line.includes(opening)) + 1, sourceText: html,
+    });
+    expect(result.proposal).toMatchObject({ patchAvailable: true, applied: false });
+    expect(result.updatedSource).toBe(html.replace(" inert>", ">"));
+    html = result.updatedSource!;
+    const { scope, failed } = reportChecks.get(previousReport)!;
+    const repaired = await engine.verify(options, { scope, failed, ids: [violation.id] });
+    expect(repaired.partial).toBe(false);
+    expect(repaired.violations).toEqual([]);
+    expect(repaired.delta).toEqual({ fixed: [violation.id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    await server.stop(true);
+    await engine.close();
+  }
+}, 30_000);
+
+test("only remove bare inert on the exact listbox with measured Tab obstruction", () => {
+  const propose = (sourceText: string, inert = 1) => proposeRuntimeFixFromText({
+    violation: makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Tab", role: "listbox", inert } }),
+    filePath: "Options.html", line: 1, sourceText,
+  });
+  const source = '<div id="target-el" role="listbox" inert>';
+  expect(propose(source).updatedSource).toBe('<div id="target-el" role="listbox">');
+  expect(propose(source).proposal.applied).toBe(false);
+  expect(propose(source, 0).updatedSource).toBeNull();
+  for (const attr of ['inert="false"', 'data-inert', 'inert={busy}', 'aria-label="a inert b"', 'inert inert', 'inert {...props}']) {
+    expect(propose(source.replace(" inert>", " " + attr + ">")).updatedSource).toBeNull();
+  }
+  expect(propose(source.replace("target-el", "other")).updatedSource).toBeNull();
+  expect(propose("<div>" + source).updatedSource).toBeNull();
 });

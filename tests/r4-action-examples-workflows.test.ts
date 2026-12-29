@@ -378,14 +378,14 @@ test("release workflow calls only direct npm publish and fails closed without a 
   }
 });
 
-test("Gate B3 exposes optional crawl inputs with inert defaults", () => {
+test("Gate B3 exposes optional crawl and phone inputs with inert defaults", () => {
   const action = Bun.YAML.parse(read(join(root, "action.yml"))) as { inputs: Record<string, { default: string }> };
   expect(action.inputs).toMatchObject({
-    crawl: { default: "false" }, "max-routes": { default: "" }, "block-mutations": { default: "" },
+    "emulate-iphone": { default: "false" }, crawl: { default: "false" }, "max-routes": { default: "" }, "block-mutations": { default: "" },
   });
 });
 
-function runCrawlAction(mode: string, crawl: string, max: string, block: string) {
+function runCrawlAction(mode: string, crawl: string, max: string, block: string, phone = "false") {
   mkdirSync(join(temp, "dist"));
   mkdirSync(join(temp, "node_modules/playwright-core"), { recursive: true });
   writeFileSync(join(temp, "node_modules/playwright-core/package.json"), "{}");
@@ -393,7 +393,7 @@ function runCrawlAction(mode: string, crawl: string, max: string, block: string)
   writeFileSync(join(temp, "dist/cli.js"), 'console.log(JSON.stringify({runs:[],args:process.argv.slice(2)}))');
   return spawnSync("node", [runner], { cwd: temp, encoding: "utf8", env: {
     ...actionEnv(), INPUT_MODE: mode, INPUT_URL: "http://127.0.0.1:3000", INPUT_CRAWL: crawl,
-    INPUT_MAX_ROUTES: max, INPUT_BLOCK_MUTATIONS: block,
+    INPUT_MAX_ROUTES: max, INPUT_BLOCK_MUTATIONS: block, INPUT_EMULATE_IPHONE: phone,
   } });
 }
 
@@ -402,6 +402,7 @@ for (const [mode, block] of [["verify", "always"], ["verify", "probe-only"], ["a
     const result = runCrawlAction(mode, "true", "12", block);
     expect(result.status, result.stderr).toBe(0);
     const { args } = JSON.parse(read(join(temp, "kiku-results.sarif")));
+    expect(args).not.toContain("--emulate-iphone");
     expect(args).toContain("--crawl");
     expect(args).toContain("--max-routes=12");
     if (block) expect(args).toContain("--block-mutations=" + block);
@@ -418,3 +419,10 @@ for (const [mode, crawl, max, block] of [
     expect(existsSync(join(temp, "kiku-results.sarif"))).toBe(false);
   });
 }
+
+test("Action validates the phone input as a literal boolean", () => {
+  const result = runCrawlAction("verify", "false", "", "", "true --crawl");
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("EMULATE_IPHONE");
+  expect(existsSync(join(temp, "kiku-results.sarif"))).toBe(false);
+});

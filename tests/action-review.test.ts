@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { formatOracleSarif } from "../src/formatters.ts";
+import type { KikuOracleReport } from "../src/types.ts";
 
 const root = join(import.meta.dir, "..");
 let cwd: string;
@@ -190,6 +192,13 @@ test("a failed visit on either side never attests a repair or writes a recording
   } finally { await broken.stop(true); await good.stop(true); }
 }, 30_000);
 
+test("null summary options behave like omitted options", async () => {
+  const { actionSummary, skippedTouchSummary } = await import(join(root, "scripts/action-summary.mjs"));
+  const review = { status: "compared", checks: [{ outcome: "passed", target: "#buy", action: "Tab" }] };
+  expect(skippedTouchSummary(null)).toBe("");
+  expect(actionSummary(review, null)).toBe(actionSummary(review));
+});
+
 test("the summary limits rows, prioritizes failures and never interpolates raw page markup", async () => {
   const { actionSummary } = await import(join(root, "scripts/action-summary.mjs"));
   const row = { id: "a".repeat(64), outcome: "passed", viewport: "800x600", action: "Tab visibility", target: "#buy" };
@@ -197,7 +206,12 @@ test("the summary limits rows, prioritizes failures and never interpolates raw p
   const body = actionSummary({ status: "compared", checks: [
     ...Array(25).fill(row),
     { ...row, outcome: "newlyIntroduced", target: markup, action: markup, viewport: markup },
-  ] });
+  ] }, { skippedTouchModalCount: 2 });
+  expect(body).toContain("2 touch scroll checks skipped.");
+  for (const skippedTouchModalCount of [markup, "1", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const summary = actionSummary({ status: "incomplete", checks: [] }, { skippedTouchModalCount });
+    expect(summary).not.toMatch(/touch scroll|untrusted/);
+  }
   expect(body).not.toMatch(/<img|::warning|untrusted/);
   expect(body).toContain("6 more checks");
   expect(body.indexOf("| newlyIntroduced |")).toBeLessThan(body.indexOf("| passed |"));
@@ -217,3 +231,85 @@ test("a toolbar appearing on the next paint cannot establish a visible Tab stop"
     expect([1, 3]).toContain(result.status);
   } finally { await before.stop(true); await after.stop(true); }
 }, 20_000);
+
+test("the Action rejects invalid phone profiles before resolving a CLI or launching a browser", async () => {
+  writeFileSync(join(cwd, "package.json"), "invalid if CLI resolution is reached");
+  for (const invalid of [
+    { INPUT_EMULATE_IPHONE: "yes" }, { INPUT_MODE: "check" }, { INPUT_MODE: "audit" },
+    { INPUT_BROWSER: "firefox" }, { INPUT_BROWSER: "webkit" }, { INPUT_CRAWL: "true" }, { INPUT_ROUTES: "/" },
+  ]) {
+    const result = await run(["node", join(root, "scripts/action-run.mjs")], {
+      INPUT_EMULATE_IPHONE: "true", INPUT_MODE: "verify", INPUT_URL: "http://127.0.0.1:4401",
+      INPUT_INSTALL_BROWSER: "false", INPUT_WORKING_DIRECTORY: cwd, ...invalid,
+    });
+    expect(result.status, result.err).toBe(2);
+    expect(result.err).toMatch(/EMULATE_IPHONE|emulate-iphone/);
+    expect(existsSync(join(cwd, "kiku-results.sarif"))).toBe(false);
+  }
+});
+
+test("the phone Action distinguishes remaining, fixed and skipped touch scroll checks", async () => {
+  const dialog = (mode: "blocked" | "fixed" | "ambiguous") => `<!doctype html>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>button{min-width:90px;min-height:48px}dialog{width:260px;height:420px}
+      section{height:170px;overflow:auto}article{height:900px}</style>
+    <button id="show" aria-haspopup="dialog" aria-controls="sheet">Open</button>
+    <dialog id="sheet" aria-label="Options"><button id="hide">Close</button>
+      <section><article>Private text</article></section>
+      ${mode === "ambiguous" ? "<section><article></article></section>" : ""}
+    </dialog>
+    <script>
+      document.querySelector("#show").onclick = () => sheet.showModal();
+      document.querySelector("#hide").onclick = () => sheet.close();
+      ${mode === "blocked" ? 'document.querySelector("section").addEventListener("touchmove", e => e.preventDefault(), {passive:false});' : ""}
+    </script>`;
+  let html = dialog("blocked");
+  const before = app(() => dialog("blocked")), after = app(() => html);
+  try {
+    for (const mode of ["blocked", "fixed", "ambiguous"] as const) {
+      html = dialog(mode);
+      const summary = join(cwd, mode);
+      const result = await run(["node", join(root, "scripts/action-run.mjs")], {
+        INPUT_EMULATE_IPHONE: "true", INPUT_MODE: "verify", INPUT_URL: after.url.href,
+        INPUT_BEFORE_URL: before.url.href, INPUT_BUDGET: "8000", INPUT_INSTALL_BROWSER: "false",
+        INPUT_WORKING_DIRECTORY: cwd, GITHUB_STEP_SUMMARY: summary,
+      });
+      const runData = JSON.parse(readFileSync(join(cwd, "kiku-results.sarif"), "utf8")).runs[0];
+      const body = readFileSync(summary, "utf8");
+      expect(runData.properties.deviceProfile, result.err).toBe("chromium-iphone");
+      expect(body).not.toMatch(/Private text|127\.0\.0\.1/);
+      if (mode === "ambiguous") {
+        expect(result.status, result.err).toBe(3);
+        expect(runData.properties.skippedTouchModalCount).toBe(1);
+        expect(body).toContain("1 touch scroll check skipped.");
+        expect(body).not.toContain("| fixed |");
+      } else {
+        const outcome = mode === "blocked" ? "remaining" : "fixed";
+        expect(result.status, result.err).toBe(mode === "blocked" ? 1 : 0);
+        expect(runData.results.map((r: { ruleId: string }) => r.ruleId)).toEqual(mode === "blocked" ? ["MODAL_SCROLL_BLOCKED"] : []);
+        expect(runData.properties.actionReview.checks).toContainEqual(expect.objectContaining({ action: "Touch scrolls dialog", outcome }));
+        expect(body).toContain(`| ${outcome} | Touch scrolls dialog |`);
+        expect(body).not.toContain("skipped.");
+      }
+    }
+    const summary = join(cwd, "no-comparison");
+    const single = await run(["node", join(root, "scripts/action-run.mjs")], {
+      INPUT_EMULATE_IPHONE: "true", INPUT_MODE: "verify", INPUT_URL: after.url.href,
+      INPUT_INSTALL_BROWSER: "false", INPUT_WORKING_DIRECTORY: cwd, GITHUB_STEP_SUMMARY: summary,
+    });
+    expect(single.status, single.err).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain("1 touch scroll check skipped.");
+  } finally { await before.stop(true); await after.stop(true); }
+}, 60_000);
+
+test("SARIF emits each touch property even without navigation or comparison metadata", () => {
+  const report: KikuOracleReport = {
+    schemaVersion: "1.0", url: "http://127.0.0.1/", mode: "route", durationMs: 1, partial: false, violations: [],
+    summary: { passed: true, errorCount: 0, warningCount: 0, widgetsDiscovered: 0, manifestWidgetsExpected: null,
+      statesExplored: 1, suppressedCount: 0, skippedComplexBackgroundCount: 0 },
+  };
+  const properties = (r: KikuOracleReport) => JSON.parse(formatOracleSarif(r)).runs[0].properties;
+  expect(properties(report)).toBeUndefined();
+  expect(properties({ ...report, deviceProfile: "chromium-iphone" }).deviceProfile).toBe("chromium-iphone");
+  expect(properties({ ...report, summary: { ...report.summary, skippedTouchModalCount: 1 } }).skippedTouchModalCount).toBe(1);
+});
