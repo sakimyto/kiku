@@ -192,6 +192,13 @@ test("a failed visit on either side never attests a repair or writes a recording
   } finally { await broken.stop(true); await good.stop(true); }
 }, 30_000);
 
+test("null summary options behave like omitted options", async () => {
+  const { actionSummary, skippedTouchSummary } = await import(join(root, "scripts/action-summary.mjs"));
+  const review = { status: "compared", checks: [{ outcome: "passed", target: "#buy", action: "Tab" }] };
+  expect(skippedTouchSummary(null)).toBe("");
+  expect(actionSummary(review, null)).toBe(actionSummary(review));
+});
+
 test("the summary limits rows, prioritizes failures and never interpolates raw page markup", async () => {
   const { actionSummary } = await import(join(root, "scripts/action-summary.mjs"));
   const row = { id: "a".repeat(64), outcome: "passed", viewport: "800x600", action: "Tab visibility", target: "#buy" };

@@ -93,6 +93,32 @@ interface OpeningTagSpan {
   readonly raw: string;
 }
 
+function findTagClose(text: string, start: number): number {
+  let j = start;
+  let quote: string | null = null;
+  let braceDepth = 0;
+  while (j < text.length) {
+    const ch = text[j]!;
+    if (quote) {
+      if (ch === "\\" && j + 1 < text.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === "{") {
+      braceDepth++;
+    } else if (ch === "}" && braceDepth > 0) {
+      braceDepth--;
+    } else if (ch === ">" && braceDepth === 0) {
+      break;
+    }
+    j++;
+  }
+  return j;
+}
+
 /** Collect all lowercase HTML opening tags `<tag ...>` in a snippet (skipping TypeScript generics like `Array<Item>`). */
 function scanHtmlOpeningTags(text: string): OpeningTagSpan[] {
   const tags: OpeningTagSpan[] = [];
@@ -110,28 +136,7 @@ function scanHtmlOpeningTags(text: string): OpeningTagSpan[] {
       i = lt + 1;
       continue;
     }
-    let j = lt + nameMatch[0].length;
-    let quote: string | null = null;
-    let braceDepth = 0;
-    while (j < text.length) {
-      const ch = text[j]!;
-      if (quote) {
-        if (ch === "\\" && j + 1 < text.length) {
-          j += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'" || ch === "`") {
-        quote = ch;
-      } else if (ch === "{") {
-        braceDepth++;
-      } else if (ch === "}" && braceDepth > 0) {
-        braceDepth--;
-      } else if (ch === ">" && braceDepth === 0) {
-        break;
-      }
-      j++;
-    }
+    const j = findTagClose(text, lt + nameMatch[0].length);
     if (j >= text.length) break;
     const end = j + 1;
     tags.push({
@@ -465,7 +470,7 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
       remove = [offset, attr.lastIndex];
     } else if (name === "onClick" && button && isJsx) {
       if (!value?.startsWith("{") || value === "{0}") return null;
-    } else if (button && name === (isJsx ? "tabIndex" : "tabindex")) {
+    } else if (name === (isJsx ? "tabIndex" : "tabindex")) {
       if (value !== '"0"' && value !== "'0'" && !(isJsx && value === "{0}")) return null;
     } else {
       if (!["id", "role", "class", "className", "aria-label", "aria-controls", "aria-haspopup", "aria-expanded"].includes(name) ||
@@ -485,6 +490,31 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
   if (!tail.trimEnd().endsWith(end) || /[<>{}]/.test(tail.trimEnd().slice(0, -end.length))) return null;
   return text.slice(0, tag.start) + '<button type="button"' + opening.slice(tag.tag.length + 1) +
     tail.replace(end, "</button>");
+}
+
+function unsafeButtonContext(prefix: string): boolean {
+  const ancestors: string[] = [];
+  const token = /\/\*|<!--|<(\/?)(button|a)(?=[\s/>])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(prefix))) {
+    if (!match[2]) {
+      const closer = match[0] === "/*" ? "*/" : "-->";
+      const end = prefix.indexOf(closer, token.lastIndex);
+      if (end < 0) return true;
+      token.lastIndex = end + closer.length;
+      continue;
+    }
+    const end = findTagClose(prefix, token.lastIndex);
+    if (end === prefix.length) return true;
+    token.lastIndex = end + 1;
+    const tag = match[2].toLowerCase();
+    if (match[1]) {
+      if (ancestors.pop() !== tag) return true;
+    } else if (prefix[end - 1] !== "/") {
+      ancestors.push(tag);
+    }
+  }
+  return ancestors.length > 0;
 }
 
 function patchLineForViolation(
@@ -862,6 +892,12 @@ export function proposeRuntimeFixFromText(options: {
         patched = multiPatched;
       }
     }
+  }
+
+  if (patched && violation.code === "KEYBOARD_NAV_BROKEN" && violation.measured.key === "Enter/Space") {
+    const targetLine = lines[patchStartIdx]!;
+    const prefix = lines.slice(0, patchStartIdx).concat(targetLine.slice(0, targetLine.indexOf("<"))).join(eol);
+    if (unsafeButtonContext(prefix)) patched = null;
   }
 
   if (!patched) {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Page content is untrusted. Only short, single-line labels and simple IDs
 // enter Markdown. Route URLs, text, hints and complex selectors stay in SARIF.
-export function skippedTouchSummary({ skippedTouchModalCount: count } = {}) {
+export function skippedTouchSummary(options = {}) {
+  const count = options?.skippedTouchModalCount;
   if (!Number.isSafeInteger(count) || count <= 0) return "";
   return count + " touch scroll " + (count === 1 ? "check" : "checks") + " skipped.\n";
 }

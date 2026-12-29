@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
+import { reportChecks } from "../src/oracle-delta.ts";
 import { proposeRuntimeFixFromText, type RuntimeFixProposal } from "../src/propose-fix.ts";
 import { VIOLATION_TO_INVARIANT, type OracleViolation } from "../src/types.ts";
 
@@ -451,6 +452,112 @@ test("only a matching, complete role button can be converted to a native button"
     '<span id="target-el" role="button">Save</span>',
   ]) expect(propose(source).proposal).toMatchObject({ patchAvailable: false, confidence: "manual" });
 });
+
+describe("native button conversion context", () => {
+  const target = '<div id="target-el" role="button">Save</div>';
+  const violation = makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag: "div" } });
+  for (const [open, close] of [
+    ["<button>", "</button>"], ['<a href="/x">', "</a>"], ["{/*", "*/}"], ["/*", "*/"], ["<!--", "-->"],
+    ["<button>{/* </button> */}", "</button>"], ['<a title=">" href="/x">', "</a>"],
+  ] as const) {
+    test(`refuses a target within ${open}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation, filePath: open === "<!--" ? "Card.html" : "Card.tsx", line: 2,
+        sourceText: [open, target, close].join("\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false, confidence: "manual" });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+  test("allows a sibling after closed comments and closed or self-closing controls", () => {
+    const prefix = '<button>Other</button> <a href="/x">Link</a> {/* <button> */} <button onClick={() => save()} /> <a />\n';
+    const result = proposeRuntimeFixFromText({ violation, filePath: "Card.tsx", line: 2, sourceText: prefix + target });
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe(prefix + '<button type="button" id="target-el">Save</button>');
+  });
+});
+
+test("listbox proposals preserve zero tab stops and reject unrelated attributes or evidence", () => {
+  const propose = (sourceText: string, code: OracleViolation["code"] = "KEYBOARD_NAV_BROKEN") =>
+    proposeRuntimeFixFromText({
+      violation: makeViolation(code, {
+        target: { selector: "#lst", role: "listbox", textPreview: "Opts", sourceHint: null, classes: [] },
+        measured: { key: "Tab", role: "listbox", inert: 1 },
+      }),
+      filePath: "Options.tsx", line: 1, sourceText,
+    });
+  for (const attr of ["tabIndex={1}", 'tabIndex="1"', 'href="/x"', 'tabIndex={0} href="/x"']) {
+    expect(propose(`<div id="lst" role="listbox" ${attr} inert>`).updatedSource).toBeNull();
+  }
+  for (const tag of ["div", "ul", "ol"]) {
+    for (const attr of ["tabIndex={0}", 'tabIndex="0"', "tabIndex='0'"]) {
+      const opening = `<${tag} id="lst" role="listbox" ${attr} aria-label="Opts"`;
+      const source = opening + " inert>";
+      expect(propose(source, "OVERLAY_OCCLUDED").proposal.patchAvailable).toBe(false);
+      const result = propose(source);
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(opening + ">");
+    }
+  }
+});
+
+test("Chromium verifies the proposed listbox repair against the measured Tab failure", async () => {
+  const opening = '<div id="lst" role="listbox" tabindex="0" aria-label="Opts" inert>';
+  let html = `<!doctype html><style>button,[role=option]{min-width:70px;min-height:48px}</style>
+    <button type="button" id="open" aria-haspopup="listbox" aria-controls="lst" aria-expanded="false">Options</button>
+    <section hidden>
+      ${opening}
+        <div id="one" role="option">One</div><div id="two" role="option">Two</div>
+      </div>
+    </section>
+    <button id="next">Next</button>
+    <script>
+      const trigger = document.querySelector("#open"), list = document.querySelector("#lst");
+      const group = list.parentElement;
+      function toggle(show) {
+        group.hidden = !show;
+        trigger.setAttribute("aria-expanded", String(show));
+        list.setAttribute("aria-activedescendant", "one");
+        (show ? list : trigger).focus();
+      }
+      trigger.onclick = () => toggle(group.hidden);
+      trigger.onkeydown = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); toggle(true); }
+      };
+      list.onkeydown = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); list.setAttribute("aria-activedescendant", "two"); }
+        if (e.key === "Escape") { e.preventDefault(); toggle(false); }
+        if (e.key === "Tab") { e.preventDefault(); toggle(false); document.querySelector("#next").focus(); }
+      };
+    </script>`;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response(html, { headers: { "content-type": "text/html" } }) });
+  const engine = new KikuOracleEngine();
+  const options = { url: server.url.href, browser: "chromium", targetSelector: "#open", viewports: ["900x700"], timeoutBudgetMs: 7000 } as const;
+  try {
+    const previousReport = await engine.verify(options);
+    expect(previousReport.partial).toBe(false);
+    expect(previousReport.violations).toHaveLength(1);
+    const violation = previousReport.violations[0]!;
+    expect(violation).toMatchObject({
+      code: "KEYBOARD_NAV_BROKEN", target: { selector: "#lst" }, measured: { key: "Tab", role: "listbox", inert: 1 },
+    });
+    const result = proposeRuntimeFixFromText({
+      violation, filePath: "Options.html", line: html.split("\n").findIndex(line => line.includes(opening)) + 1, sourceText: html,
+    });
+    expect(result.proposal).toMatchObject({ patchAvailable: true, applied: false });
+    expect(result.updatedSource).toBe(html.replace(" inert>", ">"));
+    html = result.updatedSource!;
+    const { scope, failed } = reportChecks.get(previousReport)!;
+    const repaired = await engine.verify(options, { scope, failed, ids: [violation.id] });
+    expect(repaired.partial).toBe(false);
+    expect(repaired.violations).toEqual([]);
+    expect(repaired.delta).toEqual({ fixed: [violation.id], remaining: [], newlyIntroduced: [] });
+  } finally {
+    await server.stop(true);
+    await engine.close();
+  }
+}, 30_000);
 
 test("only remove bare inert on the exact listbox with measured Tab obstruction", () => {
   const propose = (sourceText: string, inert = 1) => proposeRuntimeFixFromText({
