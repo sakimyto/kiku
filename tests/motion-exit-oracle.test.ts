@@ -97,6 +97,17 @@ function dialog(exit: string, panelContent = "", css = "") {
   `);
 }
 
+// Hold every frame requested after Escape, regardless of which observer requests it first.
+const stallEscapeFrames = `
+  const raf = window.requestAnimationFrame;
+  const held = [];
+  window.requestAnimationFrame = fn => -held.push(fn);
+  setTimeout(() => {
+    window.requestAnimationFrame = raf;
+    for (const fn of held) raf.call(window, fn);
+  }, 250);
+`;
+
 // End on schedule even if frames stall. Only the browser's finished promise can close the dialog.
 function closeAtAnimationEnd(animation: string, closeCall = "close()") {
   return `
@@ -901,6 +912,32 @@ for (const browser of ["chromium", "webkit"] as const) {
         await page.close();
       }
     }, 15_000);
+
+    test("does not restart Escape monitoring when a frame arrives after settling without motion", async () => {
+      const b = await engine.ensureBrowser() as Browser;
+      const page = await b.newPage();
+      try {
+        await page.setContent('<button id="trigger" aria-controls="panel">Open</button><div id="panel" role="dialog">Details</div>');
+        await page.addScriptTag({ content: BROWSER_PROBE_SCRIPT });
+        const result = await page.evaluate(async () => {
+          const probe = window.__kikuProbe;
+          performance.now = () => 0;
+          const frames: FrameRequestCallback[] = [];
+          window.requestAnimationFrame = fn => frames.push(fn);
+          probe.rememberEscapePanel("#trigger", "aria", "dialog", "#panel", 1, 0, 120);
+          await probe.probeBorderlineShadows("escape");
+          await new Promise(resolve => setTimeout(resolve, 0));
+          // A frame already handed off to a page wrapper can outlive cancellation.
+          const dispatched = frames.splice(0);
+          const settled = await probe.settleEscapeMotion(0);
+          for (const callback of dispatched) callback(0);
+          return { hadFrames: dispatched.length > 0, settled, queued: frames.length };
+        });
+        expect(result).toEqual({ hadFrames: true, settled: null, queued: 0 });
+      } finally {
+        await page.close();
+      }
+    });
 
     test("preserves the Escape deadline across late mutations, reopens and native popover toggles", async () => {
       const b = await engine.ensureBrowser() as Browser;
@@ -1786,13 +1823,7 @@ for (const browser of ["chromium", "webkit"] as const) {
       const findings = await verifyExit("no-motion", dialog(`
         panel.querySelector('.empty-clip').animate([{ opacity: 1 }, { opacity: 0.2 }], 300);
         setTimeout(() => close(), 215);
-        const raf = window.requestAnimationFrame;
-        let calls = 0;
-        window.requestAnimationFrame = fn => {
-          if (++calls !== ${browser === "webkit" ? 2 : 1}) return raf.call(window, fn);
-          window.requestAnimationFrame = raf;
-          return setTimeout(() => raf.call(window, fn), 250);
-        };`,
+        ${stallEscapeFrames}`,
         '<div class="empty-clip" style="width:32px;height:32px;box-shadow:0 0 0 4px transparent"></div>',
       ));
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
@@ -1810,11 +1841,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         addEventListener('keydown', (event) => {
           if (event.key !== 'Escape' || tip.hidden) return;
           setTimeout(() => { tip.hidden = true; window.recordClose?.(); }, 215);
-          const raf = window.requestAnimationFrame;
-          window.requestAnimationFrame = fn => {
-            window.requestAnimationFrame = raf;
-            return setTimeout(() => raf.call(window, fn), 250);
-          };
+          ${stallEscapeFrames}
         });
       `));
       expect(findings.map(v => v.code)).toEqual(["ESCAPE_NOT_CLOSED"]);
