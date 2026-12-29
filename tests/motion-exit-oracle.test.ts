@@ -918,7 +918,7 @@ for (const browser of ["chromium", "webkit"] as const) {
           // Keep the cap timer queued until the snapshot, including for native popovers
           // whose asynchronous toggle event has not fired yet.
           async function snapshot(closeAt: number, finalizeAt: number,
-            mode: "dom" | "attribute" | "reopen" | "delayed" | "pending" | "popover" | "popoverDelayed" | "frame" = "dom") {
+            mode: "dom" | "attribute" | "reopen" | "delayed" | "pending" | "popover" | "popoverDelayed" | "frame" | "frameStall" = "dom") {
             now = 0;
             const native = mode === "popover" || mode === "popoverDelayed";
             document.body.innerHTML = native
@@ -930,7 +930,14 @@ for (const browser of ["chromium", "webkit"] as const) {
             panel.animate([{ opacity: 1 }, { opacity: .2 }], 800);
             await probe.probeBorderlineShadows("escape");
             now = closeAt;
-            if (mode === "frame") {
+            if (mode === "frameStall") {
+              // The widget blocks the frame, then its finished promise closes the panel
+              // before the browser can run another frame or the deadline timer.
+              now = 330;
+              requestAnimationFrame(() => { now = closeAt; });
+              await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            if (mode === "frame" || mode === "frameStall") {
               for (const [id, callback] of [...frames]) {
                 frames.delete(id);
                 callback(now);
@@ -966,6 +973,8 @@ for (const browser of ["chromium", "webkit"] as const) {
             popoverTimely: await snapshot(345, 352, "popover"),
             reopened: await snapshot(345, 362, "reopen"),
             openAtCapFrame: await snapshot(351, 351, "frame"),
+            frameBoundary: await snapshot(350, 425, "frameStall"),
+            frameOverdue: await snapshot(425, 426, "frameStall"),
             delayedObserver: await snapshot(345, 352, "delayed"),
             pendingLate: await snapshot(351, 352, "pending"),
             popoverDelayed: await snapshot(345, 352, "popoverDelayed"),
@@ -979,7 +988,7 @@ for (const browser of ["chromium", "webkit"] as const) {
         const unknown = { capReason: "escape-observation-timeout" } as const;
         expect(snapshots).toStrictEqual({
           timely: closed, stalled: closed, boundary: closed, unrelated: closed, popoverTimely: closed,
-          reopened: open, openAtCapFrame: open,
+          reopened: open, openAtCapFrame: open, frameBoundary: closed, frameOverdue: open,
           delayedObserver: unknown, pendingLate: unknown, popoverDelayed: unknown,
           late: unknown, popoverLate: unknown, outstandingFrames: 0,
         });
