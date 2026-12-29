@@ -4,7 +4,8 @@
 
 - Detect menu searches that match hidden decorations and listboxes blocked by an inert wrapper. Keep an existing dialog separate when checking Escape in a second dialog.
 - Add opt-in [Chromium touch checks](docs/action-review.md#check-a-dialog-with-touch) to single-URL `verify` and MCP `kiku_verify`. `MODAL_SCROLL_BLOCKED` requires a cancelled drag and a successful wheel scroll on the same axis.
-- [Replay 50 Headless UI changes](docs/upstream-replay.md) across the 34 control and action combinations in the candidate index. Report reproductions and automatic repairs separately.
+- Detect exposed inactive tab panels, stale combobox expansion, and checked state changes on ARIA-disabled controls. With `--emulate-iphone`, also flag listboxes that open on click but close or stay closed on tap.
+- [Replay 56 Headless UI changes](docs/upstream-replay.md). Chromium reproduced 52 differences and verified 19 repairs across 18 of 34 control and action pairs.
 
 ## [0.1.18] - 2026-12-24
 

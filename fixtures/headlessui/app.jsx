@@ -188,7 +188,7 @@ function App() {
             </Tab.List>
             <Tab.Panels>
               {order.map((b) => (
-                <Tab.Panel key={b}>{b}</Tab.Panel>
+                <Tab.Panel key={b} unmount={false}>{b}</Tab.Panel>
               ))}
             </Tab.Panels>
           </Tab.Group>

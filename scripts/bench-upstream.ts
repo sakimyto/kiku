@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { chromium, firefox, webkit, type Page } from "playwright-core";
 import { prepareActionReview, reviewActions } from "../src/action-review.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
-import { expectedRepairActions, oracleCases, referenceCases, summarizeReplays, touchCases, type ReplayEvidence } from "./upstream-coverage.ts";
-import { referenceReplay } from "./upstream-reference.ts";
+import { activationCases, expectedRepairActions, oracleCases, referenceCases, summarizeReplays, touchCases, type ReplayEvidence } from "./upstream-coverage.ts";
+import { example, referenceReplay } from "./upstream-reference.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
 type Case = (typeof oracleCases)[number][0];
+const shared = (id: number): id is Case => oracleCases.some(([pr]) => pr === id);
 type Engine = "chromium" | "firefox" | "webkit";
 const tab = (name: Engine) => (name === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
 
@@ -254,23 +255,26 @@ async function compare(name: Engine) {
       for (const comparison of referenceCases) {
         const url = new URL("/" + comparison[0], server.url).href;
         const row = await referenceReplay(browser, url, comparison, serveExample);
-        if (row.id === 2712 || row.id === 1835) assert.equal(row.status, "not-reproduced", row.label);
+        if ([2712, 1835, 2674, 3218].includes(row.id)) assert.equal(row.status, "not-reproduced", row.label);
         rows.push(row);
       }
     }
     const comparisons = name === "chromium" ? [...touchCases, ...oracleCases] as const : oracleCases;
     for (const [id, old, next, label] of comparisons) {
       const url = new URL("/" + id, server.url).href;
-      const touchCase = touchCases.find(([pr]) => pr === id);
-      const touch = touchCase ? await referenceReplay(browser, url, touchCase, serveExample) : undefined;
-      const options = { url, viewports: [touch ? "390x760" : "900x700"], timeoutBudgetMs: 6500, emulateIPhone: !!touch };
+      const touch = !shared(id);
+      const fixture = [...touchCases, ...activationCases].find(([pr]) => pr === id);
+      const reference = fixture ? await referenceReplay(browser, url, fixture, serveExample) : undefined;
+      const options = { url, viewports: [touch ? "390x760" : "900x700"], timeoutBudgetMs: 6500, emulateIPhone: touch,
+        // Compare the same transition from A to B, independently of the reverse arrow.
+        targetSelector: id === 2708 ? "#start" : undefined };
       const run = async (pkg: typeof old | typeof next) => {
-        js = await bundle(pkg, touch ? "dialogs" : "app");
+        js = await bundle(pkg, fixture ? example(fixture[0]) : "app");
         let behavior: unknown;
-        if (id === 3796 || id === 2889) {
-          assert.ok(touch);
-          behavior = pkg === old ? touch.before : touch.after;
+        if (reference) {
+          behavior = pkg === old ? reference.before : reference.after;
         } else {
+          assert.ok(shared(id), "Missing touch reference for " + id);
           const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
           page.setDefaultTimeout(3500);
           const errors: string[] = [];
@@ -296,7 +300,18 @@ async function compare(name: Engine) {
       const failures = before.result.violations;
       const observed = failures.map((v) => v.code + (v.measured.key ? "/" + v.measured.key : "")).sort();
       const expected: string[] = [];
-      if (touch) {
+      if (id === 2708) {
+        assert.deepEqual(before.behavior, { selected: "B", hidden: null }, label);
+        assert.deepEqual(after.behavior, { selected: "B", hidden: "true" }, label);
+        expected.push("INVALID_ARIA_STATE/ArrowRight");
+      } else if (id === 2610 || id === 2890) {
+        assert.equal(failures[0]?.measured[id === 2610 ? "listboxVisible" : "disabledChanged"], 1, label);
+        expected.push("INVALID_ARIA_STATE/click");
+      } else if (id === 3755) {
+        assert.deepEqual(before.behavior, { stayedOpen: false }, label);
+        assert.deepEqual(after.behavior, { stayedOpen: true }, label);
+        expected.push("INVALID_ARIA_STATE/touch");
+      } else if (touch) {
         assert.deepEqual(before.behavior, { cancelled: true, moved: false }, label);
         assert.deepEqual(after.behavior, { cancelled: false, moved: true }, label);
         expected.push("MODAL_SCROLL_BLOCKED");

@@ -4923,6 +4923,12 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       tryAdd(el, "native", "disclosure", false);
     }
 
+    for (const el of queryScope('[aria-disabled="true" i]:is([role="checkbox"],[role="radio"],[role="switch"])[aria-checked]')) {
+      if (!hasComposedAncestor(el, ':disabled,[inert],[aria-hidden="true" i],[data-destructive],form,a')) {
+        tryAdd(el, "aria-generic", "disabled-toggle", false);
+      }
+    }
+
     // 6. aria-generic
     for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"], [role="combobox"], [role="switch"]')) {
       const roleAttr = el.getAttribute("role");

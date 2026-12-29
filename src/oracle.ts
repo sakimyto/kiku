@@ -7,15 +7,20 @@ import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocume
 import { contrastRatio, oklchDistance, parseCssColor } from "./color.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
+import type { ActivationResult } from "./activation-state.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
+import { probeComboboxExpanded } from "./combobox-expanded.ts";
+import { probeDisabledToggle } from "./disabled-toggle.ts";
 import { probeDialogTouch } from "./dialog-touch.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
 import { probeListboxTab } from "./listbox-tab.ts";
+import { probeListboxTouch } from "./listbox-touch.ts";
 import { probeMenuSibling } from "./menu-sibling.ts";
 import { probeMenuScroll } from "./menu-scroll.ts";
 import { probeMenuTypeahead } from "./menu-typeahead.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { probePopoverTab } from "./popover-tab.ts";
+import { probeInactiveTabPanel } from "./tab-panel.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -719,6 +724,18 @@ function buildFixHints(
         ],
       };
     case "INVALID_ARIA_STATE":
+      if (measured?.inactivePanelExposed) return { cause, suggestedActions: [
+        "Hide the previous tabpanel with hidden, display: none or aria-hidden before revealing its replacement.",
+      ] };
+      if (measured?.listboxVisible) return { cause, suggestedActions: [
+        "Set aria-expanded on the combobox to true while its listbox is visible, even when the input becomes disabled.",
+      ] };
+      if (measured?.touchClosed) return { cause, suggestedActions: [
+        "Keep the listbox open after a tap. Avoid activating an option under the finger with the same gesture.",
+      ] };
+      if (measured?.disabledChanged) return { cause, suggestedActions: [
+        "Use native disabled or prevent the default click and ignore state changes while aria-disabled is true.",
+      ] };
       if (measured?.siblingMenusOpen) {
         return {
           cause,
@@ -844,6 +861,10 @@ function aggregateMultiRouteDelta(
 }
 
 const panelActionLabels = {
+  "tab-panel": "Arrow hides inactive tabpanel",
+  "combobox-expanded": "Click syncs combobox expanded state",
+  "listbox-touch": "Touch opens listbox",
+  "disabled-toggle": "Click preserves disabled state",
   entry: "Enter dialog",
   backward: "Shift+Tab containment",
   forward: "Tab containment",
@@ -4028,6 +4049,38 @@ export class KikuOracleEngine {
           ? await page.evaluate(sel => window.__kikuProbe.getReadableSelector(sel), w.triggerSelector)
           : w.triggerSelector;
 
+        const activation = (
+          action: "tab-panel" | "combobox-expanded" | "listbox-touch" | "disabled-toggle",
+          result: ActivationResult | undefined,
+          role: string, key: string, evidence: string, cause: string, path = statePath,
+        ) => {
+          if (!result) return;
+          const { broken, target, context } = result;
+          const check = "overlay:" + createHash("sha256").update(JSON.stringify([
+            activeBrowser, vp.label, action, w.triggerSelector, target, context, key,
+          ])).digest("hex").slice(0, 32);
+          // A clean subcheck needs a separate receipt only for action review or a prior failure.
+          if (!broken && !options.trackActions && !requiredChecks?.includes(check)) return;
+          describe(check, panelActionLabels[action], target, context);
+          observation.panelChecks.set(check, broken || observation.panelChecks.get(check) === true);
+          if (broken) record({
+            code: "INVALID_ARIA_STATE", severity: "error",
+            target: { selector: target, role, textPreview: null, sourceHint: w.sourceHint, classes: [] },
+            measured: { key, [evidence]: 1 }, cause,
+          }, vp.label, path);
+        };
+        if (w.kind === "disabled-toggle") {
+          if (isPrimary && depth === 1 && remaining() > 300) {
+            const result = await probeDisabledToggle(page, w.triggerSelector, remaining);
+            if (result && await onWidgetDocument()) {
+              sample.totalStatesExplored++;
+              activation("disabled-toggle", result, result.context, "click", "disabledChanged",
+                "Clicking a control marked aria-disabled changed its checked state");
+            }
+          }
+          return;
+        }
+
         // Capture pre-click tab state when widget is a tab
         const preTabState =
           w.kind === "tabs"
@@ -4049,7 +4102,9 @@ export class KikuOracleEngine {
           const el = window.__kikuProbe.queryComposed(sel);
           if (remember && el) window.__kikuProbe.rememberDialogs(el, dialog ? sel : undefined);
           const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
-          return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
+          const closedListbox = !disabled && el?.matches('button[aria-haspopup="listbox"]') &&
+            !window.__kikuProbe.isStillOpen(sel, "aria-generic", "menu");
+          return { disabled, closedListbox, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
         }, { sel: w.triggerSelector, remember, dialog: w.kind === "dialog" && !speculative });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
@@ -4469,7 +4524,11 @@ export class KikuOracleEngine {
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
-          await click();
+          if (isPrimary && before?.closedListbox) {
+            const result = await probeComboboxExpanded(page, w.triggerSelector, click, remaining);
+            activation("combobox-expanded", result, "combobox", "click", "listboxVisible",
+              "The button opened a list of options while its combobox did not report aria-expanded=true");
+          } else await click();
         } catch (error) {
           if (speculative) return;
           if (!overlay) {
@@ -4846,6 +4905,7 @@ export class KikuOracleEngine {
             const tab = window.__kikuProbe.queryComposed(selector);
             if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
             return {
+              panel: tab?.matches('[role="tab"][aria-selected="true"]') ? tab.getAttribute("aria-controls") : null,
               tabs: window.__kikuProbe.getTabSelectionState(selector),
               load: window.__kikuProbe.readLoadState(),
               document: window.__kikuDocumentId ?? 0,
@@ -4876,6 +4936,12 @@ export class KikuOracleEngine {
           } else {
             describe(action, tabs.key + " tab navigation", reviewTarget);
             observation.panelChecks.set(action, false);
+          }
+          if (responded && before.panel) {
+            const result = await probeInactiveTabPanel(page, selector, before.panel);
+            if (!(await onWidgetDocument())) return;
+            activation("tab-panel", result, "tab", tabs.key, "inactivePanelExposed",
+              "The previously selected tab still exposes its inactive tabpanel to assistive technology", [...statePath, tabs.key]);
           }
           if (responded === false) {
             const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
@@ -5438,6 +5504,15 @@ export class KikuOracleEngine {
                 if (tab !== "exited" && await page.evaluate(ps => window.__kikuProbe.isFocusInside(ps), inspection.panelSelector)) {
                   await page.keyboard.press("Escape");
                 }
+              }
+              if (phone && isPrimary && depth === 1 && before?.closedListbox &&
+                  inspection.panelRole === "listbox" && inspection.panelSelector && focus.status === "restored" &&
+                  remaining() > 1400 && await beforeAction("cleanup")) {
+                const result = await probeListboxTouch(page, w.triggerSelector, inspection.panelSelector, remaining);
+                if (!(await onWidgetDocument())) return;
+                activation("listbox-touch", result, "listbox", "touch", "touchClosed",
+                  "A trusted tap left the listbox closed although clicking the same button opened it",
+                  [...statePath, "Escape", "touch"]);
               }
               if (
                 isPrimary && depth === 1 && (w.kind === "menu" || w.kind === "combobox") &&

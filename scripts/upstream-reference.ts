@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import type { Browser, Page } from "playwright-core";
-import type { referenceCases, touchCases } from "./upstream-coverage.ts";
+import type { activationCases, referenceCases, touchCases } from "./upstream-coverage.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
-type Comparison = (typeof referenceCases)[number] | (typeof touchCases)[number];
+type Comparison = (typeof activationCases)[number] | (typeof referenceCases)[number] | (typeof touchCases)[number];
 type Id = Comparison[0];
 type Session = { page: Page; id: Id; old: boolean };
 type Observation = Record<string, boolean | string | number | null>;
 
-function example(id: Id) {
+export function example(id: Id) {
+  if (id === 3251) return "checkbox";
   if ([3796, 2891, 2889, 3166, 2635, 2215, 2100, 2919, 2690].includes(id)) return "dialogs";
-  if ([2610, 2712, 3795, 3792, 2272, 3785, 3734, 3755, 2426].includes(id)) return "fields";
+  if ([2626, 2610, 2712, 3795, 3792, 2272, 3785, 3734, 3755, 2426].includes(id)) return "fields";
   return id === 3709 ? "label" : "controls";
 }
 
@@ -134,6 +135,18 @@ async function fields({ page, id, old }: Session): Promise<Observation> {
   const input = page.locator(".search");
   const list = page.getByRole("listbox");
   const reset = page.locator("#reset");
+  if (id === 2626) {
+    const start = page.locator("#start");
+    await start.click();
+    await page.getByRole("option", { name: "Bravo" }).click();
+    await page.keyboard.press("Escape");
+    assert.equal(await start.innerText(), "A,B");
+    await reset.click();
+    const selection = await start.innerText();
+    assert.equal(selection, old ? "A,B,A" : "A");
+    assert.equal(await page.locator('input[type="hidden"]').count(), old ? 3 : 1);
+    return { selection };
+  }
   if (id === 2610 || id === 2712) {
     const show = async () => {
       await page.locator("#start").click();
@@ -145,6 +158,9 @@ async function fields({ page, id, old }: Session): Promise<Observation> {
       assert.ok(await input.isDisabled());
       const expanded = await input.getAttribute("aria-expanded");
       assert.equal(expanded, old ? null : "true");
+      await page.keyboard.press("Escape");
+      await list.waitFor({ state: "hidden" });
+      await page.locator("#start:focus").waitFor();
       return { expanded, listVisible: true };
     }
     await page.locator(".search:focus").waitFor();
@@ -247,6 +263,60 @@ async function controls({ page, id, old }: Session): Promise<Observation> {
   const start = page.locator("#start");
   const count = async () => Number(await page.locator("#calls").textContent());
   switch (id) {
+    case 2890:
+    case 3251: {
+      assert.equal(await start.getAttribute("aria-disabled"), "true");
+      if (id === 2890) assert.equal(await start.isChecked(), false);
+      await start.click({ force: true });
+      if (id === 3251) {
+        const focused = await start.evaluate(el => el === document.activeElement);
+        assert.equal(focused, old);
+        return { focused };
+      }
+      const checked = await start.evaluate((el: HTMLInputElement) => el.checked);
+      assert.equal(checked, old);
+      assert.equal(await start.getAttribute("aria-checked"), "false");
+      return { checked };
+    }
+    case 2293: {
+      await start.click();
+      await page.getByRole("button", { name: "Child" }).click();
+      assert.equal(await start.getAttribute("aria-expanded"), "true");
+      const nested = await page.locator("#panel").isVisible();
+      assert.equal(nested, !old);
+      return { nested };
+    }
+    case 2674: {
+      const second = page.getByRole("tab", { name: "Second" });
+      await start.press("ArrowRight");
+      assert.equal(await second.getAttribute("aria-selected"), "true");
+      const scrolled = await page.evaluate(() => scrollY > 0);
+      assert.ok(scrolled);
+      // The click handler changed, but the indexed arrow still scrolls on both builds.
+      await page.reload();
+      await second.evaluate((el: HTMLElement) => {
+        window.scrollTo(0, 0);
+        if (scrollY !== 0) throw Error("Could not reset the tab scroll position");
+        el.click();
+      });
+      assert.equal(await second.getAttribute("aria-selected"), "true");
+      assert.equal(await page.evaluate(() => scrollY > 0), old);
+      return { scrolled };
+    }
+    case 3218: {
+      await page.evaluate(() => window.scrollTo(0, 980));
+      const offset = () => page.evaluate(() => window.scrollY);
+      assert.equal(await offset(), 980);
+      await start.click();
+      const modal = page.getByRole("dialog");
+      await modal.waitFor();
+      await page.keyboard.press("Escape");
+      await modal.waitFor({ state: "hidden" });
+      await page.locator("#start:focus").waitFor();
+      const scrollY = await offset();
+      assert.equal(scrollY, 980);
+      return { scrollY };
+    }
     case 2093: {
       await start.click();
       await page.locator("#first:focus").waitFor();

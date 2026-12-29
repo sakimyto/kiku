@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { candidates } from "./upstream-candidates.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
+export const activationCases = [
+  [2708, "ui1717", "ui1718", "Hide the inactive tab panel from assistive technology"],
+  [2610, "ui1715", "ui1716", "Disable a combobox on opening"],
+  [2890, "ui200a1", "ui200", "Click an ARIA-disabled checkbox switch"],
+] as const;
+
 export const oracleCases = [
+  ...activationCases,
   [3726, "ui222", "ui223", "Click switches sibling menu"],
   [1673, "ui166", "ui170", "Menu Tab"],
   [2172, "ui177", "ui178", "Single-button dialog Tab"],
@@ -25,6 +32,7 @@ export const oracleCases = [
 ] as const;
 
 export const touchCases = [
+  [3755, "ui224", "ui225", "Tap a listbox over its trigger"],
   [3796, "ui228", "ui229", "Touch scroll in a second dialog"],
   [2889, "ui200a1", "ui200", "Pan inside a horizontal scroller"],
 ] as const;
@@ -32,10 +40,13 @@ export const touchCases = [
 // These actions run only on local fixtures. They never authorize an oracle
 // action on an application or count as verified repairs.
 export const referenceCases = [
+  [3251, "ui204", "ui210", "Click a disabled checkbox and check focus"],
+  [2293, "ui1711", "ui1712", "Click a popover inside its parent"],
+  [2626, "ui1716", "ui1717", "Reset a multiple listbox selection"],
+  [2674, "ui1716", "ui1717", "Move to an offscreen tab with ArrowRight"],
+  [3218, "ui203", "ui204", "Dismiss a dialog on a scrolled page"],
   [2093, "ui175", "ui176", "Shift+Tab across positive tab indices"],
   [2213, "ui177", "ui178", "Wrap a controlled tab index below zero"],
-  [2708, "ui1717", "ui1718", "Hide the inactive tab panel from assistive technology"],
-  [2610, "ui1715", "ui1716", "Disable a combobox on opening"],
   [2712, "ui1717", "ui1718", "Move focus away from an open combobox"],
   [2891, "ui1717", "ui200", "Drag on a static dialog surface"],
   [3166, "ui1719", "ui200", "Drag over a dialog input"],
@@ -51,7 +62,6 @@ export const referenceCases = [
   [2272, "ui1710", "ui1711", "Refocus after choosing an option"],
   [3785, "ui227", "ui228", "Clear a selection after Tab"],
   [3734, "ui223", "ui224", "Filter after scrolling to the last virtual row"],
-  [3755, "ui224", "ui225", "Tap a listbox over its trigger"],
   [2265, "ui1712", "ui1713", "Click a switch label"],
   [3709, "ui222", "ui223", "Follow a link in a field label"],
   [3465, "ui215", "ui216", "Open a nested disclosure and dismiss it"],
@@ -82,6 +92,10 @@ export type ReplayEvidence = {
 };
 
 const repairs: Readonly<Partial<Record<number, readonly [string, string]>>> = {
+  2708: ["INVALID_ARIA_STATE/ArrowRight", "Arrow hides inactive tabpanel"],
+  2610: ["INVALID_ARIA_STATE/click", "Click syncs combobox expanded state"],
+  3755: ["INVALID_ARIA_STATE/touch", "Touch opens listbox"],
+  2890: ["INVALID_ARIA_STATE/click", "Click preserves disabled state"],
   3726: ["INVALID_ARIA_STATE/click", "Click switches sibling menu"],
   1511: ["ESCAPE_NOT_CLOSED", "Escape closes panel"],
   3796: ["MODAL_SCROLL_BLOCKED", "Touch scrolls dialog"],

@@ -269,7 +269,7 @@ npx -y --package=@sakimyto/kiku@latest --package=playwright-core@1.65.2 kiku ver
 
 Look for `FOCUS_TRAP_ESCAPE` on Tab. The dialog lets focus escape to the page behind it, so the command exits with code 1.
 
-From a checkout, [replay 50 Headless UI changes](docs/upstream-replay.md) with `bun run bench:upstream`. The report separates behavior observed directly in Chromium from repairs kiku can verify. To check a dialog that scrolls with a wheel but ignores touch, [compare local builds with `--emulate-iphone`](docs/action-review.md#check-a-dialog-with-touch) (Chromium emulation only; not tested on a physical iPhone or Safari).
+Run `bun run bench:upstream` from a checkout to [replay 56 Headless UI changes](docs/upstream-replay.md). Chromium reproduced 52 differences. kiku verified 19 repairs across 18 of the 34 indexed control and action pairs. [Compare local builds with `--emulate-iphone`](docs/action-review.md#check-a-dialog-with-touch) to check listbox taps and dialog scrolling. These checks use Chromium touch emulation. Results on an iPhone or Safari may differ.
 
 Run the repair demo locally. The command installs Chromium if needed. Renaming the button leaves the focus escape in place. Keeping Tab and Shift+Tab inside the dialog clears it. Expect `1 → 1 → 0` findings and exit code 0.
 
