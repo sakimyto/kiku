@@ -13033,9 +13033,10 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     });
     let capTimer;
     let capAnim;
+    let stopped = false;
     const watchCapFrames = () => {
       const sample = () => {
-        if (panelState.capSnapshot) return;
+        if (stopped) return;
         if (performance.now() > capDue) {
           if (open()) panelState.finalizeCapSnapshot();
           return;
@@ -13051,7 +13052,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         capAnim = new Animation(new KeyframeEffect(null, null, 350.5), document.timeline);
         capAnim.startTime = panelState.pressedAt;
         capAnim.finished.then(() => {
-          if (!panelState.capSnapshot && performance.now() > capDue && open()) panelState.finalizeCapSnapshot();
+          if (!stopped && performance.now() > capDue && open()) panelState.finalizeCapSnapshot();
         }, () => {});
       } catch {
         capAnim = undefined;
@@ -13062,8 +13063,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     // then animation.finished can dismiss before the next frame or timer.
     const stopEarly = watchCapFrames();
     let stopLate;
-    const lateStart = setTimeout(() => { stopLate = watchCapFrames(); }, 0);
+    const lateStart = setTimeout(() => { if (!stopped) stopLate = watchCapFrames(); }, 0);
     panelState.stopCapObserver = () => {
+      stopped = true;
       mutations.disconnect();
       stopPopover();
       clearTimeout(capTimer);
@@ -13093,7 +13095,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panelState.capSnapshot = snapshot;
       return snapshot;
     };
-    capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, Math.ceil(capDue - performance.now())));
+    capTimer = setTimeout(() => {
+      if (!stopped) panelState.finalizeCapSnapshot();
+    }, Math.max(0, Math.ceil(capDue - performance.now())));
   }
 
   function resetBorderlineScan() {
