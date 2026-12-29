@@ -10,7 +10,7 @@ const rows: ReplayEvidence[] = cases.map(([id]) => ({
 
 test("a published comparison keeps one row per fix, including misses and browser-specific gaps", () => {
   expect(rows.map(r => r.id)).toEqual(expect.arrayContaining([
-    1673, 2172, 3704, 3798, 1424, 2145, 3721, 3389, 3766, 3768, 3239, 3769, 3236, 3791,
+    1673, 2172, 3704, 3798, 1424, 2145, 3721, 3389, 3766, 3768, 3239, 3769, 3236, 3791, 3796,
   ]));
   const input = rows.map((row): ReplayEvidence => {
     if (row.id === 3798) return { id: row.id, status: "verified-repair",
@@ -47,4 +47,18 @@ test("a missing, duplicate or unsupported repair cannot inflate the benchmark", 
     [{ ...row!, status: "verified-repair" as const }, ...rest],
     [{ ...row!, fixedActions: ["Tab"] }, ...rest],
   ]) expect(() => summarizeReplays(broken)).toThrow();
+});
+
+test("only Chromium exercises sibling dialog touch scrolling, without repair credit", () => {
+  const other = rows.filter(row => row.id !== 3796);
+  expect(() => summarizeReplays(other, "chromium")).toThrow();
+  const chromium = summarizeReplays(rows, "chromium");
+  expect(chromium.manualOnly).toContain(3796);
+  for (const browser of ["firefox", "webkit"] as const) {
+    expect(() => summarizeReplays(rows, browser)).toThrow();
+    const result = summarizeReplays(other, browser);
+    expect(result.replayedPairs).toBe(chromium.replayedPairs - 1);
+    expect(result.uncovered.some(group => group.ids.includes(3796))).toBe(true);
+    expect(result.verified).toBe(chromium.verified);
+  }
 });

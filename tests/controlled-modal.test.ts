@@ -322,3 +322,21 @@ test("saved IDs without their original comparison evidence cannot establish a re
     rmSync(dir, { recursive: true, force: true });
   }
 }, 25_000);
+
+test("an unlinked dialog opener checks the new sibling and leaves its parent open", async () => {
+  const page = (broken: boolean) => `<!doctype html><html lang="en"><title>Two dialogs</title>
+    <style>button { min-width: 80px; min-height: 48px }</style>
+    <button id="open" aria-haspopup="dialog">Open</button>
+    <dialog id="outer"><button id="next" aria-haspopup="dialog">Next</button></dialog>
+    <dialog id="inner"><button>Done</button></dialog>
+    <script>
+      document.querySelector("#open").onclick = () => outer.showModal();
+      document.querySelector("#next").onclick = () => inner.showModal();
+      if (${broken}) inner.oncancel = e => e.preventDefault();
+    </script></html>`;
+  const broken = await run(page(true));
+  expect(broken.find(v => v.code === "ESCAPE_NOT_CLOSED")).toMatchObject({
+    target: { selector: "#inner" },
+  });
+  expect(await run(page(false))).toEqual([]);
+}, 15_000);

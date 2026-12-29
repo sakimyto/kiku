@@ -4715,9 +4715,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     }
     if (kind === "dialog") {
       const dialogSel = 'dialog[open], [role="dialog"][data-open], [role="dialog"][data-state="open"]';
-      const openDialog =
-        (idRoot !== document && typeof idRoot.querySelector === "function" ? idRoot.querySelector(dialogSel) : null) ||
-        document.querySelector(dialogSel);
+      // A nested opener can mount its dialog beside the still-open parent.
+      const prior = priorDialogs.get(trigger);
+      const openDialog = visibleDialogs(idRoot).find(el => el.matches(dialogSel) && !prior?.has(el));
       if (openDialog) {
         const positioner = openDialog.closest('[data-slot="positioner"]') || openDialog;
         return { panel: openDialog, positioner };

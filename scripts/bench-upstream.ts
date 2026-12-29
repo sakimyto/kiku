@@ -4,12 +4,49 @@ import { join } from "node:path";
 import { chromium, firefox, webkit, type Page } from "playwright-core";
 import { prepareActionReview, reviewActions } from "../src/action-review.ts";
 import { KikuOracleEngine } from "../src/oracle.ts";
-import { cases, summarizeReplays, type ReplayEvidence } from "./upstream-coverage.ts";
+import { cases, casesFor, summarizeReplays, type ReplayEvidence } from "./upstream-coverage.ts";
 import { dependencies } from "../fixtures/headlessui/package.json";
 
 type Case = (typeof cases)[number][0];
 type Engine = "chromium" | "firefox" | "webkit";
 const tab = (name: Engine) => (name === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+
+// Chromium touch input drives the real scroller. The platform selects the
+// library's iOS scroll lock. The same swipe must work on the non-iOS path.
+async function scrollSibling(page: Page) {
+  const session = await page.context().newCDPSession(page);
+  const userAgent = await page.evaluate(() => navigator.userAgent);
+  const swipe = async (platform: string) => {
+    await session.send("Emulation.setUserAgentOverride", { userAgent, platform });
+    await page.reload();
+    await page.locator("#start").tap();
+    await page.locator("#second").tap();
+    const panel = page.locator("#scroll");
+    await panel.waitFor();
+    const x = 150, y = 560;
+    await panel.evaluate((el, point) => {
+      if (document.querySelectorAll('[role="dialog"]').length !== 2 || el.scrollTop !== 0 ||
+          el.scrollHeight <= el.clientHeight || !el.contains(document.elementFromPoint(point.x, point.y))) {
+        throw new Error("Expected two open dialogs with a scrollable front panel under the finger");
+      }
+      el.addEventListener("touchmove", e => {
+        if (e.isTrusted) el.dataset.moved = "true";
+      }, { passive: true });
+    }, { x, y });
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 12; i++) {
+      await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 25 * i }] });
+      await page.waitForTimeout(33);
+    }
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(200);
+    return panel.evaluate(el => {
+      if (!el.dataset.moved || window.scrollY !== 0) throw new Error("Swipe missed the panel or scrolled the page");
+      return el.scrollTop > 0;
+    });
+  };
+  return [await swipe("Linux armv8l"), await swipe("iPhone")];
+}
 
 // Exercise the package independently before asking the oracle. The reference
 // observes DOM behavior directly and shares no detectors with kiku.
@@ -21,6 +58,8 @@ async function replay(page: Page, id: Case, browser: Engine) {
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const start = page.locator("#start");
   switch (id) {
+    case 3796:
+      return scrollSibling(page);
     case 3239: {
       await start.focus();
       await start.click();
@@ -190,11 +229,13 @@ async function compare(name: Engine) {
   const base = serve(() => previousJs);
   const rows: (ReplayEvidence & { label: string; versions: string[]; before: unknown; after: unknown })[] = [];
   try {
-    for (const [id, old, next, label] of cases) {
+    for (const [id, old, next, label] of casesFor(name)) {
+      const viewport = id === 3796 ? { width: 375, height: 812 } : { width: 900, height: 700 };
+      const viewports = [`${viewport.width}x${viewport.height}`];
       const url = new URL("/" + id, server.url).href;
       const run = async (pkg: typeof old | typeof next) => {
         js = await bundle(pkg);
-        const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+        const page = await browser.newPage({ viewport, hasTouch: id === 3796 });
         page.setDefaultTimeout(3500);
         const errors: string[] = [];
         page.on("pageerror", (e) => errors.push(e.name));
@@ -203,7 +244,7 @@ async function compare(name: Engine) {
           const behavior = await replay(page, id, name);
           // The old virtual-mode fixture crashes only in the separate typing replay.
           assert.deepEqual(errors, id === 3236 && pkg === old ? ["TypeError"] : [], label);
-          const result = await engine.verify({ url, viewports: ["900x700"], timeoutBudgetMs: 6500 });
+          const result = await engine.verify({ url, viewports, timeoutBudgetMs: 6500 });
           assert.equal(result.partial, false, label);
           assert.equal(result.summary.pageErrors?.length ?? 0, 0, label);
           return { behavior, result };
@@ -253,6 +294,9 @@ async function compare(name: Engine) {
       } else if (id === 3791) {
         assert.deepEqual(before.behavior, ["false", false, true], label);
         assert.deepEqual(after.behavior, ["false", false, false], label);
+      } else if (id === 3796) {
+        assert.deepEqual(before.behavior, [true, false], label);
+        assert.deepEqual(after.behavior, [true, true], label);
       } else if (id === 3798) {
         assert.deepEqual(before.behavior, [2, 2], label);
         if (name === "chromium") assert.deepEqual(after.behavior, [0, 4], label);
@@ -269,7 +313,7 @@ async function compare(name: Engine) {
       );
       // Compare the two actual builds in a separate session, without the main
       // oracle's in-memory history or the reference page's state.
-      const review = await reviewActions(reviewEngine, { url, viewports: ["900x700"], timeoutBudgetMs: 6500 },
+      const review = await reviewActions(reviewEngine, { url, viewports, timeoutBudgetMs: 6500 },
         prepareActionReview(url, new URL("/" + id, base.url).href));
       const checked = review.actionReview;
       assert.equal(review.partial, false, label + " comparison");
@@ -304,7 +348,7 @@ async function compare(name: Engine) {
   }
   return {
     browser: name,
-    ...summarizeReplays(rows),
+    ...summarizeReplays(rows, name),
     rows,
   };
 }

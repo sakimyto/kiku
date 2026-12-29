@@ -18,7 +18,15 @@ export const cases = [
   [3769, "ui226", "ui227", "Menu scroll under a stationary pointer"],
   [3236, "ui203", "ui204", "Filter into a virtual combobox"],
   [3791, "ui227", "ui228", "Immediate combobox open marker"],
+  [3796, "ui228", "ui229", "Touch scroll in a second dialog"],
 ] as const;
+
+type Engine = "chromium" | "firefox" | "webkit";
+
+export function casesFor(browser: Engine) {
+  return cases.filter(([id]) => id !== 3796 || browser === "chromium");
+}
+
 assert.equal(new Set(cases.map(([id]) => id)).size, cases.length);
 for (const [id, old, next] of cases) {
   const source = candidates.find(candidate => candidate.pr === id);
@@ -36,9 +44,10 @@ export type ReplayEvidence = {
 
 // Count repairs by published change and inventory by control/action. One fix
 // can exercise multiple keys. A manual observation never verifies a repair.
-export function summarizeReplays(rows: readonly ReplayEvidence[]) {
+export function summarizeReplays(rows: readonly ReplayEvidence[], browser: Engine = "chromium") {
+  const expected = casesFor(browser);
   const ids = new Set(rows.map(row => row.id));
-  assert.ok(rows.length === cases.length && ids.size === cases.length && cases.every(([id]) => ids.has(id)),
+  assert.ok(rows.length === expected.length && ids.size === expected.length && expected.every(([id]) => ids.has(id)),
     "Every published case needs exactly one result");
   for (const row of rows) {
     const verified = row.status === "verified-repair";

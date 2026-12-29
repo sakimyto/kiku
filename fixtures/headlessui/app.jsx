@@ -68,6 +68,27 @@ function ChildPanel() {
   );
 }
 
+function SiblingDialogs() {
+  const [first, showFirst] = useState(false);
+  const [second, showSecond] = useState(false);
+  return (
+    <>
+      <button id="start" aria-haspopup="dialog" onClick={() => showFirst(true)}>Open</button>
+      <Dialog open={first} onClose={showFirst} style={{ inset: 0 }}>
+        <Dialog.Panel>
+          <button id="second" aria-haspopup="dialog" onClick={() => showSecond(true)}>Next</button>
+        </Dialog.Panel>
+      </Dialog>
+      <Dialog open={second} onClose={showSecond} style={{ inset: 0 }}>
+        <Dialog.Panel id="scroll" style={{ height: "100%", overflowY: "auto" }}>
+          <button>Top</button>
+          <div style={{ height: 2400 }}>Scroll here</div>
+        </Dialog.Panel>
+      </Dialog>
+    </>
+  );
+}
+
 function App() {
   const opener = React.useRef(null);
   const [show, set] = useState(false);
@@ -80,7 +101,9 @@ function App() {
   return (
     <main>
       <button id="before">Before</button>
-      {id === 3239 ? (
+      {id === 3796 ? (
+        <SiblingDialogs />
+      ) : id === 3239 ? (
         <Popover>
           <Popover.Button id="start">Browse</Popover.Button>
           <Popover.Panel id="panel" portal>
