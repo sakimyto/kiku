@@ -62,6 +62,27 @@ test("the CLI rejects a real Bun skip and accepts a passing run", () => {
 });
 
 const gate = "CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts";
+
+test("CI keeps browser replays and site verification off the full suite's time budget", () => {
+  const source = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  type Job = { steps: { run?: string; if?: string; "continue-on-error"?: boolean }[] };
+  const { jobs } = Bun.YAML.parse(source) as { jobs: Record<string, Job> };
+  const commands = (job: string) => jobs[job]!.steps
+    .filter(step => !step.if && !step["continue-on-error"])
+    .flatMap(step => step.run?.split("\n") ?? []);
+  const browser = commands("cross-engine");
+  const verify = commands("verify");
+  const build = browser.indexOf("bun run build");
+  const install = browser.indexOf("npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund");
+  expect(build).toBeGreaterThanOrEqual(0);
+  expect(install).toBeGreaterThan(build);
+  for (const command of ["bun run bench:upstream", "bun run bench:upstream firefox", "bun run bench:upstream webkit",
+    "bun run bench:tabs", "bun run site:build"]) {
+    expect(browser.indexOf(command), command).toBeGreaterThan(install);
+    expect(verify).not.toContain(command);
+  }
+});
+
 for (const workflow of ["ci", "release"]) {
   test(`${workflow} verifies the full suite with all engines and no skips`, () => {
     const source = readFileSync(new URL(`../.github/workflows/${workflow}.yml`, import.meta.url), "utf8");

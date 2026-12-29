@@ -13032,17 +13032,19 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       if (performance.now() > capDue) observedOpenAfterCap = true;
     });
     let capTimer;
-    let capRaf;
     let capAnim;
-    // Sample before the widget's next frame can dismiss an overdue overlay.
-    const watchCapFrame = () => {
-      capRaf = undefined;
-      if (panelState.capSnapshot) return;
-      if (performance.now() > capDue) {
-        if (open()) panelState.finalizeCapSnapshot();
-        return;
-      }
-      capRaf = requestAnimationFrame(watchCapFrame);
+    let stopped = false;
+    const watchCapFrames = () => {
+      const sample = () => {
+        if (stopped) return;
+        if (performance.now() > capDue) {
+          if (open()) panelState.finalizeCapSnapshot();
+          return;
+        }
+        frame = requestAnimationFrame(sample);
+      };
+      let frame = requestAnimationFrame(sample);
+      return () => cancelAnimationFrame(frame);
     };
     if (panelState.pressedAt != null && typeof Animation === "function" &&
         typeof KeyframeEffect === "function" && document.timeline) {
@@ -13050,18 +13052,26 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
         capAnim = new Animation(new KeyframeEffect(null, null, 350.5), document.timeline);
         capAnim.startTime = panelState.pressedAt;
         capAnim.finished.then(() => {
-          if (!panelState.capSnapshot && performance.now() > capDue && open()) panelState.finalizeCapSnapshot();
+          if (!stopped && performance.now() > capDue && open()) panelState.finalizeCapSnapshot();
         }, () => {});
       } catch {
         capAnim = undefined;
       }
     }
+    // Sample before the widget can dismiss on a frame, and again after its key
+    // handler's frame callbacks. A stall can cross the cap between the two,
+    // then animation.finished can dismiss before the next frame or timer.
+    const stopEarly = watchCapFrames();
+    let stopLate;
+    const lateStart = setTimeout(() => { if (!stopped) stopLate = watchCapFrames(); }, 0);
     panelState.stopCapObserver = () => {
+      stopped = true;
       mutations.disconnect();
       stopPopover();
       clearTimeout(capTimer);
-      if (capRaf !== undefined) cancelAnimationFrame(capRaf);
-      capRaf = undefined;
+      clearTimeout(lateStart);
+      stopEarly();
+      stopLate?.();
       if (capAnim) {
         try { capAnim.cancel(); } catch {}
         capAnim = undefined;
@@ -13085,8 +13095,9 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       panelState.capSnapshot = snapshot;
       return snapshot;
     };
-    capRaf = requestAnimationFrame(watchCapFrame);
-    capTimer = setTimeout(panelState.finalizeCapSnapshot, Math.max(0, Math.ceil(capDue - performance.now())));
+    capTimer = setTimeout(() => {
+      if (!stopped) panelState.finalizeCapSnapshot();
+    }, Math.max(0, Math.ceil(capDue - performance.now())));
   }
 
   function resetBorderlineScan() {

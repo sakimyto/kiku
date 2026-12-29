@@ -63,15 +63,6 @@ jobs:
       - name: Reconstruct MCP repairs and check token budgets
         run: bun run bench:finding-changes
 
-      - name: Replay published UI regressions in Chromium
-        run: |
-          npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
-          bun run bench:upstream
-          bun run bench:tabs
-
-      - name: Build and self-verify kiku.sakimyto.com site
-        run: bun run site:build
-
       - name: Verify Node.js ESM package surface
         run: node --input-type=module -e 'import { parseContractBoundary, emitContractCss, runStaticCheck } from "./dist/index.js"; if (!parseContractBoundary || !emitContractCss || !runStaticCheck) process.exit(1);'
 
@@ -178,8 +169,13 @@ jobs:
       - run: bun run build
       - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/combobox-editing.test.ts tests/tab-activation.test.ts
       - run: CI_ALL_ENGINES=1 bun run scripts/audit/verify-zero-skips.ts tests/cross-engine.test.ts tests/controlled-modal.test.ts tests/css-focus.test.ts tests/menu-tab.test.ts tests/listbox-reopen.test.ts tests/ancestor-clipping.test.ts
-      - name: Replay published UI regressions in Firefox and WebKit
+      - name: Replay published UI regressions in Chromium, Firefox and WebKit
         run: |
           npm ci --prefix fixtures/headlessui --ignore-scripts --no-audit --no-fund
+          bun run bench:upstream
+          bun run bench:tabs
           bun run bench:upstream firefox
           bun run bench:upstream webkit
+
+      - name: Build and self-verify kiku.sakimyto.com site
+        run: bun run site:build
