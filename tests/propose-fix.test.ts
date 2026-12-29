@@ -477,6 +477,92 @@ describe("native button conversion context", () => {
   });
 });
 
+describe("keyboard patch context", () => {
+  const button = '<div id="target-el" role="button">Save</div>';
+  const listbox = '<div id="lst" role="listbox" inert>';
+  const convert = makeViolation("KEYBOARD_NAV_BROKEN", { measured: { key: "Enter/Space", role: "button", tag: "div" } });
+  const removeInert = makeViolation("KEYBOARD_NAV_BROKEN", {
+    target: { selector: "#lst", role: "listbox", textPreview: "Opts", sourceHint: null, classes: [] },
+    measured: { key: "Tab", role: "listbox", inert: 1 },
+  });
+
+  for (const [ext, prefix, suffix] of [
+    ["tsx", '<><input accept="image/*" /><button>{/* c */}', "</button></>"],
+    ["tsx", '<><input accept="image/*" /><a>{/* c */}', "</a></>"],
+    ["tsx", 'const glob = "src/*"; const view = <button>{/* c */}', "</button>"],
+    ["tsx", "// src/*\nconst view = <button>{/* c */}", "</button>"],
+    ["tsx", 'const marker = "<!--"; const view = <button>{"-->"}', "</button>"],
+    ["tsx", '<button>{"</button>"}', "</button>"],
+    ["html", "<a href=/docs/>", "</a>"],
+    ["html", "<button />", "</button>"],
+    ["html", '<input accept="image/*"><button><style>/* c */</style>', "</button>"],
+  ] as const) {
+    test(`refuses a nested button after ${prefix}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: `Card.${ext}`, line: prefix.split("\n").length + 1,
+        sourceText: [prefix, button, suffix].join("\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const [ext, prefix, suffix] of [
+    ["tsx", '<><input accept="image/*" />\n', "\n</>"],
+    ["tsx", "function f<A>(x: A) { return x; }\r\nconst view = (\n", "\r\n);"],
+    ["jsx", "<><button>Other</button><a>Link</a>\r\n", "\r\n</>"],
+    ["html", '<input accept="image/*"><button>Other</button><a>Link</a>\n', ""],
+    ["html", `<div title='> <a>' data-note="<button>"></div><STYLE>/* <a> */</STYLE >\n`, ""],
+  ] as const) {
+    test(`allows a sibling after ${prefix.trim()}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: `Card.${ext}`, line: prefix.split("\n").length,
+        sourceText: prefix + "  " + button + suffix,
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(prefix + '  <button type="button" id="target-el">Save</button>' + suffix);
+    });
+  }
+
+  test("preserves an inline JSX click handler when converting the button", () => {
+    const result = proposeRuntimeFixFromText({
+      violation: convert, filePath: "Card.tsx", line: 1,
+      sourceText: '<div id="target-el" role="button" onClick={() => setOpen(true)}>Save</div>',
+    });
+    expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+    expect(result.updatedSource).toBe('<button type="button" id="target-el" onClick={() => setOpen(true)}>Save</button>');
+  });
+
+  for (const [ext, open, close] of [
+    ["tsx", "<>{/*", "*/}</>"], ["html", "<!--", "-->"],
+    ["tsx", "const example = `", "`;"], ["jsx", "/*", "*/"],
+    ["html", "<script>", "</script>"], ["html", "<STYLE>", "</style>"],
+    ["html", "<textarea>", "</textarea>"], ["html", "<title>", "</title>"],
+    ["html", "<div title='", "'></div>"],
+  ] as const) {
+    test(`keeps inert on listbox text inside ${open}`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: removeInert, filePath: `Options.${ext}`, line: 2,
+        sourceText: [open, listbox, "</div>", close].join("\r\n"),
+      });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  for (const [ext, prefix, tab] of [
+    ["tsx", "const view = (", "tabIndex={0}"],
+    ["html", '<script>"<button>"</script><!-- example -->', 'tabindex="0"'],
+  ] as const) {
+    test(`removes inert from a real CRLF listbox in ${ext}`, () => {
+      const sourceText = `${prefix}\r\n  <ul id="lst" role="listbox" ${tab} inert>\r\n  </ul>\r\n${ext === "tsx" ? ");" : ""}`;
+      const result = proposeRuntimeFixFromText({ violation: removeInert, filePath: `Options.${ext}`, line: 2, sourceText });
+      expect(result.proposal).toMatchObject({ applied: false, patchAvailable: true });
+      expect(result.updatedSource).toBe(sourceText.replace(" inert>", ">"));
+    });
+  }
+});
+
 test("listbox proposals preserve zero tab stops and reject unrelated attributes or evidence", () => {
   const propose = (sourceText: string, code: OracleViolation["code"] = "KEYBOARD_NAV_BROKEN") =>
     proposeRuntimeFixFromText({

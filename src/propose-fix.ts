@@ -1,3 +1,4 @@
+import ts from "typescript";
 import { interactionRepair } from "./root-causes.ts";
 import type { OracleViolation } from "./types.ts";
 
@@ -456,7 +457,7 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
   } else if (!["div", "ul", "ol"].includes(tag.tag)) return null;
 
   const attrs = new Map<string, string | undefined>();
-  const attr = /\s+([\w-]+)(?:\s*=\s*("[^"<>{}]*"|'[^'<>{}]*'|\{(?:0|[a-zA-Z_$][\w$]*)\}))?/y;
+  const attr = /\s+([\w-]+)(?:\s*=\s*("[^"<>{}]*"|'[^'<>{}]*'|\{[^{}]*\}))?/y;
   let offset = tag.nameEnd - tag.start;
   let remove: [number, number] | undefined;
   while (offset < tag.raw.length - 1) {
@@ -469,7 +470,7 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
     if (name === "inert" && listbox && value === undefined) {
       remove = [offset, attr.lastIndex];
     } else if (name === "onClick" && button && isJsx) {
-      if (!value?.startsWith("{") || value === "{0}") return null;
+      if (!value || !/^\{(?:[a-zA-Z_$][\w$]*|\(\s*\)\s*=>\s*[a-zA-Z_$][\w$]*\(\s*(?:true|false)?\s*\))\}$/.test(value)) return null;
     } else if (name === (isJsx ? "tabIndex" : "tabindex")) {
       if (value !== '"0"' && value !== "'0'" && !(isJsx && value === "{0}")) return null;
     } else {
@@ -492,36 +493,84 @@ function patchKeyboardTag(v: OracleViolation, text: string, tag: OpeningTagSpan,
     tail.replace(end, "</button>");
 }
 
-function unsafeButtonContext(prefix: string): boolean {
+function safeHtmlContext(prefix: string, isButton: boolean): boolean {
   const ancestors: string[] = [];
-  const token = /\/\*|<!--|<(\/?)(button|a)(?=[\s/>])/gi;
-  let match: RegExpExecArray | null;
-  while ((match = token.exec(prefix))) {
-    if (!match[2]) {
-      const closer = match[0] === "/*" ? "*/" : "-->";
-      const end = prefix.indexOf(closer, token.lastIndex);
-      if (end < 0) return true;
-      token.lastIndex = end + closer.length;
+  const tag = /<(\/?)([a-z][^\s/>]*|!doctype)(?=[\s/>])/iy;
+  const attribute = /[^\s"'=<>`/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/y;
+  let offset = 0;
+  while ((offset = prefix.indexOf("<", offset)) !== -1) {
+    if (prefix.startsWith("<!--", offset)) {
+      const end = prefix.indexOf("-->", offset + 4);
+      if (end < 0) return false;
+      offset = end + 3;
       continue;
     }
-    const end = findTagClose(prefix, token.lastIndex);
-    if (end === prefix.length) return true;
-    token.lastIndex = end + 1;
-    const tag = match[2].toLowerCase();
-    if (match[1]) {
-      if (ancestors.pop() !== tag) return true;
-    } else if (prefix[end - 1] !== "/") {
-      ancestors.push(tag);
+
+    tag.lastIndex = offset;
+    const match = tag.exec(prefix);
+    if (!match) {
+      offset++;
+      continue;
+    }
+    const name = match[2]!.toLowerCase();
+    offset = tag.lastIndex;
+    // A slash can end an unquoted value. Even a separate slash never closes a non-void HTML element.
+    while (offset < prefix.length && prefix[offset] !== ">") {
+      if (/\s/.test(prefix[offset]!) || prefix[offset] === "/") {
+        offset++;
+        continue;
+      }
+      attribute.lastIndex = offset;
+      if (!attribute.test(prefix)) return false;
+      offset = attribute.lastIndex;
+    }
+    if (offset === prefix.length) return false;
+    offset++;
+
+    if (name === "button" || name === "a") {
+      if (match[1]) {
+        if (ancestors.pop() !== name) return false;
+      } else {
+        ancestors.push(name);
+      }
+    } else if (!match[1] && ["script", "style", "textarea", "title"].includes(name)) {
+      const close = new RegExp(`</${name}\\s*>`, "ig");
+      close.lastIndex = offset;
+      if (!close.test(prefix)) return false;
+      offset = close.lastIndex;
     }
   }
-  return ancestors.length > 0;
+  return !isButton || ancestors.length === 0;
+}
+
+function safeKeyboardContext(
+  sourceText: string, tagStart: number, tagEnd: number, isJsx: boolean, isButton: boolean, filePath: string,
+): boolean {
+  if (!isJsx) return safeHtmlContext(sourceText.slice(0, tagStart), isButton);
+
+  const kind = /\.tsx$/i.test(filePath) ? ts.ScriptKind.TSX : ts.ScriptKind.JSX;
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, kind);
+  function findOpening(node: ts.Node): ts.JsxOpeningElement | undefined {
+    if (node.pos > tagStart || node.end < tagEnd) return;
+    if (ts.isJsxOpeningElement(node) && node.getStart(sf) === tagStart && node.getEnd() === tagEnd) return node;
+    return ts.forEachChild(node, findOpening);
+  }
+  const opening = findOpening(sf);
+  if (!opening) return false;
+  if (!isButton) return true;
+  for (let node: ts.Node = opening.parent; node; node = node.parent) {
+    if (!ts.isJsxElement(node)) continue;
+    const name = node.openingElement.tagName;
+    if (ts.isIdentifier(name) && (name.text === "button" || name.text === "a")) return false;
+  }
+  return true;
 }
 
 function patchLineForViolation(
   violation: OracleViolation,
   text: string,
   isJsx: boolean,
-): { after: string; confidence: "high" | "medium" } | null {
+): { after: string; confidence: "high" | "medium"; keyboardTag?: OpeningTagSpan } | null {
   const targetTag = findTargetOpeningTag(text, violation);
   // Scope edits to the target opening tag whenever any `<` appears in the target block,
   // avoiding cross-element edits on multi-element lines.
@@ -535,8 +584,9 @@ function patchLineForViolation(
 
   switch (violation.code) {
     case "KEYBOARD_NAV_BROKEN": {
-      const after = targetTag && patchKeyboardTag(violation, text, targetTag, isJsx);
-      return after ? { after, confidence: "medium" } : null;
+      if (!targetTag) return null;
+      const after = patchKeyboardTag(violation, text, targetTag, isJsx);
+      return after ? { after, confidence: "medium", keyboardTag: targetTag } : null;
     }
     case "POSITIVE_TABINDEX": {
       const jsxReplaced = scope.replace(/(?<![\w-])tabIndex\s*=\s*\{\s*[+]?0*[1-9]\d*\s*\}/, "tabIndex={0}");
@@ -894,10 +944,17 @@ export function proposeRuntimeFixFromText(options: {
     }
   }
 
-  if (patched && violation.code === "KEYBOARD_NAV_BROKEN" && violation.measured.key === "Enter/Space") {
-    const targetLine = lines[patchStartIdx]!;
-    const prefix = lines.slice(0, patchStartIdx).concat(targetLine.slice(0, targetLine.indexOf("<"))).join(eol);
-    if (unsafeButtonContext(prefix)) patched = null;
+  let keyboardLineStart: number | undefined;
+  if (patched && violation.code === "KEYBOARD_NAV_BROKEN") {
+    keyboardLineStart = 0;
+    for (let i = 0; i < patchStartIdx; i++) {
+      keyboardLineStart = sourceText.indexOf("\n", keyboardLineStart) + 1;
+    }
+    const tag = patched.keyboardTag;
+    if (!tag || !safeKeyboardContext(
+      sourceText, keyboardLineStart + tag.start, keyboardLineStart + tag.end,
+      isJsx, violation.measured.key === "Enter/Space", filePath,
+    )) patched = null;
   }
 
   if (!patched) {
@@ -944,12 +1001,9 @@ export function proposeRuntimeFixFromText(options: {
     };
   }
 
-  const nextLines = [
-    ...lines.slice(0, patchStartIdx),
-    ...afterSlice,
-    ...lines.slice(patchEndIdx + 1),
-  ];
-  const updatedSource = nextLines.join(eol);
+  const updatedSource = keyboardLineStart === undefined
+    ? [...lines.slice(0, patchStartIdx), ...afterSlice, ...lines.slice(patchEndIdx + 1)].join(eol)
+    : sourceText.slice(0, keyboardLineStart) + patched.after + sourceText.slice(keyboardLineStart + beforeLine.length);
   const unifiedDiff = buildUnifiedDiff(filePath, patchStartIdx + 1, beforeSlice, afterSlice);
   const firstChangedRel = beforeSlice.findIndex((l, i) => l !== afterSlice[i]);
   const reportedBefore = firstChangedRel >= 0 ? beforeSlice[firstChangedRel]! : beforeLine;
