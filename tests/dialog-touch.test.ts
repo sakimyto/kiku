@@ -5,19 +5,21 @@ import { formatOraclePretty } from "../src/formatters.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 
-function modal(mode: string, horizontal = false) {
+function modal(mode: string, horizontal = false, extra = "", height = 350) {
   return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-  <style>button{min-width:90px;min-height:48px}dialog{position:fixed;width:260px;height:350px}
+  <style>button{min-width:90px;min-height:48px}dialog{position:fixed;width:260px;height:${height}px}
     #area{overflow:auto;height:210px}#content{${horizontal ? "width:1100px;height:144px" : "height:1100px"}}</style>
   <button id="open" type="button" aria-haspopup="dialog" aria-controls="sheet">Options</button>
   <dialog id="sheet" aria-label="Options"><button type="button" id="close">Close</button>
     <div id="area"><div id="content">private scroll text</div></div>
+    ${extra}
   </dialog>
   <script>
     const mode = ${JSON.stringify(mode)}, sheet = document.getElementById("sheet");
     const area = document.getElementById("area");
     const content = document.getElementById("content");
     if(mode === "short") content.style.height = "100px";
+    if(mode === "nested") content.innerHTML = '<div style="margin-top:120px;height:80px;overflow:auto"><div style="height:400px"></div></div>';
     if(mode === "multiple") {
       area.style.height = "170px";
       const another = document.createElement("div");
@@ -178,6 +180,35 @@ for (const timeoutBudgetMs of [1000, 300]) {
   }, 10_000);
 }
 
+for (const [name, extra, height] of [
+  ["small pre", `<pre style="overflow:auto">${"line".repeat(40)}</pre>`, 350],
+  ["textarea", `<textarea aria-label="Notes" style="height:180px">${"row\n".repeat(40)}</textarea>`, 480],
+  ["slight dialog overflow", "", 240],
+  ["hidden scroller", '<div style="visibility:hidden;height:180px;overflow:auto"><div style="height:900px"></div></div>', 480],
+  ["chip row", `<div style="height:44px;overflow:auto;white-space:nowrap">${"<span>Chip</span>".repeat(20)}</div>`, 350],
+] as const) {
+  test(`unrelated overflow from a ${name} preserves the primary touch scroll check`, async () => {
+    let html = modal("broken", false, extra, height);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }) });
+    const engine = new KikuOracleEngine();
+    const options = { url: server.url.href, emulateIPhone: true, targetSelector: "#open", viewports: ["390x760"] };
+    try {
+      const broken = await engine.verify(options);
+      html = modal("fixed", false, extra, height);
+      const fixed = await engine.verify(options);
+      expect(broken.violations.map(v => v.code)).toEqual(["MODAL_SCROLL_BLOCKED"]);
+      expect(broken.summary).not.toHaveProperty("skippedTouchModalCount");
+      expect(fixed.violations).toEqual([]);
+      expect(fixed.partial).toBe(false);
+      expect(fixed.summary).not.toHaveProperty("skippedTouchModalCount");
+    } finally {
+      await engine.close();
+      server.stop(true);
+    }
+  }, 20_000);
+}
+
 test("ambiguous touch scrolling appears in the report, pretty output and MCP", async () => {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
     return new Response(modal(new URL(req.url).pathname.slice(1)), { headers: { "Content-Type": "text/html" } });
@@ -194,6 +225,9 @@ test("ambiguous touch scrolling appears in the report, pretty output and MCP", a
     const response = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
       params: { name: "kiku_verify", arguments: { ...options, format: "compact" } } }, contract);
     expect(response.result).toMatchObject({ structuredContent: { skippedTouchModals: 1 } });
+    const nested = await engine.verify({ ...options, url: server.url.href + "nested" });
+    expect(nested.summary.skippedTouchModalCount).toBe(1);
+    expect(nested.violations).toEqual([]);
     for (const mode of ["short", "broken", "fixed"]) {
       const result = await engine.verify({ ...options, url: server.url.href + mode });
       expect(result.summary).not.toHaveProperty("skippedTouchModalCount");

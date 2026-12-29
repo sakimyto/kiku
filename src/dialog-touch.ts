@@ -14,24 +14,28 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
     const candidates = [modal, ...modal.querySelectorAll<HTMLElement>("*")];
     const scrollable = (style: string) => style === "auto" || style === "scroll";
     const overflows = (el: Element) => {
+      if (el.matches("input,select,textarea")) return false;
       const style = getComputedStyle(el);
-      return (el.scrollHeight > el.clientHeight + 1 && scrollable(style.overflowY)) ||
-        (el.scrollWidth > el.clientWidth + 1 && scrollable(style.overflowX));
+      return style.visibility === "visible" &&
+        ((el.scrollHeight > el.clientHeight + 1 && scrollable(style.overflowY)) ||
+         (el.scrollWidth > el.clientWidth + 1 && scrollable(style.overflowX)));
     };
     // No overflow is out of scope. A null plan marks an ambiguous gesture.
     const skipped = { plan: null };
     if (candidates.length > 500) return candidates.some(overflows) ? skipped : undefined;
-    const boxes = candidates.filter(overflows);
-    if (!boxes.length) return;
-    if (boxes.length !== 1) return skipped;
     const direction = (el: HTMLElement) => {
+      if (el.matches("input,select,textarea")) return;
+      const style = getComputedStyle(el);
+      if (style.visibility !== "visible") return;
       const dx = el.scrollWidth - el.clientWidth;
       const dy = el.scrollHeight - el.clientHeight;
       if (el.clientHeight < 100 || el.clientWidth < 100) return;
-      if (dy >= 120 && dx <= 1 && el.clientHeight >= 160 && scrollable(getComputedStyle(el).overflowY)) return "y";
-      if (dx >= 120 && dy <= 1 && el.clientWidth >= 160 && scrollable(getComputedStyle(el).overflowX) &&
-          getComputedStyle(el).direction === "ltr") return "x";
+      if (dy >= 120 && dx <= 1 && el.clientHeight >= 160 && scrollable(style.overflowY)) return "y";
+      if (dx >= 120 && dy <= 1 && el.clientWidth >= 160 && scrollable(style.overflowX) &&
+          style.direction === "ltr") return "x";
     };
+    const boxes = candidates.filter(direction);
+    if (boxes.length !== 1) return candidates.some(overflows) ? skipped : undefined;
     const area = boxes[0]!;
     const id = area.id;
     const axis = direction(area);
@@ -49,6 +53,7 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
       '[role="button"],[role="slider"],[role="link"],[aria-roledescription],[data-kiku-ignore],[data-destructive],[aria-busy="true" i],[inert]';
     if (!surface || !area.contains(surface) || surface.closest(unsafe) || offset() !== 0) return skipped;
     for (let el: Element | null = surface; el; el = el.parentElement) {
+      if (el !== area && area.contains(el) && overflows(el)) return skipped;
       const style = getComputedStyle(el);
       if (!["auto", "manipulation", "pan-" + axis].includes(style.touchAction) ||
           style.scrollSnapType !== "none" || style.scrollBehavior !== "auto") return skipped;
