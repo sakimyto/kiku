@@ -95,9 +95,9 @@ export async function probeMenuSibling(page: Page, opener: string, panel: string
       },
       poll(elapsed: number) {
         const result = read();
-        if (result?.broken === false || (elapsed >= 250 && !pending.size)) return { result };
+        if (result?.broken === false) return { result };
         if (original && !moved) moved = appearance(original).some((value, i) => value !== initial[i]);
-        if (elapsed >= 800) return { result: moved ? undefined : result };
+        if (elapsed >= 800) return { result: pending.size && moved ? undefined : result };
       },
       cleanup(secondMenu: boolean) {
         restoreFrames?.();
@@ -139,7 +139,7 @@ export async function probeMenuSibling(page: Page, opener: string, panel: string
       const elapsed = performance.now() - start;
       const sample = await session.evaluate((s, ms) => s?.poll(ms), elapsed);
       if (sample || elapsed >= 800) return sample?.result;
-      await page.waitForTimeout(Math.min(60, (elapsed < 250 ? 250 : 800) - elapsed));
+      await page.waitForTimeout(Math.min(60, 800 - elapsed));
     }
   } catch (error) {
     if (!(error instanceof Error && /Timeout|not attached|not visible/.test(error.message))) throw error;

@@ -15,6 +15,7 @@ function menus(mode: string) {
     ${trigger("first")}${mode === "single" ? "" : trigger("second")}${panel("first")}${panel("second")}
     <script>
     const mode = ${JSON.stringify(mode)};
+    const savedRaf = window.requestAnimationFrame.bind(window);
     const first = document.querySelector("#first"), second = document.querySelector("#second");
     const panel = button => document.getElementById(button.getAttribute("aria-controls"));
     if(mode.startsWith("menuitem")) {
@@ -41,6 +42,27 @@ function menus(mode: string) {
       button.onclick = () => {
         if(button === second && !panel(first).hidden) {
           if(mode === "fixed" || mode === "changed") closeMenu(first);
+          if(mode === "saved-raf" || mode === "interval") {
+            let frames = 24;
+            function fade() {
+              panel(first).style.opacity = String(--frames / 24);
+              if(!frames) {
+                clearInterval(timer);
+                closeMenu(first);
+              } else if(mode === "saved-raf") savedRaf(fade);
+            }
+            const timer = mode === "interval" ? setInterval(fade, 16) : undefined;
+            if(mode === "saved-raf") savedRaf(fade);
+          }
+          if(mode === "handoff") {
+            let frames = 3;
+            requestAnimationFrame(function tick() {
+              if(--frames) requestAnimationFrame(tick);
+              else setTimeout(() => closeMenu(first), 300);
+            });
+          }
+          if(mode === "click-ticker") requestAnimationFrame(function tick() { requestAnimationFrame(tick); });
+          if(mode === "nudge") panel(first).style.transform = "translateX(1px)";
           if(mode.startsWith("raf-")) {
             let frames = Number(mode.slice(4));
             requestAnimationFrame(function tick() {
@@ -102,7 +124,11 @@ test("clicking a sibling menu needs both open panels and a repair on the same pa
   }
 }, 65_000);
 
-for (const mode of ["raf-18", "raf-24", "raf-40", "moving", "ticker", "menuitemradio", "menuitemcheckbox"]) {
+const stillOpen = ["ticker", "click-ticker", "nudge"];
+for (const mode of [
+  "raf-18", "raf-24", "raf-40", "moving", "menuitemradio", "menuitemcheckbox",
+  "saved-raf", "interval", "handoff", ...stillOpen,
+]) {
   test(`sibling menu checks settle and release the next trigger (${mode})`, async () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
       fetch: () => new Response(menus(mode), { headers: { "Content-Type": "text/html" } }) });
@@ -112,7 +138,7 @@ for (const mode of ["raf-18", "raf-24", "raf-40", "moving", "ticker", "menuitemr
       expect(report.partialReasons ?? []).not.toContain("trigger-click-failed");
       expect(report.partial).toBe(false);
       expect(report.violations.map(v => [v.code, v.measured.siblingMenusOpen]))
-        .toEqual(mode === "ticker" ? [["INVALID_ARIA_STATE", 2]] : []);
+        .toEqual(stillOpen.includes(mode) ? [["INVALID_ARIA_STATE", 2]] : []);
     } finally {
       await engine.close();
       server.stop(true);
