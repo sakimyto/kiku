@@ -524,6 +524,51 @@ describe("keyboard patch context", () => {
     });
   }
 
+  for (const [name, prop] of [
+    ["Button", "icon"], ["button", "children"], ["a", "children"],
+    ["A", "icon"], ["UI.Button", "icon"], ["my-control", "slot"],
+  ] as const) {
+    test(`refuses button conversion in a self-closing <${name}> prop`, () => {
+      const result = proposeRuntimeFixFromText({
+        violation: convert, filePath: "Card.tsx", line: 2,
+        sourceText: `<${name} ${prop}={(\n${button}\n)} />`,
+      });
+      expect(result.proposal).toMatchObject({ patchAvailable: false, applied: false });
+      expect(result.updatedSource).toBeNull();
+    });
+  }
+
+  test("allows button conversion in a self-closing <section> prop", () => {
+    const result = proposeRuntimeFixFromText({
+      violation: convert, filePath: "Card.tsx", line: 2,
+      sourceText: `<section header={(\n${button}\n)} />`,
+    });
+    expect(result.proposal).toMatchObject({ patchAvailable: true, applied: false });
+    expect(result.updatedSource).toBe('<section header={(\n<button type="button" id="target-el">Save</button>\n)} />');
+  });
+
+  for (const [name, prop] of [["Button", "icon"], ["button", "children"]] as const) {
+    test(`MCP apply leaves a self-closing <${name}> prop unchanged`, async () => {
+      const source = `<${name} ${prop}={(\n<div id="t" role="button">Save</div>\n)} />`;
+      const dir = mkdtempSync(join(process.cwd(), "kiku-ancestor-"));
+      const file = join(dir, "Card.tsx");
+      const engine = new KikuOracleEngine();
+      engine.getCachedViolation = () => ({ ...convert, target: { ...convert.target, selector: "#t" } });
+      try {
+        writeFileSync(file, source);
+        const response = await handleMcpRequest(engine, {
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "kiku_propose_fix", arguments: { violationId: convert.id, filePath: file, line: 2, apply: true } },
+        });
+        expect(response.result).toMatchObject({ structuredContent: { patchAvailable: false, applied: false } });
+        expect(readFileSync(file, "utf8")).toBe(source);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await engine.close();
+      }
+    });
+  }
+
   for (const [filePath, violation, target] of [
     ["Card.js", convert, '<div id="t" role="button">Save</div>'],
     ["Options.js", removeInert, listbox + "\n</div>"],

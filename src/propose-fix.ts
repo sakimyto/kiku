@@ -585,8 +585,12 @@ function safeKeyboardContext(
   if (!opening) return false;
   if (!isButton) return true;
   for (let node: ts.Node = opening.parent.parent; node; node = node.parent) {
-    if (!ts.isJsxElement(node)) continue;
-    const name = node.openingElement.tagName;
+    const name = ts.isJsxElement(node)
+      ? node.openingElement.tagName
+      : ts.isJsxSelfClosingElement(node)
+        ? node.tagName
+        : undefined;
+    if (!name) continue;
     if (!ts.isIdentifier(name) || !/^[a-z][a-z0-9]*$/.test(name.text) || name.text === "button" || name.text === "a") return false;
   }
   return true;
