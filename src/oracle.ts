@@ -2272,6 +2272,7 @@ export class KikuOracleEngine {
     let maxFocusReturnMs = -1;
     let totalSuppressed = 0;
     let totalSkippedComplexBg = 0;
+    let totalSkippedTouchModals = 0;
     const partialReasons = new Set<string>();
     let observedIgnoreCount = 0;
     let observedAllowOverflowCount = 0;
@@ -2320,7 +2321,7 @@ export class KikuOracleEngine {
       maxFocusReturnMs: -1, findings: [] as OracleViolation[], partialReasons: new Set<string>(),
       checks: new Map<string, boolean>(),
       actions: new Map<string, ActionDetail>(),
-      totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0,
+      totalWidgets: 0, totalStatesExplored: 0, totalSuppressed: 0, totalSkippedComplexBg: 0, totalSkippedTouchModals: 0,
       observedIgnoreCount: 0, observedAllowOverflowCount: 0,
     });
 
@@ -4708,8 +4709,7 @@ export class KikuOracleEngine {
         }
 
         let blockedListbox: RawFinding | undefined;
-        if (isPrimary && depth === 1 && inspection.inertListbox &&
-            remaining() > 850 && await beforeAction("tab-entry")) {
+        if (inspection.inertListbox && remaining() > 850 && (depth > 1 || await beforeAction("tab-entry"))) {
           // Reinspect after opening transitions. Hit testing through an inert
           // wrapper alone can look like an unrelated stacking problem.
           await page.waitForTimeout(250);
@@ -4927,10 +4927,9 @@ export class KikuOracleEngine {
           // An inert listbox cannot receive Arrow or Escape. Without a
           // conclusive Tab observation it cannot retire an earlier failure.
           if (inspection.inertListbox) {
-            if (isPrimary && depth === 1) {
-              partialReasons.add(requiredChecks?.includes(panelCheckKey("listbox-tab"))
-                ? "overlay-recheck-incomplete" : "widget-unavailable");
-            }
+            partialReasons.add(requiredChecks?.includes(panelCheckKey("listbox-tab"))
+              ? "overlay-recheck-incomplete"
+              : remaining() <= 850 ? "budget-exhausted" : "widget-unavailable");
             return;
           }
           // A verified in-flow panel retires its previous popover obligations.
@@ -5122,11 +5121,15 @@ export class KikuOracleEngine {
             }
 
             const expectsTrap = inferredDialog ? inspection.actualModal : w.isModal || inspection.controlledModal;
-            if (phone && inspection.actualModal && inspection.focusInsidePanel && remaining() > 1200) {
-              const touch = await probeDialogTouch(page, inspection.panelSelector, remaining);
+            if (phone && inspection.actualModal && inspection.focusInsidePanel) {
+              const touch = remaining() <= 0
+                ? { status: "budget-exhausted" as const }
+                : await probeDialogTouch(page, inspection.panelSelector, remaining);
               if (!(await onWidgetDocument())) return;
-              if (touch) notePanelCheck("touch-scroll", touch.blocked, panelRole, touch.box);
-              if (touch?.blocked) {
+              if (touch?.status === "budget-exhausted") partialReasons.add("budget-exhausted");
+              if (touch?.status === "skipped") sample.totalSkippedTouchModals++;
+              if (touch?.status === "tested") notePanelCheck("touch-scroll", touch.blocked, panelRole, touch.box);
+              if (touch?.status === "tested" && touch.blocked) {
                 const finding: RawFinding = {
                   code: "MODAL_SCROLL_BLOCKED", severity: "error",
                   target: {
@@ -5465,6 +5468,16 @@ export class KikuOracleEngine {
                   record(finding, vp.label, [...statePath, "Escape", reopen.key, reopen.witnessKey]);
                   await captureEvidence(finding);
                 }
+              } else if (
+                (w.kind === "menu" || w.kind === "combobox") &&
+                inspection.buttonListbox && inspection.focusInsidePanel && inspection.panelSelector &&
+                focus.status === "restored" &&
+                (options.trackActions || requiredChecks?.includes(panelCheckKey("listbox-tab"))) &&
+                remaining() > 800 && (depth > 1 || await beforeAction("cleanup"))
+              ) {
+                const tab = await probeListboxTab(page, w.triggerSelector, inspection.panelSelector, tabKey, true);
+                if (!(await onWidgetDocument())) return;
+                if (tab === "exited") notePanelCheck("listbox-tab", false);
               }
               if (missedReturn) {
                 record(
@@ -6628,6 +6641,7 @@ export class KikuOracleEngine {
           maxFocusReturnMs = Math.max(maxFocusReturnMs, sample.maxFocusReturnMs);
           totalSuppressed += sample.totalSuppressed;
           totalSkippedComplexBg += sample.totalSkippedComplexBg;
+          totalSkippedTouchModals += sample.totalSkippedTouchModals;
           totalWidgets = Math.max(totalWidgets, sample.totalWidgets);
         }
       };
@@ -6931,6 +6945,7 @@ export class KikuOracleEngine {
           ...(maxFocusReturnMs >= 0 && { maxFocusReturnMs }),
           suppressedCount: totalSuppressed,
           skippedComplexBackgroundCount: totalSkippedComplexBg,
+          ...(totalSkippedTouchModals > 0 && { skippedTouchModalCount: totalSkippedTouchModals }),
         },
         violations: sortedViolations,
         ...(rootCauseList.length ? { rootCauses: rootCauseList } : {}),

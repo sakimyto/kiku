@@ -12,8 +12,18 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
         !modal.contains(document.activeElement) || visualViewport?.scale !== 1 ||
         navigator.maxTouchPoints < 1 || String(navigator.platform) !== "iPhone") return;
     const candidates = [modal, ...modal.querySelectorAll<HTMLElement>("*")];
-    if (candidates.length > 500) return;
     const scrollable = (style: string) => style === "auto" || style === "scroll";
+    const overflows = (el: Element) => {
+      const style = getComputedStyle(el);
+      return (el.scrollHeight > el.clientHeight + 1 && scrollable(style.overflowY)) ||
+        (el.scrollWidth > el.clientWidth + 1 && scrollable(style.overflowX));
+    };
+    // No overflow is out of scope. A null plan marks an ambiguous gesture.
+    const skipped = { plan: null };
+    if (candidates.length > 500) return candidates.some(overflows) ? skipped : undefined;
+    const boxes = candidates.filter(overflows);
+    if (!boxes.length) return;
+    if (boxes.length !== 1) return skipped;
     const direction = (el: HTMLElement) => {
       const dx = el.scrollWidth - el.clientWidth;
       const dy = el.scrollHeight - el.clientHeight;
@@ -22,37 +32,33 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
       if (dx >= 120 && dy <= 1 && el.clientWidth >= 160 && scrollable(getComputedStyle(el).overflowX) &&
           getComputedStyle(el).direction === "ltr") return "x";
     };
-    const boxes = candidates.filter(direction);
-    if (boxes.length !== 1) return;
     const area = boxes[0]!;
     const id = area.id;
-    const axis = direction(area)!;
+    const axis = direction(area);
+    if (!axis) return skipped;
     const horizontal = axis === "x";
     const offset = () => horizontal ? area.scrollLeft : area.scrollTop;
     const rect = area.getBoundingClientRect();
     const x = Math.floor(rect.left + area.clientLeft + area.clientWidth / 2 + (horizontal ? 55 : 0));
     const y = Math.floor(rect.top + area.clientTop + area.clientHeight / 2 + (horizontal ? 0 : 55));
     if (x < (horizontal ? 128 : 12) || x > innerWidth - 12 ||
-        y < (horizontal ? 12 : 128) || y > innerHeight - 12) return;
+        y < (horizontal ? 12 : 128) || y > innerHeight - 12) return skipped;
     const hit = () => document.elementFromPoint(x, y);
     const surface = hit();
     const unsafe = 'a,button,label,input,select,textarea,video,audio,canvas,iframe,[contenteditable],[draggable="true"],' +
       '[role="button"],[role="slider"],[role="link"],[aria-roledescription],[data-kiku-ignore],[data-destructive],[aria-busy="true" i],[inert]';
-    if (!surface || !area.contains(surface) || surface.closest(unsafe) || offset() !== 0) return;
+    if (!surface || !area.contains(surface) || surface.closest(unsafe) || offset() !== 0) return skipped;
     for (let el: Element | null = surface; el; el = el.parentElement) {
       const style = getComputedStyle(el);
       if (!["auto", "manipulation", "pan-" + axis].includes(style.touchAction) ||
-          style.scrollSnapType !== "none" || style.scrollBehavior !== "auto") return;
-      if (el !== area && area.contains(el) &&
-          ((el.scrollHeight > el.clientHeight + 1 && scrollable(style.overflowY)) ||
-           (el.scrollWidth > el.clientWidth + 1 && scrollable(style.overflowX)))) return;
+          style.scrollSnapType !== "none" || style.scrollBehavior !== "auto") return skipped;
     }
     const path: number[] = [];
     for (let el = area; el !== modal; el = el.parentElement!) {
       path.unshift(Array.prototype.indexOf.call(el.parentElement!.children, el));
     }
     const box = axis + ":" + (area.id ? "#" + CSS.escape(area.id) : "path:" + path.join("."));
-    if (area.id && document.getElementById(area.id) !== area) return;
+    if (area.id && document.getElementById(area.id) !== area) return skipped;
     const originX = window.scrollX;
     const originY = window.scrollY;
     const height = area.scrollHeight;
@@ -68,7 +74,7 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
         current.height === rect.height && current.width === rect.width &&
         !area.getAnimations({ subtree: true }).length;
     };
-    if (!valid()) return;
+    if (!valid()) return skipped;
     let move: TouchEvent | undefined;
     let wheel: WheelEvent | undefined;
     const touch = (e: TouchEvent) => {
@@ -97,7 +103,10 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
   }, selector);
   try {
     const plan = await session.evaluate(s => s?.plan);
-    if (!plan || remaining() < 1200) return;
+    if (plan === undefined) return;
+    const skipped = { status: "skipped" as const };
+    if (plan === null) return skipped;
+    if (remaining() < 1200) return { status: "budget-exhausted" as const };
     const { x, y, box, axis } = plan;
     const horizontal = axis === "x";
     const client = await page.context().newCDPSession(page);
@@ -118,16 +127,19 @@ export async function probeDialogTouch(page: Page, selector: string, remaining: 
       await client.detach().catch(() => {});
     }
     await page.waitForTimeout(200);
-    const result = await session.evaluate(s => s?.result());
-    if (result === "moved") return { box, axis, blocked: false };
-    if (result !== "control" || remaining() < 500) return;
+    const readResult = () => session.evaluate(s => s?.plan ? s.result() : undefined);
+    const result = await readResult();
+    if (result === "moved") return { status: "tested" as const, box, axis, blocked: false };
+    if (result !== "control") return skipped;
+    if (remaining() < 500) return { status: "budget-exhausted" as const };
     await page.mouse.move(x, y);
-    if (await session.evaluate(s => s?.result()) !== "control") return;
+    if (await readResult() !== "control") return skipped;
     await page.mouse.wheel(horizontal ? 96 : 0, horizontal ? 0 : 96);
     await page.waitForTimeout(220);
-    if (await session.evaluate(s => s?.result()) === "blocked") return { box, axis, blocked: true };
+    if (await readResult() === "blocked") return { status: "tested" as const, box, axis, blocked: true };
+    return skipped;
   } finally {
-    await session.evaluate(s => s?.stop()).catch(() => {});
+    await session.evaluate(s => { if (s?.plan) s.stop(); }).catch(() => {});
     await session.dispose();
   }
 }

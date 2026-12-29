@@ -448,6 +448,7 @@ export interface KikuOracleReport {
     readonly maxFocusReturnMs?: number;
     readonly suppressedCount: number;
     readonly skippedComplexBackgroundCount: number;
+    readonly skippedTouchModalCount?: number;
   };
   readonly violations: readonly OracleViolation[];
   readonly rootCauses?: readonly RootCauseGroup[];

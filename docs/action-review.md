@@ -56,6 +56,8 @@ After editing the page, send only the returned `recheck` handle. The server keep
 
 **Touch scrolls dialog** checks a focused modal with a single eligible scroll area. The oracle drags along the scroll axis. It reports `MODAL_SCROLL_BLOCKED` only if the page cancelled the trusted touch movement, the area stayed still and a wheel moved the same area along that axis. The report includes `measured.axis` and `deviceProfile`. A repair needs a real touch scroll there. A smaller panel without overflow, a different axis or a missing scroll area cannot clear the finding. The probe skips ambiguous gestures such as sliders, snap scrolling and two-axis panning.
 
+For ambiguous gestures, the report counts skipped modals in `summary.skippedTouchModalCount`, shown as `skippedTouchModals` in compact MCP output and `touch scroll skipped (N)` in pretty output. If the budget runs out before the drag or wheel check, the report sets `partial: true` and lists `budget-exhausted` in `partialReasons`.
+
 ## Use it during review
 
 With both builds running, this step uses the built kiku checkout at `./tools/kiku`. Pin the checkout to a trusted revision, install its dependencies and build it there first. Use an isolated runner with read-only repository permissions, no production credentials and no access to sensitive services. The action needs no permission to comment on a PR.

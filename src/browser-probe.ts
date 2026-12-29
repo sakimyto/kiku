@@ -4718,8 +4718,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       // An unmounted portal can leave an older dialog as the first match.
       // Explicit targets above still resolve even if they were already open.
       const prior = priorDialogs.get(trigger);
-      const opened = root => Array.from(root.querySelectorAll(dialogSel)).find(el => !prior?.has(el));
-      const openDialog = (idRoot !== document && opened(idRoot)) || opened(document);
+      const openDialog = visibleDialogs(idRoot).find(el => el.matches(dialogSel) && !prior?.has(el));
       if (openDialog) {
         const positioner = openDialog.closest('[data-slot="positioner"]') || openDialog;
         return { panel: openDialog, positioner };

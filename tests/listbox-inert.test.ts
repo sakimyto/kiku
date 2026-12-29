@@ -17,7 +17,7 @@ function picker(mode: string) {
       const next = document.querySelector("#next"), group = document.querySelector("#group");
       const show = () => {
         panel.hidden = false; start.setAttribute("aria-expanded", "true");
-        group.inert = ["broken", "busy", "transition"].includes(mode);
+        group.inert = ["broken", "busy", "transition"].includes(mode) || (mode === "mobile" && innerWidth < 600);
         if (mode === "busy") panel.setAttribute("aria-busy", "true");
         if (mode === "covered") document.getElementById("cover").hidden = false;
         if (mode === "transition") setTimeout(() => { group.inert = false; panel.focus() }, 130);
@@ -32,7 +32,7 @@ function picker(mode: string) {
         if (mode !== "no-reopen" && e.key.startsWith("Arrow")) { e.preventDefault(); show() }
       };
       panel.onkeydown = e => {
-        if (e.key === "Escape") close();
+        if (e.key === "Escape") { e.preventDefault(); close() }
         if (e.key === "ArrowDown") { e.preventDefault(); panel.setAttribute("aria-activedescendant","second"); }
         if (e.key === "Tab") { e.preventDefault(); if (mode !== "stuck") { close(); next.focus() } }
       };
@@ -114,9 +114,62 @@ test("a listbox blocked by inert needs a real Tab from the focused options to re
     html = picker("broken");
     const both = await check("/both", ["900x700", "390x760"]);
     expect(both.partial).toBe(false);
+    expect(both.violations[0]?.viewport).toBe("900x700,390x760");
     expect(both.violations.map(v => v.code)).toEqual(["KEYBOARD_NAV_BROKEN"]);
   } finally {
     server.stop(true);
     await engine.close();
   }
 }, 45_000);
+
+for (const initial of ["mobile", "broken"]) {
+  test(`a ${initial} inert listbox needs a successful Tab at every affected width`, async () => {
+    let html = picker(initial);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }) });
+    const engine = new KikuOracleEngine();
+    const check = () => engine.verify({ url: server.url.href, targetSelector: "#open" });
+    try {
+      const first = await check();
+      expect(first.partial).toBe(false);
+      expect(first.violations.map(v => v.code)).toEqual(["KEYBOARD_NAV_BROKEN"]);
+      const { id, viewport } = first.violations[0]!;
+      expect(viewport).toBe(initial === "mobile" ? "375x812" : "1280x800,375x812");
+      html = picker(initial === "mobile" ? "fixed" : "mobile");
+      const after = await check();
+      expect(after.partial).toBe(false);
+      if (initial === "mobile") {
+        expect(after.violations).toEqual([]);
+        expect(after.delta).toEqual({ fixed: [id], remaining: [], newlyIntroduced: [] });
+      } else {
+        expect(after.violations.map(v => v.viewport)).toEqual(["375x812"]);
+        expect(after.delta).toEqual({ fixed: [], remaining: [id], newlyIntroduced: [] });
+      }
+    } finally {
+      server.stop(true);
+      await engine.close();
+    }
+  }, 20_000);
+}
+
+test("an inconclusive inert listbox inside a modal cannot silently pass", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const html = picker(new URL(req.url).pathname.slice(1))
+      .replace("<button", '<button id="launch" aria-haspopup="dialog" onclick="sheet.showModal()">Launch</button><dialog id="sheet"><button')
+      .replace("<script>", "</dialog><script>");
+    return new Response(html, { headers: { "Content-Type": "text/html" } });
+  } });
+  const engine = new KikuOracleEngine();
+  const check = (mode: string) => engine.verify({ url: server.url.href + mode, targetSelector: "#launch", viewports: ["900x700"] });
+  try {
+    const broken = await check("broken");
+    expect(broken.partial).toBe(true);
+    expect(broken.partialReasons).toContain("widget-unavailable");
+    const fixed = await check("fixed");
+    expect(fixed.partial).toBe(false);
+    expect(fixed.violations).toEqual([]);
+  } finally {
+    server.stop(true);
+    await engine.close();
+  }
+}, 15_000);

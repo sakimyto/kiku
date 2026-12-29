@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { KikuOracleEngine } from "../src/oracle.ts";
 import { prepareActionReview, reviewActions } from "../src/action-review.ts";
+import { formatOraclePretty } from "../src/formatters.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { parseContractBoundary } from "../src/contract.ts";
 
@@ -17,6 +18,14 @@ function modal(mode: string, horizontal = false) {
     const area = document.getElementById("area");
     const content = document.getElementById("content");
     if(mode === "short") content.style.height = "100px";
+    if(mode === "multiple") {
+      area.style.height = "170px";
+      const another = document.createElement("div");
+      another.style.cssText = "height:170px;overflow:auto";
+      another.innerHTML = '<div style="height:900px"></div>';
+      sheet.style.height = "420px";
+      sheet.append(another);
+    }
     if(mode === "busy") area.setAttribute("aria-busy","true");
     if(mode === "drag") content.setAttribute("draggable", "true");
     if(mode === "snap") area.style.scrollSnapType = "y mandatory";
@@ -150,3 +159,47 @@ test("a horizontal drag needs its own positive wheel control and a repair on the
     server.stop(true);
   }
 }, 50_000);
+
+for (const timeoutBudgetMs of [1000, 300]) {
+  test(`a ${timeoutBudgetMs}ms touch budget cannot silently pass a blocked modal`, async () => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response(modal("broken"), { headers: { "Content-Type": "text/html" } }) });
+    const engine = new KikuOracleEngine();
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const report = await engine.verify({ url: server.url.href, emulateIPhone: true, targetSelector: "#open", timeoutBudgetMs });
+        expect(report.partial).toBe(true);
+        expect(report.partialReasons).toContain("budget-exhausted");
+      }
+    } finally {
+      await engine.close();
+      server.stop(true);
+    }
+  }, 10_000);
+}
+
+test("ambiguous touch scrolling appears in the report, pretty output and MCP", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    return new Response(modal(new URL(req.url).pathname.slice(1)), { headers: { "Content-Type": "text/html" } });
+  } });
+  const engine = new KikuOracleEngine();
+  const options = { url: server.url.href + "multiple", emulateIPhone: true };
+  try {
+    const report = await engine.verify(options);
+    expect(report.partial).toBe(false);
+    expect(report.violations).toEqual([]);
+    expect(report.summary.skippedTouchModalCount).toBe(1);
+    expect(formatOraclePretty(report)).toContain("touch scroll skipped (1)");
+    const contract = await parseContractBoundary({ contractInput: { extends: "minimal" } });
+    const response = await handleMcpRequest(engine, { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "kiku_verify", arguments: { ...options, format: "compact" } } }, contract);
+    expect(response.result).toMatchObject({ structuredContent: { skippedTouchModals: 1 } });
+    for (const mode of ["short", "broken", "fixed"]) {
+      const result = await engine.verify({ ...options, url: server.url.href + mode });
+      expect(result.summary).not.toHaveProperty("skippedTouchModalCount");
+    }
+  } finally {
+    await engine.close();
+    server.stop(true);
+  }
+}, 20_000);
