@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseContractBoundary } from "./contract.ts";
 import { resolveProjectSources } from "./project-sources.ts";
+import { interactionRepair } from "./root-causes.ts";
 import {
   canonicalPath,
   collectSources,
@@ -13,7 +14,7 @@ import {
   isWithin,
 } from "./source-walker.ts";
 import { runStaticCheck } from "./static-check.ts";
-import type { BrowserEngine, OracleViolation, StaticDiagnostic } from "./types.ts";
+import type { BrowserEngine, KikuOracleReport, OracleViolation, StaticDiagnostic } from "./types.ts";
 import { KIKU_PACKAGE_NAME } from "./version.ts";
 
 export type HarnessClient = "claude" | "cursor" | "codex";
@@ -66,6 +67,7 @@ export interface EvaluateAgentHookOptions {
   readonly budgetMs?: number;
   readonly maxLoops?: number;
   readonly browser?: BrowserEngine;
+  readonly emulateIPhone?: boolean;
 }
 
 export interface HookEvaluationResult {
@@ -139,6 +141,17 @@ export function validateLoopbackHarnessUrl(raw: string): string {
     throw new Error(`Harness --url contains unsupported characters: ${normalized}`);
   }
   return normalized;
+}
+
+export function validateHookLiveOptions(
+  { event, url, browser, emulateIPhone }: Pick<EvaluateAgentHookOptions, "event" | "url" | "browser" | "emulateIPhone">
+): string | undefined {
+  if (emulateIPhone && (event !== "stop" || !url || (browser !== undefined && browser !== "chromium"))) {
+    throw new Error("hook --emulate-iphone requires the stop event, a loopback --url and Chromium");
+  }
+  if (url === undefined) return undefined;
+  if (event !== "stop") throw new Error("hook --url is only supported with the stop event");
+  return validateLoopbackHarnessUrl(url);
 }
 
 /** Build the deterministic CLI command string installed into agent hook configs. */
@@ -867,9 +880,8 @@ function formatStaticErrorLine(d: StaticDiagnostic, cwd: string): string {
 
 function formatLiveErrorLine(v: OracleViolation): string {
   const where = v.target.sourceHint ?? v.target.selector;
-  const action = v.fixHint.suggestedActions[0]
-    ? ` -> ${truncateInline(v.fixHint.suggestedActions[0], 100)}`
-    : "";
+  const repair = interactionRepair(v) || v.fixHint.suggestedActions[0];
+  const action = repair ? ` -> ${truncateInline(repair, 140)}` : "";
   const steps = v.statePath.length ? ` [steps: ${truncateInline(v.statePath.join(" -> "), 60)}]` : "";
   return `- [live] ${v.code} (${v.viewport})${steps} ${truncateInline(where, 60)}: ${truncateInline(v.fixHint.cause, 120)}${action}`;
 }
@@ -877,7 +889,7 @@ function formatLiveErrorLine(v: OracleViolation): string {
 export function formatHookFeedback(
   staticErrors: readonly StaticDiagnostic[],
   liveErrors: readonly OracleViolation[],
-  options: { readonly cwd: string; readonly url?: string; readonly maxChars?: number }
+  options: { readonly cwd: string; readonly url?: string; readonly emulateIPhone?: boolean; readonly maxChars?: number }
 ): string {
   const maxChars = options.maxChars ?? MAX_HOOK_FEEDBACK_CHARS;
   const sortedStatic = [...staticErrors].sort(
@@ -906,8 +918,12 @@ export function formatHookFeedback(
   }
 
   const header = `kiku verification failed (${sortedStatic.length} static, ${sortedLive.length} live error(s)):`;
-  const footer = sortedLive.length > 0 && options.url
-    ? `Recheck: kiku verify "${options.url}" --block-mutations always --format compact`
+  const touch = options.emulateIPhone || sortedLive.some(v =>
+    v.code === "MODAL_SCROLL_BLOCKED" ||
+    (v.code === "INVALID_ARIA_STATE" && (v.measured.key === "touch" || v.measured.touchClosed))
+  );
+  const footer = (sortedLive.length > 0 || touch) && options.url
+    ? `Recheck: kiku verify "${options.url}"${touch ? " --emulate-iphone" : ""} --block-mutations always --format compact`
     : "Recheck: npx @sakimyto/kiku check --format pretty";
   const lines = [
     ...sortedStatic.slice(0, takeStatic).map((d) => formatStaticErrorLine(d, options.cwd)),
@@ -922,6 +938,22 @@ export function formatHookFeedback(
     if (!lines.length) return tail.length <= maxChars ? tail : footer.slice(0, maxChars);
     lines.pop();
   }
+}
+
+function liveProbeNote(report: KikuOracleReport, emulateIPhone = false): string | undefined {
+  const notes: string[] = [];
+  if (report.partial) {
+    const reasons = truncateInline([...new Set(report.partialReasons)].sort().join(", "), 150);
+    notes.push(reasons ? `partial verification (${reasons})` : "partial verification");
+  }
+  if (emulateIPhone) {
+    const { skippedTouchModalCount, skippedTouchModals }: KikuOracleReport["summary"] & {
+      readonly skippedTouchModals?: number;
+    } = report.summary;
+    const skipped = skippedTouchModalCount ?? skippedTouchModals ?? 0;
+    if (skipped > 0) notes.push(`touch scroll skipped (${skipped})`);
+  }
+  return notes.length ? `kiku hook: ${notes.join(". ")}.` : undefined;
 }
 
 function checkStopLoopGuard(
@@ -950,6 +982,7 @@ function checkStopLoopGuard(
  * using read-only static checks and an optional loopback real-browser oracle on `stop`.
  */
 export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Promise<HookEvaluationResult> {
+  const validatedUrl = validateHookLiveOptions(options);
   if (options.stdinTruncated) {
     return {
       output: {},
@@ -991,14 +1024,6 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
         stderrNote: "kiku hook: invalid JSON payload on stdin; skipping.",
       };
     }
-  }
-
-  let validatedUrl: string | undefined;
-  if (options.url !== undefined) {
-    if (options.event !== "stop") {
-      throw new Error("hook --url is only supported with the stop event");
-    }
-    validatedUrl = validateLoopbackHarnessUrl(options.url);
   }
 
   if (options.event === "stop") {
@@ -1109,13 +1134,14 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
           url: validatedUrl,
           browser: options.browser,
           contract,
-          viewports: ["1280x800", "375x812"],
+          ...(options.emulateIPhone ? { emulateIPhone: true } : { viewports: ["1280x800", "375x812"] }),
           blockMutations: "always",
           allowRedirects: true,
           loopbackOnly: true,
           timeoutBudgetMs: options.budgetMs ?? 10000,
         });
         liveErrors = report.violations.filter((v) => v.severity === "error");
+        stderrNote = liveProbeNote(report, options.emulateIPhone);
       } catch (err) {
         if (!(err instanceof Error)) throw err;
         const msg = err.message;
@@ -1149,6 +1175,7 @@ export async function evaluateAgentHook(options: EvaluateAgentHookOptions): Prom
   const reason = formatHookFeedback(staticErrors, liveErrors, {
     cwd: canonRoot,
     url: validatedUrl,
+    emulateIPhone: options.emulateIPhone,
     maxChars: MAX_HOOK_FEEDBACK_CHARS,
   });
 

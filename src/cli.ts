@@ -46,6 +46,7 @@ import {
   HARNESS_CLIENTS,
   planHarnessFiles,
   readHookStdin,
+  validateHookLiveOptions,
   validateLoopbackHarnessUrl,
   writeHarnessFiles,
   type EvaluateAgentHookOptions,
@@ -700,7 +701,10 @@ const commands: Readonly<Record<string, CommandFlags>> = {
   "probe-size": { target: value, observe: value, "min-height": value, viewport: value, budget: value },
   audit: { ...staticFlags, ...reportFlags, ...liveFlags, url: value, routes: value },
   lsp: contractFlags, mcp: {},
-  hook: { ...staticFlags, target: value, url: value, budget: value, "max-loops": value, browser: liveFlags.browser },
+  hook: {
+    ...staticFlags, target: value, url: value, budget: value, "max-loops": value,
+    browser: liveFlags.browser, "emulate-iphone": bool,
+  },
 };
 
 export const CORE_CLI_COMMANDS = [
@@ -785,13 +789,12 @@ function validateArguments(cmd: string, args: readonly string[]): string[] {
     const event = positionals[1];
     if (positionals.length !== 2 || !HARNESS_CLIENTS.includes(client as HarnessClient) || (event !== "post-edit" && event !== "stop")) {
       throw new Error(
-        "Usage: kiku hook <claude|cursor|codex> <post-edit|stop> [--target dir] [--url <loopback-url>] [--strict-policy] [--include-tests] [--budget ms] [--max-loops n] [--browser chromium|firefox|webkit]"
+        "Usage: kiku hook <claude|cursor|codex> <post-edit|stop> [--target dir] [--url <loopback-url> [--emulate-iphone]] [--strict-policy] [--include-tests] [--budget ms] [--max-loops n] [--browser chromium|firefox|webkit]"
       );
     }
-    if (seen.has("--url")) {
-      if (event !== "stop") throw new Error("hook --url is only supported with the stop event");
-      validateLoopbackHarnessUrl(getFlag(args, "--url")!);
-    }
+    validateHookLiveOptions({
+      event, url: getFlag(args, "--url"), browser: getBrowserFlag(args), emulateIPhone: hasFlag(args, "--emulate-iphone"),
+    });
     if (seen.has("--target") && !existsSync(resolve(process.cwd(), getFlag(args, "--target")!))) {
       throw new Error(`Target does not exist: ${getFlag(args, "--target")}`);
     }
@@ -917,7 +920,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         "  kiku typegen [target] [--out path] [--no-jsx]  [frozen/compat] Generate TypeScript declarations",
         "  kiku context [target] [--format compact|agents|claude|cursor|copilot]  Print contract context",
         "  kiku mcp  Start the JSON-RPC stdio MCP server",
-        "  kiku hook <claude|cursor|codex> <post-edit|stop> [--url <loopback-url>] [--strict-policy]  Evaluate agent lifecycle hooks (JSON on stdout)",
+        "  kiku hook <claude|cursor|codex> <post-edit|stop> [--url <loopback-url> [--emulate-iphone]] [--strict-policy]  Evaluate agent lifecycle hooks (JSON on stdout)",
+        "    Use --emulate-iphone with stop and --url to check touch interactions in Chromium.",
         "  kiku doctor [target] [--strict]  Check the environment and contract",
         "  kiku version (also --version, -v)  Print the installed version",
       ].join("\n")
@@ -2201,6 +2205,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         budgetMs: parsePositiveIntFlag(rest, "--budget", " in milliseconds"),
         maxLoops: parsePositiveIntFlag(rest, "--max-loops", ""),
         browser: getBrowserFlag(rest),
+        emulateIPhone: hasFlag(rest, "--emulate-iphone"),
       };
       const result = await runHookInIsolatedWorker(hookOptions, cwd);
       process.stdout.write(`${JSON.stringify(result.output)}\n`);
