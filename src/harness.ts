@@ -922,7 +922,7 @@ export function formatHookFeedback(
     v.code === "MODAL_SCROLL_BLOCKED" ||
     (v.code === "INVALID_ARIA_STATE" && (v.measured.key === "touch" || v.measured.touchClosed))
   );
-  const footer = (sortedLive.length > 0 || touch) && options.url
+  const footer = sortedLive.length > 0 && options.url
     ? `Recheck: kiku verify "${options.url}"${touch ? " --emulate-iphone" : ""} --block-mutations always --format compact`
     : "Recheck: npx @sakimyto/kiku check --format pretty";
   const lines = [
@@ -947,10 +947,7 @@ function liveProbeNote(report: KikuOracleReport, emulateIPhone = false): string 
     notes.push(reasons ? `partial verification (${reasons})` : "partial verification");
   }
   if (emulateIPhone) {
-    const { skippedTouchModalCount, skippedTouchModals }: KikuOracleReport["summary"] & {
-      readonly skippedTouchModals?: number;
-    } = report.summary;
-    const skipped = skippedTouchModalCount ?? skippedTouchModals ?? 0;
+    const skipped = report.summary.skippedTouchModalCount ?? 0;
     if (skipped > 0) notes.push(`touch scroll skipped (${skipped})`);
   }
   return notes.length ? `kiku hook: ${notes.join(". ")}.` : undefined;

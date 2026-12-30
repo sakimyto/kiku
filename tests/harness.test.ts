@@ -38,6 +38,7 @@ import {
 } from "../src/harness.ts";
 import { detectStack } from "../src/project-stack.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import type { KikuOracleReport } from "../src/types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const CLI_TS = join(ROOT, "src", "cli.ts");
@@ -559,6 +560,14 @@ describe("kiku init --harness & kiku hook", () => {
     });
   }
 
+  test("iPhone feedback recommends check for static errors alone", () => {
+    const feedback = formatHookFeedback([{
+      code: "CONFLICTING_UTILITY", severity: "error", file: join(ROOT, "src", "a.tsx"),
+      line: 1, col: 1, message: "Conflicting display classes flex and block",
+    }], [], { cwd: ROOT, url: "http://localhost:3100", emulateIPhone: true });
+    expect(feedback.split("\n").at(-1)).toBe("Recheck: npx @sakimyto/kiku check --format pretty");
+  });
+
   test("iPhone rechecks follow touch evidence and preserve specific repairs", () => {
     const options = { cwd: ROOT, url: "http://localhost:3100" };
     const error = {
@@ -588,8 +597,8 @@ describe("kiku init --harness & kiku hook", () => {
       const url = server.url.origin;
       const summary = {
         passed: true, errorCount: 0, warningCount: 0, widgetsDiscovered: 0, manifestWidgetsExpected: null,
-        statesExplored: 0, suppressedCount: 0, skippedComplexBackgroundCount: 0, skippedTouchModals: 2,
-      };
+        statesExplored: 0, suppressedCount: 0, skippedComplexBackgroundCount: 0, skippedTouchModalCount: 2,
+      } satisfies KikuOracleReport["summary"];
       const verify = spyOn(KikuOracleEngine.prototype, "verify").mockResolvedValue({
         schemaVersion: "1.0", mode: "route", url, durationMs: 1, summary, violations: [], partial: true,
         partialReasons: ["widget-unavailable", "budget-exhausted", "budget-exhausted", "z".repeat(500)],
@@ -2417,6 +2426,29 @@ describe("kiku init --harness & kiku hook", () => {
       { headers: { "Content-Type": "text/html" } }
     ) });
   }
+
+  test("iPhone stop recommends check for static errors alone on a clean page or offline", async () => {
+    await withTempWorkspace(async (cwd) => {
+      mkdirSync(join(cwd, "src"));
+      writeFileSync(join(cwd, "src", "a.tsx"), 'export const A = () => <div className="flex block">Hi</div>;\n');
+      const server = serveTouchPage("<main>Hi</main>");
+      const args = ["hook", "claude", "stop", "--url", server.url.origin, "--emulate-iphone"];
+      const runHook = () => runCliProcAsync(CLI_TS, args, { cwd, input: "{}" });
+      const online = await runHook().finally(() => server.stop(true));
+      expect(online.stderr.trim()).toBe("");
+      const offline = await runHook();
+      expect(offline.stderr).toContain("is not reachable");
+      for (const result of [online, offline]) {
+        expect(result.status).toBe(0);
+        const output = JSON.parse(result.stdout);
+        expect(output.decision).toBe("block");
+        expect(output.reason).toContain("1 static, 0 live");
+        expect(output.reason).toContain("CONFLICTING_UTILITY");
+        expect(output.reason).toContain("Recheck: npx @sakimyto/kiku check --format pretty");
+        expect(output.reason).not.toContain("kiku verify");
+      }
+    });
+  }, 20_000);
 
   for (const [html, code, repair] of [
     [touchModal, "MODAL_SCROLL_BLOCKED", "Allow native scrolling inside the dialog."],
