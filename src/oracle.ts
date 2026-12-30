@@ -7,15 +7,20 @@ import { BROWSER_PROBE_SCRIPT, differentRoute, DocumentChange, interruptedDocume
 import { contrastRepair, type VariableRatios } from "./contrast-repair.ts";
 import { validateAntiSlopOptions } from "./contract.ts";
 import { type ActionDetail, incompleteRecheck, reportChecks, violationDelta } from "./oracle-delta.ts";
+import type { ActivationResult } from "./activation-state.ts";
 import { probeComboboxEditing } from "./combobox-editing.ts";
+import { probeComboboxExpanded } from "./combobox-expanded.ts";
+import { probeDisabledToggle } from "./disabled-toggle.ts";
 import { probeDialogTouch } from "./dialog-touch.ts";
 import { probeListboxKeyboardOpen } from "./listbox-reopen.ts";
 import { probeListboxTab } from "./listbox-tab.ts";
+import { probeListboxTouch } from "./listbox-touch.ts";
 import { probeMenuSibling } from "./menu-sibling.ts";
 import { probeMenuScroll } from "./menu-scroll.ts";
 import { probeMenuTypeahead } from "./menu-typeahead.ts";
 import { probeMenuTab } from "./menu-tab.ts";
 import { probePopoverTab } from "./popover-tab.ts";
+import { probeInactiveTabPanel } from "./tab-panel.ts";
 import { parseViewport } from "./probe-page.ts";
 import {
   decodePngRgba,
@@ -192,7 +197,7 @@ async function tabBeforeClick({ selector, previousGroup, maxMs }: {
   return probe.getTabSelectionState(selector);
 }
 
-async function pressTabArrow(page: Page, selector: string, before: TabState) {
+async function pressTabArrow(page: Page, selector: string, before: TabState, keepKeyProbe = false) {
   if (before.tabCount < 2 || !before.onTrigger) return;
   // Roving focus can be handed off in a timer after the key event. Don't
   // mistake an unfinished handoff for either a failure or a confirmed repair.
@@ -206,16 +211,15 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
     window.__kikuKeyProbeControl?.("start");
     return {
       received: () => received,
-      stop() {
+      stop(keepKeyProbe: boolean) {
         window.removeEventListener("keydown", capture, true);
-        window.__kikuKeyProbeControl?.("stop");
+        if (!keepKeyProbe) window.__kikuKeyProbeControl?.("stop");
       },
     };
   }, { selector, key: before.key });
-  let after: TabState | undefined;
   try {
     await page.keyboard.press(before.key);
-    after = await delivery.evaluate(async (probe, sel) => {
+    return await delivery.evaluate(async (probe, { selector, before }) => {
       // A driver acknowledgement alone does not prove the key reached this tab.
       const deadline = performance.now() + 150;
       while (!probe.received()) {
@@ -223,22 +227,24 @@ async function pressTabArrow(page: Page, selector: string, before: TabState) {
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
       window.__kikuKeyProbeControl?.("seal");
+      let responded = false;
       do {
         await new Promise(resolve => requestAnimationFrame(resolve));
-        if (window.__kikuKeyProbeControl?.("read").pending === 0)
-          return window.__kikuProbe.getTabSelectionState(sel);
+        const state = window.__kikuProbe.getTabSelectionState(selector);
+        const comparable = state.tabCount >= 2 && before.group === state.group &&
+          before.members === state.members && before.key === state.key;
+        const moved = (state.selectedSig !== "" && before.selectedSig !== state.selectedSig) ||
+          (before.focused >= 0 && state.focused >= 0 && before.focused !== state.focused);
+        if (window.__kikuKeyProbeControl?.("read").pending === 0) return comparable ? moved : undefined;
+        // A timer can undo the move. At the deadline a panel may still be leaving.
+        responded = comparable && moved;
       } while (performance.now() < deadline);
-    }, selector);
+      return responded || undefined;
+    }, { selector, before });
   } finally {
-    await delivery.evaluate(probe => probe.stop()).catch(() => {});
+    await delivery.evaluate((probe, keep) => probe.stop(keep), keepKeyProbe).catch(() => {});
     await delivery.dispose().catch(() => {});
   }
-  if (!after) return;
-  // In manual activation mode only focus moves. A disappearing target or
-  // a different set of enabled tabs cannot demonstrate a successful repair.
-  if (after.tabCount < 2 || before.group !== after.group || before.members !== after.members || before.key !== after.key) return;
-  return (after.selectedSig !== "" && before.selectedSig !== after.selectedSig) ||
-    (before.focused >= 0 && after.focused >= 0 && before.focused !== after.focused);
 }
 
 async function respondsWithoutOtherInput(page: Page, url: string, original: DiscoveredWidgetDto, target?: string) {
@@ -661,6 +667,18 @@ function buildFixHints(
         ],
       };
     case "INVALID_ARIA_STATE":
+      if (measured?.inactivePanelExposed) return { cause, suggestedActions: [
+        "Hide the previous tabpanel with hidden, display: none or aria-hidden before revealing its replacement.",
+      ] };
+      if (measured?.listboxVisible) return { cause, suggestedActions: [
+        "Set aria-expanded on the combobox to true while its listbox is visible, even when the input becomes disabled.",
+      ] };
+      if (measured?.touchClosed) return { cause, suggestedActions: [
+        "Keep the listbox open after a tap. Avoid activating an option under the finger with the same gesture.",
+      ] };
+      if (measured?.disabledChanged) return { cause, suggestedActions: [
+        "Use native disabled or prevent the default click and ignore state changes while aria-disabled is true.",
+      ] };
       if (measured?.siblingMenusOpen) {
         return {
           cause,
@@ -786,6 +804,10 @@ function aggregateMultiRouteDelta(
 }
 
 const panelActionLabels = {
+  "tab-panel": "Arrow hides inactive tabpanel",
+  "combobox-expanded": "Click syncs combobox expanded state",
+  "listbox-touch": "Touch opens listbox",
+  "disabled-toggle": "Click preserves disabled state",
   entry: "Enter dialog",
   backward: "Shift+Tab containment",
   forward: "Tab containment",
@@ -2566,46 +2588,75 @@ export class KikuOracleEngine {
         let runningStartupTimer = false;
         let timerForGet: { id: number; recurring: boolean } | undefined;
         let keyTimerOrigin: number | undefined;
-        // Drain strictly within the timer task's microtask checkpoint so sibling tasks
-        // (setInterval, string-delay setTimeout, rAF, network/input callbacks) never inherit the origin.
-        const clearAfterMicrotasks = (id: number, hops: number) => {
+        let keyFrameOrigin: number | undefined;
+        // Let promise continuations inherit the callback's origin, then clear
+        // it before the browser runs an unrelated callback.
+        const clearAfterMicrotasks = (clear: () => void, hops = 32) => {
           queueMicrotask(() => {
-            if (timerForGet?.id !== id && keyTimerOrigin !== id) return;
-            if (hops > 1) clearAfterMicrotasks(id, hops - 1);
-            else {
-              if (timerForGet?.id === id) timerForGet = undefined;
-              if (keyTimerOrigin === id) keyTimerOrigin = undefined;
-            }
+            if (hops > 1) clearAfterMicrotasks(clear, hops - 1);
+            else clear();
           });
         };
         let pendingStartupGets = 0;
         let pendingTimerGets = 0;
         let keyProbeActive = false;
-        // Sealing ends admission of unrelated work. A pending timer can still
-        // schedule descendants during its callback and microtask checkpoint.
-        const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined;
+        const tracksKeyWork = () => keyProbeActive || keyTimerOrigin !== undefined || keyFrameOrigin !== undefined;
         let keyProbeScheduled = 0;
         const keyProbeTimers = new Set<number>();
         const keyProbeInFlight = new Set<symbol>();
+        const keyProbeFrames = new Set<number>();
+        const keyProbePendingFrames = new Set<number>();
         window.__kikuKeyProbeControl = (action) => {
-          if (action === "start" || action === "stop") keyTimerOrigin = undefined;
-          if (action === "start") {
-            keyProbeActive = true;
-            keyProbeScheduled = 0;
+          if (action === "start" || action === "stop") {
+            keyProbeActive = action === "start";
+            if (keyProbeActive) keyProbeScheduled = 0;
+            keyTimerOrigin = undefined;
+            keyFrameOrigin = undefined;
             keyProbeTimers.clear();
             keyProbeInFlight.clear();
+            keyProbeFrames.clear();
+            keyProbePendingFrames.clear();
           } else if (action === "seal") {
             keyProbeActive = false;
-          } else if (action === "stop") {
-            keyProbeActive = false;
-            keyProbeTimers.clear();
-            keyProbeInFlight.clear();
           }
           return {
             scheduled: keyProbeScheduled,
-            pending: keyProbeTimers.size + keyProbeInFlight.size,
+            pending: keyProbeTimers.size + keyProbeInFlight.size + keyProbePendingFrames.size,
           };
         };
+        // A transition can arm its timer several frames after input. Follow
+        // that chain longer than we let a continuous frame loop delay a probe.
+        const MAX_ORIGIN_RAF_HOPS = 8;
+        const MAX_PENDING_RAF_HOPS = 3;
+        window.requestAnimationFrame = new Proxy(window.requestAnimationFrame, {
+          apply(target, receiver, args) {
+            const [callback] = args;
+            const hop = (keyFrameOrigin ?? 0) + 1;
+            if (!tracksKeyWork() || hop > MAX_ORIGIN_RAF_HOPS || typeof callback !== "function")
+              return Reflect.apply(target, receiver, args);
+            const id: number = Reflect.apply(target, receiver, [function(this: unknown, time: number) {
+              keyProbePendingFrames.delete(id);
+              if (!keyProbeFrames.delete(id)) return Reflect.apply(callback, this, [time]);
+              keyFrameOrigin = hop;
+              try {
+                return Reflect.apply(callback, this, [time]);
+              } finally {
+                clearAfterMicrotasks(() => { keyFrameOrigin = undefined; });
+              }
+            }]);
+            keyProbeScheduled++;
+            keyProbeFrames.add(id);
+            if (hop <= MAX_PENDING_RAF_HOPS) keyProbePendingFrames.add(id);
+            return id;
+          },
+        });
+        window.cancelAnimationFrame = new Proxy(window.cancelAnimationFrame, {
+          apply(target, receiver, args) {
+            keyProbeFrames.delete(args[0]);
+            keyProbePendingFrames.delete(args[0]);
+            return Reflect.apply(target, receiver, args);
+          },
+        });
         // Preserve timer handles and callback arguments through startup, chained timers and rescheduled polls.
         window.setTimeout = new Proxy(window.setTimeout, {
           apply(target, receiver, args) {
@@ -2645,7 +2696,10 @@ export class KikuOracleEngine {
               } finally {
                 if (trackKeyProbe) keyProbeTimers.delete(id);
                 if (trackStartup) runningStartupTimer = false;
-                if (trackStartup || fromKey) clearAfterMicrotasks(id, 32);
+                if (trackStartup || fromKey) clearAfterMicrotasks(() => {
+                  if (timerForGet?.id === id) timerForGet = undefined;
+                  if (keyTimerOrigin === id) keyTimerOrigin = undefined;
+                });
               }
             }, delay, ...rest]);
             if (trackStartup && timer) timers.set(id, timer);
@@ -4019,6 +4073,39 @@ export class KikuOracleEngine {
         const stepLabel = `click(${reviewTarget})`;
         const statePath = [...prefixPath, stepLabel];
 
+        const activation = (
+          action: "tab-panel" | "combobox-expanded" | "listbox-touch" | "disabled-toggle",
+          result: ActivationResult,
+          role: string, key: string, evidence: string, cause: string, path = statePath,
+        ) => {
+          const { broken, target, context } = result;
+          const check = "overlay:" + createHash("sha256").update(JSON.stringify([
+            activeBrowser, vp.label, action, w.triggerSelector, target, context, key,
+          ])).digest("hex").slice(0, 32);
+          // A clean subcheck needs a separate receipt only for action review or a prior failure.
+          if (!broken && !options.trackActions && !requiredChecks?.includes(check)) return;
+          describe(check, panelActionLabels[action], target, context);
+          observation.panelChecks.set(check, broken || observation.panelChecks.get(check) === true);
+          if (broken) record({
+            code: "INVALID_ARIA_STATE", severity: "error",
+            target: { selector: target, role, textPreview: null, sourceHint: w.sourceHint, classes: [] },
+            measured: { key, [evidence]: 1 }, cause,
+          }, vp.label, path);
+        };
+        if (w.kind === "disabled-toggle") {
+          if (isPrimary && depth === 1) {
+            const result = await probeDisabledToggle(page, w.triggerSelector, remaining);
+            if (result.cleanupIncomplete) partialReasons.add("overlay-cleanup-incomplete");
+            if (result.status === "incomplete") partialReasons.add(result.budgetExhausted ? "budget-exhausted" : "disabled-toggle-incomplete");
+            if (result.status === "tested" && await onWidgetDocument()) {
+              sample.totalStatesExplored++;
+              activation("disabled-toggle", result, result.context, "click", "disabledChanged",
+                "Clicking a control marked aria-disabled changed its checked state");
+            }
+          }
+          return;
+        }
+
         // Capture pre-click tab state when widget is a tab
         const preTabState =
           w.kind === "tabs"
@@ -4040,7 +4127,9 @@ export class KikuOracleEngine {
           const el = window.__kikuProbe.queryComposed(sel);
           if (remember && el) window.__kikuProbe.rememberDialogs(el, dialog ? sel : undefined);
           const disabled = !!el?.closest(':disabled, [inert], [aria-disabled="true"]');
-          return { disabled, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
+          const closedListbox = !disabled && el?.matches('button[aria-haspopup="listbox"]') &&
+            !window.__kikuProbe.isStillOpen(sel, "aria-generic", "menu");
+          return { disabled, closedListbox, load: disabled ? window.__kikuProbe.readLoadState() : undefined };
         }, { sel: w.triggerSelector, remember, dialog: w.kind === "dialog" && !speculative });
         const hydrating = (load: PageLoadState | undefined) =>
           !!load && (load.busy || load.pendingStartupGet || hasPendingTimer(load));
@@ -4460,7 +4549,12 @@ export class KikuOracleEngine {
           await trigger.click({ timeout: Math.max(1, Math.min(clickTimeoutMs, remaining())) });
         };
         try {
-          await click();
+          if (isPrimary && before?.closedListbox) {
+            const result = await probeComboboxExpanded(page, w.triggerSelector, click, remaining);
+            if (result.status === "incomplete") partialReasons.add(result.budgetExhausted ? "budget-exhausted" : "combobox-expanded-incomplete");
+            if (result.status === "tested") activation("combobox-expanded", result, "combobox", "click", "listboxVisible",
+              "The button opened a list of options while its combobox did not report aria-expanded=true");
+          } else await click();
         } catch (error) {
           if (speculative) return;
           if (!overlay) {
@@ -4824,7 +4918,8 @@ export class KikuOracleEngine {
             };
           }, { selector, baseline });
           let tabs = before.tabs;
-          let responded = await pressTabArrow(page, selector, tabs);
+          const press = () => probeInactiveTabPanel(page, selector, () => pressTabArrow(page, selector, tabs, true), remaining);
+          let { responded, panel } = await press();
           if (responded === false && before.loading && baseline) {
             // Retry this key on the same tab. Traffic already present at initial discovery
             // must not delay a real keyboard finding until after the widget budget expires.
@@ -4835,7 +4930,7 @@ export class KikuOracleEngine {
             }, { selector, baseline, maxMs });
             if (ready.tabCount < 2) { partialReasons.add("widget-unavailable"); return; }
             tabs = ready;
-            responded = await pressTabArrow(page, selector, tabs);
+            ({ responded, panel } = await press());
           }
           const action = "overlay:" + createHash("sha256").update(JSON.stringify([
             activeBrowser, vp.label, "tab-navigation", selector, w.elementId, w.controls, tabs.key, tabs.members,
@@ -4847,6 +4942,12 @@ export class KikuOracleEngine {
           } else {
             describe(action, tabs.key + " tab navigation", reviewTarget);
             observation.panelChecks.set(action, false);
+          }
+          if (panel?.status === "incomplete") partialReasons.add(panel.budgetExhausted ? "budget-exhausted" : "tab-panel-incomplete");
+          if (panel?.status === "tested") {
+            if (!(await onWidgetDocument())) return;
+            activation("tab-panel", panel, "tab", tabs.key, "inactivePanelExposed",
+              "The previously selected tab still exposes its inactive tabpanel to assistive technology", [...statePath, tabs.key]);
           }
           if (responded === false) {
             const check = before.load.gets.length || before.load.busy || hasPendingTimer(before.load) ? {
@@ -5409,6 +5510,20 @@ export class KikuOracleEngine {
                 if (tab !== "exited" && await page.evaluate(ps => window.__kikuProbe.isFocusInside(ps), inspection.panelSelector)) {
                   await page.keyboard.press("Escape");
                 }
+              }
+              if (phone && isPrimary && depth === 1 && before?.closedListbox &&
+                  inspection.panelRole === "listbox" && inspection.panelSelector && focus.status === "restored" &&
+                  await beforeAction("cleanup")) {
+                const result = await probeListboxTouch(page, w.triggerSelector, inspection.panelSelector, remaining);
+                if (!(await onWidgetDocument())) return;
+                if (result.status === "budget-exhausted") partialReasons.add("budget-exhausted");
+                if (result.status === "cleanup-incomplete") {
+                  partialReasons.add("listbox-touch-cleanup-incomplete");
+                  return;
+                }
+                if (result.status === "tested") activation("listbox-touch", result, "listbox", "touch", "touchClosed",
+                  "A trusted tap left the listbox closed although clicking the same button opened it",
+                  [...statePath, "Escape", "touch"]);
               }
               if (
                 isPrimary && depth === 1 && (w.kind === "menu" || w.kind === "combobox") &&
@@ -7478,7 +7593,7 @@ declare global {
         panelSelector: string | null,
         triggerSelector: string
       ) => string | null;
-      getReadableSelector: (selector: string) => string;
+      getReadableSelector: (selector: string | Element) => string;
       focusTrapState: (panelSelector: string) => "inside" | "chrome" | "outside";
       isFocusInside: (panelSelector: string) => boolean;
       isFocusOnTrigger: (triggerSelector: string) => boolean;
@@ -7538,6 +7653,7 @@ declare global {
         contrastOpts?: { normalTextMin?: number; largeTextMin?: number }
       ) => RawFinding | null;
       clearHoverProbeAttrs: () => void;
+      watchBlockingOverlays: () => () => boolean;
       snapshotProbeTargets: (selectors: string[]) => (index: number) => boolean;
       discoverTestableForms: (
         isMobile: boolean,

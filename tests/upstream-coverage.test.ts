@@ -106,7 +106,7 @@ test("only the paired sibling click can verify the menu repair", () => {
         fixedActions: ["Click switches sibling menu"] } : row);
   const result = summarizeReplays(paired);
   expect(result).toMatchObject({ verified: 1, verifiedActions: 1, verifiedPairs: 1 });
-  expect(result.referenceOnly).toEqual(expect.arrayContaining([2093, 2213, 2708, 2610, 2712]));
+  expect(result.referenceOnly).toEqual(expect.arrayContaining([2093, 2213, 2674, 3218, 2712]));
   expect(result.unverified.some(group => group.control === "Menu" && group.action === "click")).toBe(false);
   expect(() => summarizeReplays(paired.map(row => row.id === 3726
     ? { ...row, fixedActions: ["Tab exits menu"] } : row))).toThrow();
@@ -117,8 +117,32 @@ test("unindexed blur and click differences cannot count as Tab and Space reprodu
     ? { ...row, status: "not-reproduced" } : row);
   const result = summarizeReplays(input);
   expect(result).toMatchObject({
-    total: 50, reproduced: 48, notReproduced: [2712, 1835],
+    total: 56, reproduced: 54, notReproduced: [2712, 1835],
     pairs: 34, replayedPairs: 34, reproducedPairs: 33,
   });
   expect(summarizeReplays([...input].reverse())).toEqual(result);
+});
+
+test("four published actions need distinct repair evidence and a phone for the listbox", () => {
+  const actions = new Map<number, readonly [string, string]>([
+    [2708, ["ArrowRight", "Arrow hides inactive tabpanel"]],
+    [2610, ["click", "Click syncs combobox expanded state"]],
+    [3755, ["touch", "Touch opens listbox"]],
+    [2890, ["click", "Click preserves disabled state"]],
+  ] as const);
+  const verified = rows.map((row): ReplayEvidence => {
+    const action = actions.get(row.id);
+    return action ? { ...row, status: "verified-repair", observed: ["INVALID_ARIA_STATE/" + action[0]],
+      fixedActions: [action[1]] } : row;
+  });
+  const report = summarizeReplays(verified);
+  expect(report).toMatchObject({ total: 56, verified: 4, verifiedPairs: 4, verifiedActions: 4 });
+  for (const [id, [, action]] of actions) {
+    expect(action).toMatch(/^[a-zA-Z+ ]{1,64}$/);
+    expect(report.referenceOnly).not.toContain(id);
+    expect(oracleCases.some(([pr]) => pr === id)).toBe(id !== 3755);
+    expect(() => summarizeReplays(verified.map(row => row.id === id
+      ? { ...row, fixedActions: ["Click switches sibling menu"] } : row))).toThrow();
+  }
+  expect(report.referenceOnly).toEqual(expect.arrayContaining([2293, 2626, 2674, 3218, 3251]));
 });

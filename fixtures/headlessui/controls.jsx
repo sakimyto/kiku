@@ -10,6 +10,41 @@ function Controls() {
   const increment = () => setCount(n => n + 1);
   const calls = <output id="calls">{count}</output>;
 
+  if (id === 2890) {
+    return <Switch as="input" type="checkbox" id="start" aria-label="Alerts" aria-disabled="true"
+      style={{ width: 64, height: 48 }} checked={changed} onChange={update} />;
+  }
+  if (id === 2293) {
+    return (
+      <Popover>
+        <Popover.Button id="start">Parent</Popover.Button>
+        <Popover.Panel>
+          <Popover>
+            <Popover.Button>Child</Popover.Button>
+            <Popover.Panel id="panel">Nested</Popover.Panel>
+          </Popover>
+        </Popover.Panel>
+      </Popover>
+    );
+  }
+  if (id === 2674) {
+    return (
+      <Tab.Group>
+        <Tab.List><Tab id="start">First</Tab><Tab style={{ position: "absolute", top: 1400 }}>Second</Tab></Tab.List>
+        <Tab.Panels><Tab.Panel>Alpha</Tab.Panel><Tab.Panel>Beta</Tab.Panel></Tab.Panels>
+      </Tab.Group>
+    );
+  }
+  if (id === 3218) {
+    return (
+      <main style={{ height: 3000, paddingTop: 1100 }}>
+        <button id="start" onClick={() => update(true)}>Show</button>
+        <Dialog open={changed} onClose={update}>
+          <Dialog.Panel><button onClick={() => update(false)}>Close</button></Dialog.Panel>
+        </Dialog>
+      </main>
+    );
+  }
   if (id === 2093) {
     return (
       <>

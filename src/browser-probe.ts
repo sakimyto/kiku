@@ -4944,6 +4944,13 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
       tryAdd(el, "native", "disclosure", false);
     }
 
+    for (const el of queryScope('[aria-disabled="true" i]:is([role="checkbox"],[role="radio"],[role="switch"])[aria-checked], ' +
+      'input[aria-disabled="true" i]:is([type="checkbox"],[type="radio"])')) {
+      if (!hasComposedAncestor(el, ':disabled,[inert],[aria-hidden="true" i],[data-destructive],form,a')) {
+        tryAdd(el, "aria-generic", "disabled-toggle", false);
+      }
+    }
+
     // 6. aria-generic
     for (const el of queryScope('[aria-haspopup], [aria-expanded][aria-controls], [role="tab"], [role="combobox"], [role="switch"]')) {
       const roleAttr = el.getAttribute("role");
@@ -14491,6 +14498,14 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     formProbeSubmitElements = [];
   }
 
+  function watchBlockingOverlays() {
+    const blockers = () => collectShadowRoots(document, false).flatMap(root =>
+      Array.from(root.querySelectorAll('[inert],dialog:modal,[aria-modal="true" i]'))
+        .filter(el => el.hasAttribute("inert") || isVisible(el)));
+    const before = new Set(blockers());
+    return () => blockers().some(el => !before.has(el));
+  }
+
   function snapshotProbeTargets(selectors) {
     const activeModals = () => collectShadowRoots(document, false).flatMap(root =>
       Array.from(root.querySelectorAll("dialog:modal")));
@@ -14798,7 +14813,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
   }
 
   function getReadableSelector(sel) {
-    const el = queryComposedSelector(sel);
+    const el = sel instanceof Element ? sel : queryComposedSelector(sel);
     return el ? buildSelector(el) : sel;
   }
 
@@ -14846,6 +14861,7 @@ export const BROWSER_PROBE_SCRIPT = /* js */ `
     evalHoverContrast,
     clearHoverProbeAttrs,
     snapshotProbeTargets,
+    watchBlockingOverlays,
     discoverTestableForms,
     armFormSubmitNavigationBlock,
     inspectSubmittedForm,
