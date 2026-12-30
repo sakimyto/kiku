@@ -38,6 +38,7 @@ import {
 } from "../src/harness.ts";
 import { detectStack } from "../src/project-stack.ts";
 import { runStaticCheck } from "../src/static-check.ts";
+import type { KikuOracleReport } from "../src/types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const CLI_TS = join(ROOT, "src", "cli.ts");
@@ -539,6 +540,96 @@ describe("kiku init --harness & kiku hook", () => {
     });
   });
 
+  for (const options of [
+    { event: "post-edit", url: "http://localhost:3100" },
+    { event: "stop" },
+    { event: "stop", url: "http://localhost:3100", browser: "firefox" },
+    { event: "stop", url: "http://localhost:3100", browser: "webkit" },
+  ] as const) {
+    test("iPhone hooks reject " + JSON.stringify(options), async () => {
+      await withTempWorkspace(async (cwd) => {
+        const hook = { client: "codex", cwd, emulateIPhone: true, ...options } as const;
+        await expect(evaluateAgentHook(hook)).rejects.toThrow(/--emulate-iphone requires/);
+        const args = ["hook", hook.client, hook.event, "--emulate-iphone"];
+        if (options.url) args.push("--url", options.url);
+        if (options.browser) args.push("--browser", options.browser);
+        const result = runCliProc(CLI_TS, args, { cwd, input: "{}" });
+        expect(result).toMatchObject({ status: 2, stdout: "" });
+        expect(result.stderr).toContain("--emulate-iphone requires");
+      });
+    });
+  }
+
+  test("iPhone feedback recommends check for static errors alone", () => {
+    const feedback = formatHookFeedback([{
+      code: "CONFLICTING_UTILITY", severity: "error", file: join(ROOT, "src", "a.tsx"),
+      line: 1, col: 1, message: "Conflicting display classes flex and block",
+    }], [], { cwd: ROOT, url: "http://localhost:3100", emulateIPhone: true });
+    expect(feedback.split("\n").at(-1)).toBe("Recheck: npx @sakimyto/kiku check --format pretty");
+  });
+
+  test("iPhone rechecks follow touch evidence and preserve specific repairs", () => {
+    const options = { cwd: ROOT, url: "http://localhost:3100" };
+    const error = {
+      id: "touch", code: "INVALID_ARIA_STATE", severity: "error", invariantId: "a11y-valid-aria-state",
+      viewport: "390x844", statePath: [], measured: { key: "touch", touchClosed: 1 }, occurrences: 1,
+      target: { selector: "#pick", role: "listbox", textPreview: null, sourceHint: null, classes: [] },
+      fixHint: { cause: "Tap failed", suggestedActions: ["Keep the listbox open after a tap."] },
+    } as const;
+    const tap = formatHookFeedback([], [error], options);
+    expect(tap).toContain("Keep the listbox open after a tap.");
+    expect(tap).toMatch(/Recheck: kiku verify .* --emulate-iphone/);
+    const click = { ...error, measured: { key: "click" } };
+    expect(formatHookFeedback([], [click], options)).not.toContain("--emulate-iphone");
+    expect(formatHookFeedback([], [click], { ...options, emulateIPhone: true })).toContain("--emulate-iphone");
+    const modal = formatHookFeedback([], [{
+      ...click, code: "MODAL_SCROLL_BLOCKED", invariantId: "modal-content-scrolls-by-touch",
+    }], options);
+    expect(modal).toContain("call preventDefault() only on the background. Allow native scrolling inside the dialog.");
+    expect(modal).not.toContain("Keep the listbox");
+    expect(modal).toMatch(/Recheck: kiku verify .* --emulate-iphone/);
+  });
+
+  test("iPhone hooks keep partial and skipped checks out of all three JSON protocols", async () => {
+    await withTempWorkspace(async (cwd) => {
+      const { KikuOracleEngine } = await import("../src/oracle.ts");
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+      const url = server.url.origin;
+      const summary = {
+        passed: true, errorCount: 0, warningCount: 0, widgetsDiscovered: 0, manifestWidgetsExpected: null,
+        statesExplored: 0, suppressedCount: 0, skippedComplexBackgroundCount: 0, skippedTouchModalCount: 2,
+      } satisfies KikuOracleReport["summary"];
+      const verify = spyOn(KikuOracleEngine.prototype, "verify").mockResolvedValue({
+        schemaVersion: "1.0", mode: "route", url, durationMs: 1, summary, violations: [], partial: true,
+        partialReasons: ["widget-unavailable", "budget-exhausted", "budget-exhausted", "z".repeat(500)],
+      });
+      try {
+        for (const client of ["claude", "cursor", "codex"] as const) {
+          const result = await evaluateAgentHook({
+            client, event: "stop", url, cwd, payload: { status: "completed" }, emulateIPhone: true,
+          });
+          expect(result.output).toEqual({});
+          expect(result.blocked).toBe(false);
+          expect(result.stderrNote).toContain("partial");
+          expect(result.stderrNote).toContain("budget-exhausted, widget-unavailable");
+          expect(result.stderrNote?.match(/budget-exhausted/g)).toHaveLength(1);
+          expect(result.stderrNote).toContain("touch scroll skipped (2)");
+          expect(result.stderrNote!.length).toBeLessThan(250);
+          const request = verify.mock.calls.at(-1)![0];
+          expect(request).toMatchObject({ emulateIPhone: true, blockMutations: "always", loopbackOnly: true });
+          expect(request).not.toHaveProperty("viewports");
+        }
+        const desktop = await evaluateAgentHook({ client: "codex", event: "stop", url, cwd });
+        expect(desktop.stderrNote).toContain("partial");
+        expect(desktop.stderrNote).not.toContain("touch scroll skipped");
+        expect(verify.mock.calls.at(-1)![0].viewports).toEqual(["1280x800", "375x812"]);
+      } finally {
+        verify.mockRestore();
+        server.stop(true);
+      }
+    });
+  });
+
   test("verbose live feedback reserves the full Recheck command and hidden count", () => {
     const url = "http://localhost:3100";
     const feedback = formatHookFeedback([], Array.from({ length: 6 }, (_, i) => ({
@@ -677,6 +768,7 @@ describe("kiku init --harness & kiku hook", () => {
       measured: {}, occurrences: 1, fixHint: { cause: "Focus escaped", suggestedActions: [] },
     }], { cwd: ROOT });
     expect(feedback).toContain("[steps: click(#account) -> press(Tab)]");
+    expect(feedback).toContain("Keep Tab and Shift+Tab inside the modal.");
   });
 
   test("init --harness installs .mcp.json, rules, and hook configs with backwards-compatible key ordering", async () => {
@@ -2297,6 +2389,121 @@ describe("kiku init --harness & kiku hook", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 20000);
+
+  const touchModal = `
+    <button type="button" aria-haspopup="dialog" aria-controls="sheet" onclick="sheet.showModal()">Options</button>
+    <dialog id="sheet" aria-label="Options" style="width:260px;height:350px">
+      <button type="button" onclick="sheet.close()">Close</button>
+      <div id="area" style="height:210px;overflow:auto"><div style="height:1100px">Content</div></div>
+    </dialog>
+    <script>
+      area.addEventListener("touchmove", e => {
+        if (e.isTrusted && navigator.platform === "iPhone") e.preventDefault();
+      }, { passive: false });
+    </script>`;
+  const touchListbox = `
+    <button type="button" id="pick" aria-haspopup="listbox" aria-expanded="false" aria-controls="choices">Pick</button>
+    <div id="choices" role="listbox" tabindex="0" hidden><div role="option" aria-selected="true">A</div></div>
+    <script>
+      pick.addEventListener("touchstart", e => e.preventDefault(), { passive: false });
+      pick.onclick = () => {
+        pick.setAttribute("aria-expanded", "true");
+        choices.hidden = false;
+        choices.focus();
+      };
+      choices.onkeydown = e => {
+        if (e.key !== "Escape") return;
+        choices.hidden = true;
+        pick.setAttribute("aria-expanded", "false");
+        pick.focus();
+      };
+    </script>`;
+
+  function serveTouchPage(body: string) {
+    return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+      `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+       <style>button{min-width:90px;min-height:48px}</style>${body}`,
+      { headers: { "Content-Type": "text/html" } }
+    ) });
+  }
+
+  test("iPhone stop recommends check for static errors alone on a clean page or offline", async () => {
+    await withTempWorkspace(async (cwd) => {
+      mkdirSync(join(cwd, "src"));
+      writeFileSync(join(cwd, "src", "a.tsx"), 'export const A = () => <div className="flex block">Hi</div>;\n');
+      const server = serveTouchPage("<main>Hi</main>");
+      const args = ["hook", "claude", "stop", "--url", server.url.origin, "--emulate-iphone"];
+      const runHook = () => runCliProcAsync(CLI_TS, args, { cwd, input: "{}" });
+      const online = await runHook().finally(() => server.stop(true));
+      expect(online.stderr.trim()).toBe("");
+      const offline = await runHook();
+      expect(offline.stderr).toContain("is not reachable");
+      for (const result of [online, offline]) {
+        expect(result.status).toBe(0);
+        const output = JSON.parse(result.stdout);
+        expect(output.decision).toBe("block");
+        expect(output.reason).toContain("1 static, 0 live");
+        expect(output.reason).toContain("CONFLICTING_UTILITY");
+        expect(output.reason).toContain("Recheck: npx @sakimyto/kiku check --format pretty");
+        expect(output.reason).not.toContain("kiku verify");
+      }
+    });
+  }, 20_000);
+
+  for (const [html, code, repair] of [
+    [touchModal, "MODAL_SCROLL_BLOCKED", "Allow native scrolling inside the dialog."],
+    [touchListbox, "INVALID_ARIA_STATE", "Keep the listbox open after a tap."],
+  ] as const) {
+    test("iPhone stop detects " + code + " in Chromium", async () => {
+      await withTempWorkspace(async (cwd) => {
+        const server = serveTouchPage(html);
+        try {
+          const result = await evaluateAgentHook({
+            client: "codex", event: "stop", cwd, url: server.url.origin, emulateIPhone: true,
+          });
+          expect(result.output.decision).toBe("block");
+          expect(result.output.reason).toContain(code);
+          expect(result.output.reason).toContain(repair);
+          expect(result.output.reason).toMatch(/Recheck: kiku verify .* --emulate-iphone/);
+        } finally {
+          server.stop(true);
+        }
+      });
+    }, 20_000);
+  }
+
+  for (const cli of [CLI_TS, DIST_CLI]) {
+    test("iPhone stop writes only JSON to stdout in " + basename(cli), async () => {
+      await withTempWorkspace(async (cwd) => {
+        const server = serveTouchPage(touchModal + '<script>area.style.height = "140px"</script>');
+        try {
+          const result = await runCliProcAsync(cli, [
+            "hook", "cursor", "stop", "--url", server.url.origin, "--emulate-iphone",
+          ], { cwd, input: '{"status":"completed"}' });
+          expect(result.status).toBe(0);
+          expect(JSON.parse(result.stdout)).toEqual({});
+          expect(result.stderr).toContain("touch scroll skipped (1)");
+        } finally {
+          server.stop(true);
+        }
+        const broken = serveTouchPage(touchModal + '<script>throw new Error("fixture error")</script>');
+        try {
+          const result = await runCliProcAsync(cli, [
+            "hook", "claude", "stop", "--url", broken.url.origin, "--emulate-iphone",
+          ], { cwd, input: "{}" });
+          expect(result.status).toBe(0);
+          const output = JSON.parse(result.stdout);
+          expect(output.decision).toBe("block");
+          expect(output.reason).toContain("MODAL_SCROLL_BLOCKED");
+          expect(output.reason).toMatch(/Recheck: kiku verify .* --emulate-iphone/);
+          expect(result.stdout).not.toContain("page-error");
+          expect(result.stderr).toContain("page-error");
+        } finally {
+          broken.stop(true);
+        }
+      });
+    }, 30_000);
+  }
 
   test("live Chromium stop --url blocks FOCUS_TRAP_ESCAPE, clears after repair, and skips unreachable loopback with 0% FP", async () => {
     await withTempWorkspace(async (dir) => {
