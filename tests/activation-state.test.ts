@@ -196,6 +196,32 @@ function onArrow(effect: string) {
 }
 
 const browsers = process.env.CI_ALL_ENGINES === "1" ? ["chromium", "firefox", "webkit"] as const : ["chromium"] as const;
+const deadArrow = tabs("broken").replace("ArrowRight", "Enter");
+const restoreSelection = `start.setAttribute("aria-selected", "true");
+  next.setAttribute("aria-selected", "false");
+  second.hidden = true;`;
+for (const browser of browsers) {
+  for (const [movement, mode, html] of [
+    ["selection and focus", "exit", onArrow(`setTimeout(() => { ${restoreSelection} start.focus() }, 50)`)],
+    ["manual focus", "manual", tabs("manual").replace("next.focus();",
+      "next.focus(); setTimeout(() => start.focus(), 50);")],
+    ["selection", "exit", onArrow(`setTimeout(() => { ${restoreSelection} }, 50)`).replace("next.focus();", "")],
+  ] as const) {
+    test(`${browser} reports broken navigation when the tab snaps back after 50ms (${movement})`, async () => {
+      const result = await inspect(html, { browser }, mode);
+      expect(result.violations.map(v => [v.code, v.measured.key])).toEqual([["KEYBOARD_NAV_BROKEN", "ArrowRight"]]);
+      expect(result.partial).toBe(false);
+    }, 15_000);
+
+    test(`${browser} keeps the arrow failure when the tab snaps back after 50ms (${movement})`, async () => {
+      const result = await inspect(html, { browser }, mode, deadArrow);
+      expect(result.actionReview?.checks.filter(c => c.action === "ArrowRight tab navigation")
+        .map(c => c.outcome)).toEqual(["remaining"]);
+      expect(result.partial).toBe(false);
+    }, 15_000);
+  }
+}
+
 for (const [action, reason, baseline, mode, update, render] of [
   ["Arrow hides inactive tabpanel", "tab-panel-incomplete", tabs("broken"), "exit", "first.hidden = true", onArrow],
   ["Click syncs combobox expanded state", "combobox-expanded-incomplete", options("broken"), "fixed",
@@ -502,19 +528,39 @@ test("An exposed replacement panel with a new React useId value is still detecta
 for (const [name, effect] of [
   ["labelled by the active tab", `first.outerHTML = '<div role="tabpanel" id="first" aria-labelledby="next">Beta</div>'`],
   ["without an ID or label", `first.outerHTML = '<div role="tabpanel">Alpha</div>'`],
+  ["with a new ID and stale controls", `first.outerHTML = '<div role="tabpanel" id="other">Alpha</div>'`],
+  ["with an unknown label", `first.outerHTML = '<div role="tabpanel" aria-labelledby="unknown">Alpha</div>'`],
+  ["under another parent", `first.remove();
+    document.body.insertAdjacentHTML("beforeend", '<div role="tabpanel">Alpha</div>')`],
   ["with no remaining link", `first.outerHTML = '<div role="tabpanel" id="other">Alpha</div>';
     start.removeAttribute("aria-controls")`],
   ["with two possible matches", `first.outerHTML = '<div role="tabpanel" id="first">Alpha</div>' +
     '<div role="tabpanel" aria-labelledby="start">Alpha</div>'`],
 ] as const) {
-  test(`A replacement panel ${name} cannot confirm a repair`, async () => {
-    const html = onArrow(effect);
-    const standalone = await inspect(html, {}, "exit");
-    expect(standalone.violations).toEqual([]);
-    expect(standalone.partial).toBe(false);
-    const review = await inspect(html, {}, "exit", tabs("broken"));
-    expect(review.actionReview?.status).toBe("incomplete");
-    expect(review.actionReview?.checks.some(c => c.outcome === "fixed")).toBe(false);
+  for (const browser of browsers) {
+    test(`${browser} cannot confirm a repair for a replacement panel ${name}`, async () => {
+      const html = onArrow(effect);
+      const standalone = await inspect(html, { browser }, "exit");
+      expect(standalone.violations).toEqual([]);
+      expect(standalone.partial).toBe(false);
+      const review = await inspect(html, { browser }, "exit", tabs("broken"));
+      expect(review.actionReview?.status).toBe("incomplete");
+      expect(review.actionReview?.checks.some(c => c.outcome === "fixed")).toBe(false);
+    }, 15_000);
+  }
+}
+
+for (const browser of browsers) {
+  test(`${browser} confirms panel removal alongside an unrelated tablist`, async () => {
+    const html = onArrow("first.remove()") + `<div role="tablist">
+      <button role="tab" aria-selected="true" aria-controls="other">Other</button></div>
+      <div role="tabpanel" id="other">Other panel</div>`;
+    const result = await inspect(html, { browser }, "exit", tabs("broken"));
+    expect(result.violations).toEqual([]);
+    expect(result.partial).toBe(false);
+    expect(result.actionReview?.checks).toContainEqual(expect.objectContaining({
+      action: "Arrow hides inactive tabpanel", outcome: "fixed",
+    }));
   }, 15_000);
 }
 

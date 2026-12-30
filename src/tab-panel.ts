@@ -16,6 +16,7 @@ export async function probeInactiveTabPanel(
     const original = root.getElementById(panelId);
     if (!original?.matches('[role="tabpanel"]')) return;
     const originalParent = original.parentElement;
+    const beforePanels = new Set(root.querySelectorAll('[role="tabpanel"]'));
     const target = probe.getReadableSelector(selector);
     const idsOf = (el: Element, attr: string) => el.getAttribute(attr)?.split(/\s+/).filter(Boolean) ?? [];
     const labelled = (el: Element) => !!tab.id && idsOf(el, "aria-labelledby").includes(tab.id);
@@ -34,12 +35,17 @@ export async function probeInactiveTabPanel(
           // A remount can change both the panel ID and the tab's controls.
           // Keep the original check ID, but require a unique match to test.
           const nextControls = idsOf(tab, "aria-controls");
-          const ownedByOtherTab = (el: Element) => otherTabs.some(t =>
+          const ownsPanel = (t: Element, el: Element) =>
             (!!el.id && idsOf(t, "aria-controls").includes(el.id)) ||
-            (!!t.id && idsOf(el, "aria-labelledby").includes(t.id)));
-          const candidates = [...root.querySelectorAll('[role="tabpanel"]')].filter(el =>
+            (!!t.id && idsOf(el, "aria-labelledby").includes(t.id));
+          const ownedByOtherTab = (el: Element) => otherTabs.some(t => ownsPanel(t, el));
+          const panels = [...root.querySelectorAll('[role="tabpanel"]')];
+          const candidates = panels.filter(el =>
             el.id === panelId || (!!el.id && nextControls.includes(el.id)) || labelled(el));
           if (!candidates.length) {
+            const allOtherTabs = [...root.querySelectorAll('[role="tab"]')].filter(el => el !== tab);
+            const ownedByAnyOtherTab = (el: Element) => allOtherTabs.some(t => ownsPanel(t, el));
+            if (panels.some(el => !beforePanels.has(el) && !ownedByAnyOtherTab(el))) return;
             if (originalParent?.isConnected && [...originalParent.querySelectorAll('[role="tabpanel"]')].some(el =>
               (!nextControls.includes(panelId) || (!el.id && !el.hasAttribute("aria-labelledby"))) && !ownedByOtherTab(el))) return;
             return clean;

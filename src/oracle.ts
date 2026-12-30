@@ -227,18 +227,19 @@ async function pressTabArrow(page: Page, selector: string, before: TabState, kee
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
       window.__kikuKeyProbeControl?.("seal");
+      let responded = false;
       do {
         await new Promise(resolve => requestAnimationFrame(resolve));
         const state = window.__kikuProbe.getTabSelectionState(selector);
         const comparable = state.tabCount >= 2 && before.group === state.group &&
           before.members === state.members && before.key === state.key;
-        // Manual activation moves focus alone. Once the tab responds, the
-        // panel probe can wait for any outstanding leave transition.
         const moved = (state.selectedSig !== "" && before.selectedSig !== state.selectedSig) ||
           (before.focused >= 0 && state.focused >= 0 && before.focused !== state.focused);
-        if ((comparable && moved) || window.__kikuKeyProbeControl?.("read").pending === 0)
-          return comparable ? moved : undefined;
+        if (window.__kikuKeyProbeControl?.("read").pending === 0) return comparable ? moved : undefined;
+        // A timer can undo the move. At the deadline a panel may still be leaving.
+        responded = comparable && moved;
       } while (performance.now() < deadline);
+      return responded || undefined;
     }, { selector, before });
   } finally {
     await delivery.evaluate((probe, keep) => probe.stop(keep), keepKeyProbe).catch(() => {});
